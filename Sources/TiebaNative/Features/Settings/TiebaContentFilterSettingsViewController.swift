@@ -77,7 +77,8 @@ final class TiebaContentFilterSettingsViewController: TiebaFormPageController {
           id: Self.forumInputRow,
           kind: .textField,
           value: forumInput,
-          placeholder: "输入吧名，例如：抽卡"
+          placeholder: "输入吧名，例如：抽卡",
+          maxLength: TiebaQualityFilter.maxForumNameLength
         ),
         TiebaFormRow(id: Self.addForumRow, kind: .button, title: "添加", icon: "plus.circle.fill"),
       ]
@@ -221,6 +222,10 @@ final class TiebaContentFilterSettingsViewController: TiebaFormPageController {
     let name = forumInput.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !TiebaQualityFilter.normalizedForumName(name).isEmpty else {
       TiebaToast.show("请输入吧名", success: false)
+      return
+    }
+    guard name.count <= TiebaQualityFilter.maxForumNameLength else {
+      TiebaToast.show("吧名太长了", success: false)
       return
     }
     if TiebaQualityFilter.load().isForumBlocked(name) {

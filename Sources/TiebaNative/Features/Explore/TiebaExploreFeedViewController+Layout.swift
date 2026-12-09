@@ -51,7 +51,16 @@ extension TiebaExploreFeedViewController {
   // MARK: - 状态
 
   var emptyState: TiebaState {
-    .empty(
+    // 开了质量过滤时，推荐流空掉多半是这一批都没达到门槛：说清原因，给刷新入口。
+    if segment == .personalized, !TiebaQualityFilter.load().isEmpty {
+      return .empty(
+        image: "line.3.horizontal.decrease.circle",
+        text: "这一批都被过滤掉了",
+        secondary: "点「刷新」再换一批，或在 设置 → 内容过滤 里调低门槛",
+        retryTitle: "刷新"
+      )
+    }
+    return .empty(
       image: "tray",
       text: "暂无内容",
       secondary: segment == .personalized ? "去关注一些贴吧获取推荐" : "暂无关注动态",

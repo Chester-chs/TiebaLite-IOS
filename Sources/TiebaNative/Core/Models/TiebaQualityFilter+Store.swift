@@ -45,14 +45,12 @@ extension TiebaQualityFilter {
     TiebaPreferenceSnapshot.bool(Key.applyToForum, default: false)
   }
 
-  /// 当前设置的指纹。吧页行缓存把它拼进版本号，改完设置立即重算。
+  /// 吧内列表用到的过滤设置指纹（四个门槛 +「应用到吧内列表」）。吧页行缓存把它拼进版本号，
+  /// 改完设置立即重算。屏蔽的吧不在吧内生效，不参与指纹（也省掉每次发布时的 JSON 解码）。
   static func revision() -> String {
-    let filter = load()
-    let forums = filter.blockedForums.sorted().joined(separator: ",")
-    return [
-      String(filter.minReplies), String(filter.minAgrees), String(filter.minViews),
-      String(filter.minAuthorLevel), String(appliesToForum), forums,
-    ].joined(separator: "|")
+    [Key.minReplies, Key.minAgrees, Key.minViews, Key.minAuthorLevel]
+      .map { String(threshold($0)) }
+      .joined(separator: ",") + "|" + String(appliesToForum)
   }
 
   /// 门槛偏好：缺失、坏值、负数都按 0（不过滤）处理。
@@ -70,20 +68,13 @@ extension TiebaQualityFilter {
       let data = raw.data(using: .utf8),
       let names = try? JSONDecoder().decode([String].self, from: data)
     else { return [] }
-    return names
+    return cleanedForumNames(names)
   }
 
-  /// 整体覆盖屏蔽的吧：去空、按规范化吧名去重、保持原顺序。返回是否落盘成功。
+  /// 整体覆盖屏蔽的吧（先过 cleanedForumNames 整理）。返回是否落盘成功。
   @discardableResult
   static func setBlockedForumNames(_ names: [String]) -> Bool {
-    var seen = Set<String>()
-    var kept: [String] = []
-    for name in names {
-      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-      let key = normalizedForumName(trimmed)
-      guard !key.isEmpty, seen.insert(key).inserted else { continue }
-      kept.append(trimmed)
-    }
+    let kept = cleanedForumNames(names)
     guard let data = try? JSONEncoder().encode(kept),
       let json = String(data: data, encoding: .utf8)
     else { return false }

@@ -9,7 +9,7 @@
 //     子域；只对**顶层导航**裁决，子资源一律放行（否则贴吧页面内嵌第三方资源
 //     会被拦成残缺页）。
 //   · 非可信 URL：立刻用系统内置浏览器（SFSafariViewController，overFullScreen）
-//     打开，并回到 tab 根屏（原生等价 = selectTab(0)，先把栈收敛回根屏）。
+//     打开，并回到首页 tab 根屏（selectTab(homeRouteIndex)，先把栈收敛回根屏）。
 //     ⚠️ 这一支**不发起 WebView 加载**：旧实现是先渲染再弹走，WebView
 //     那一帧的加载是渲染顺序的副产物；WKWebView 一旦 load 就拉起 ~200MB 的
 //     WebContent 进程（见 TiebaCookieStore 注释），为一个正在被关掉的页面付这笔钱
@@ -385,8 +385,8 @@ final class TiebaWebViewController: UIViewController {
 
   private func handleClose() {
     TiebaSceneHaptics.fire("press")
-    // 回到 tab 根屏：'/' 解析成 index（tab 0），原生等价 = selectTab(0)
-    //（它先把栈收敛回根屏，本页随即被 pop）。
+    // 回到首页 tab 根屏：selectTab(homeRouteIndex)（首页 = 推荐流；
+    // 它先把栈收敛回根屏，本页随即被 pop）。
     TiebaNavigator.shared.selectTab(TiebaNavigator.homeRouteIndex)
   }
 

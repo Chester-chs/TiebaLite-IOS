@@ -145,6 +145,21 @@ final class QualityFilterTests: XCTestCase {
     XCTAssertEqual(TiebaQualityFilter.normalizedForumName(""), "")
   }
 
+  // MARK: - 屏蔽的吧列表整理
+
+  func testCleanedForumNamesDedupesTrimsAndDropsInvalid() {
+    let tooLong = String(repeating: "长", count: TiebaQualityFilter.maxForumNameLength + 1)
+    let cleaned = TiebaQualityFilter.cleanedForumNames([
+      "抽卡吧", " 抽卡 ", "", "   ", "Steam", "steam吧", tooLong, "原神",
+    ])
+    XCTAssertEqual(cleaned, ["抽卡吧", "Steam", "原神"])
+  }
+
+  func testCleanedForumNamesKeepsMaxLengthName() {
+    let maxLength = String(repeating: "长", count: TiebaQualityFilter.maxForumNameLength)
+    XCTAssertEqual(TiebaQualityFilter.cleanedForumNames([maxLength]), [maxLength])
+  }
+
   // MARK: - 选择器档位
 
   func testThresholdOptionsStartWithNoFilterAndIncrease() {

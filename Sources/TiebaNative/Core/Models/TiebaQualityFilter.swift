@@ -61,6 +61,24 @@ struct TiebaQualityFilter: Sendable, Equatable {
     return !applyThresholds || meetsThresholds(facts)
   }
 
+  /// 吧名长度上限（设置页输入框用同一个上限）。
+  static let maxForumNameLength = 40
+
+  /// 屏蔽的吧列表整理：去首尾空白、去空、丢掉超长吧名、按规范化吧名去重、保持原顺序。
+  /// 读写都过一遍：旧数据或手改过的重复项不会进到界面（重复的行 id 会让列表出错）。
+  static func cleanedForumNames(_ names: [String]) -> [String] {
+    var seen = Set<String>()
+    var kept: [String] = []
+    for name in names {
+      let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard trimmed.count <= maxForumNameLength else { continue }
+      let key = normalizedForumName(trimmed)
+      guard !key.isEmpty, seen.insert(key).inserted else { continue }
+      kept.append(trimmed)
+    }
+    return kept
+  }
+
   /// 吧名规范化：去首尾空白，去掉结尾的「吧」，英文转小写。
   static func normalizedForumName(_ name: String) -> String {
     var result = name.trimmingCharacters(in: .whitespacesAndNewlines)

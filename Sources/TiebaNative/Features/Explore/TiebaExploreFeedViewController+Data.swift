@@ -108,7 +108,8 @@ extension TiebaExploreFeedViewController {
       let page1 = try await TiebaFeedAPI.personalized(loadType: loadType, page: page)
       result.items = TiebaFeedFilter.visible(page1.items, filterAds: filterAds)
       result.hasMore = page1.hasMore
-      if TiebaQualityFilter.load().hasThresholds {
+      // 门槛或屏蔽的吧都可能把一批滤空：任一规则在就补页。
+      if !TiebaQualityFilter.load().isEmpty {
         var extra = 0
         while result.items.count < Self.minVisiblePerFetch, result.hasMore,
           extra < Self.maxAutoFillPages
