@@ -23,6 +23,7 @@ exports_files([
     "Core/Tables/TiebaTransliteration.swift",
     "Core/TiebaAdaptiveThrottle.swift",
     "Core/TiebaPersistentStringHash.swift",
+    "Core/Models/TiebaQualityFilter.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────
