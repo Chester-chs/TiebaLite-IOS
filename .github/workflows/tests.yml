@@ -7,6 +7,14 @@ on:
   push:
     branches:
       - quality-filter
+    # 只在代码或构建配置变化时跑（macOS 机器紧张，只改打包配置或文档时不必占一台）。
+    paths:
+      - 'Sources/**'
+      - 'Tests/**'
+      - '**/BUILD.bazel'
+      - 'MODULE.bazel'
+      - 'MODULE.bazel.lock'
+      - '.bazelrc'
   pull_request:
   workflow_dispatch:
 
