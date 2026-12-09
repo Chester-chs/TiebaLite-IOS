@@ -161,9 +161,8 @@ public final class TiebaAppBootstrap {
     TiebaChrome.setHapticChromeHapticsEnabled(
       TiebaPreferences.bool("hapticFeedback", default: true)
     )
-    TiebaNavigator.shared.setTabBarMinimizeEnabled(
-      TiebaPreferences.bool("tabBarMinimizeEnabled", default: true)
-    )
+    // 滑动时底栏：固定 / 收起 / 隐藏（未设置过时按旧开关 tabBarMinimizeEnabled 推断）。
+    TiebaNavigator.shared.applyTabBarScrollBehavior(TiebaTabBarScrollBehavior.current)
     // [P1 冷启 I/O] 图片缓存上限不在这里设：内存档偏低时 setCacheLimits 会同步
     // 触发 DataCache.sweep()（全目录磁盘遍历），已挪进延迟段（runDeferredWork）。
     applyStartTab()

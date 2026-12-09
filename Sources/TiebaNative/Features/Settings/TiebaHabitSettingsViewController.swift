@@ -79,13 +79,14 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     var title: String {
       switch self {
       case .homeAndList: return "首页与列表"
-      case .reading: return "阅读与贴子"
+      case .reading: return "看帖"
       case .mediaPrivacy: return "媒体与隐私"
       }
     }
   }
 
-  private static let startTabs: [(value: String, label: String)] = [
+  /// 设置首页「导航与刷新 → 启动默认页」共用这张表。
+  static let startTabs: [(value: String, label: String)] = [
     ("explore", "首页"), ("index", "关注的吧"), ("notifications", "消息"), ("profile", "我的"),
   ]
   private static let sortTypes: [(value: String, label: String)] = [
@@ -103,7 +104,8 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     ("original", "原始比例"), ("square", "正方形 1:1"), ("portrait", "竖图 9:16"),
   ]
   private static let timestampStyles: [(value: String, label: String)] = [
-    ("relative", "相对时间（刚刚、x分钟前）"), ("absolute", "绝对时间（年-月-日 时:分）"),
+    // 档位名要短：选择器把当前值画在行尾，长了会压到左边的标题上（例子放在副标题里）。
+    ("relative", "相对时间"), ("absolute", "绝对时间"),
   ]
 
   /// 三页合计展示的全部偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
@@ -254,9 +256,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
   }
 
   private func homeAndListSections() -> [TiebaFormSection] {
-    let startTab = TiebaPreferences.string(
-      "startTab", allowed: Self.startTabs.map(\.value), default: "explore")
-    // 吧默认排序也走白名单（TiebaForumViewController 直接消费，脏值不能直通）。
+    // 启动默认页挪到了设置首页「导航与刷新」。吧默认排序也走白名单（TiebaForumViewController 直接消费，脏值不能直通）。
     let sortType = TiebaPreferences.string(
       "defaultSortType", allowed: Self.sortTypes.map(\.value), default: "0")
     return [
@@ -265,10 +265,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         rows: [
           toggle("homePageShowHistoryForum", "显示历史吧", "clock.fill", default: true),
           toggle("forumListSingle", "关注吧列表单列", "list.bullet", default: true),
-          picker(
-            "startTab", "启动默认页", table: Self.startTabs, value: startTab,
-            icon: "square.grid.2x2.fill",
-            subtitle: "冷启动后直接落在的底栏页面"),
         ]
       ),
       TiebaFormSection(
@@ -299,10 +295,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         rows: [
           toggle("incognitoMode", "无痕模式", "theatermasks.fill", default: false),
           toggle("useBuiltInBrowser", "使用内置浏览器", "safari.fill", default: true),
-          toggle("navBarDoubleTapToTop", "双击顶栏回顶", "arrow.up.circle", default: true),
-          toggle(
-            "tabBarMinimizeEnabled", "底栏滚动收纳", "menubar.rectangle", default: true,
-            subtitle: "上滑收起底部栏、下滑恢复；关闭后底栏常驻"),
+          // 双击顶栏回顶、滑动时底栏挪到了设置首页「导航与刷新」。
         ]
       ),
       TiebaFormSection(
@@ -324,7 +317,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
           picker(
             "timestampStyle", "时间显示格式", table: Self.timestampStyles, value: timestamp,
             icon: "clock.fill",
-            subtitle: "楼层时间显示为相对时间或绝对时间"),
+            subtitle: "相对：刚刚、x 分钟前；绝对：年-月-日 时:分"),
           toggle("showIpLocation", "显示 IP 属地", "location.fill", default: true),
           toggle("showLevelBadge", "显示等级徽标", "shield.fill", default: true),
           toggle(
@@ -366,19 +359,10 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         ]
       ),
       TiebaFormSection(
-        title: "隐私与过滤",
+        title: "隐私",
+        // 广告/直播、已删除动态、回复类推荐卡、视频贴这几个过滤开关在「设置 → 内容过滤」里。
         rows: [
-          toggle("hideBlockedContent", "隐藏屏蔽内容", "nosign", default: false),
-          toggle("blockVideo", "不显示视频贴", "video.slash.fill", default: false),
-          toggle(
-            "filterAdThreads", "过滤广告与直播贴", "cup.and.saucer.fill", default: true,
-            subtitle: "关闭后信息流与吧内的广告、直播卡片原样展示"),
-          toggle(
-            "filterDeletedThreads", "过滤已删除的动态帖", "trash.slash.fill", default: true,
-            subtitle: "动态流里原帖或引用的回复已删除、点进去只显示「帖子已被删除」的卡片直接隐藏"),
-          toggle(
-            "filterReplyFeedCards", "过滤回复类推荐卡", "text.bubble", default: true,
-            subtitle: "动态流里「回复：…」开头的推荐卡点进去常只剩「帖子已被删除」，默认隐藏；关闭后原样显示"),
+          toggle("hideBlockedContent", "隐藏屏蔽内容", "nosign", default: false)
         ]
       ),
       TiebaFormSection(

@@ -333,7 +333,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     }
     rows += [
       Row(id: "settings", title: "通用设置", icon: "gearshape", tintHex: "#8E8E93"),
-      Row(id: "about", title: "关于 贴吧Lite", icon: "info.circle", tintHex: "#5AC8FA"),
+      Row(id: "about", title: "关于 Tieba", icon: "info.circle", tintHex: "#5AC8FA"),
     ]
     return rows
   }

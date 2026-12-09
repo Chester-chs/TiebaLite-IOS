@@ -697,6 +697,11 @@ public final class TiebaRouteHostViewController: UIViewController {
       // 唯一名额被后压的屏抢走后本屏重新可见（pop 回来）：收回给自己。
       normalizeScrollsToTop(primary: sv)
     }
+    // 「滑动时底栏 → 隐藏」：当前 tab 根屏的主滚动视图交给 hider（同一个不重复挂，
+    // 不在隐藏档时 hider 自己停掉）。每个布局趟都会进来，开销只是一次偏好读 + 实例比对。
+    if TiebaNavigator.shared.isCurrentTabRoot(self) {
+      TiebaTabBarScrollHider.shared.track(sv)
+    }
   }
 
   /// 状态栏点按回顶：系统只在"屏上恰好一个 scrollsToTop == YES"时执行手势

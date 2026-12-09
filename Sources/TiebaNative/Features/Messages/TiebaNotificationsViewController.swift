@@ -48,7 +48,9 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   var screenTitleView: UIView? { segmented }
   // iOS 27 大标题：消息是 tab 根屏，进屏展开「消息」大标题、上滑收成小标题；
   // 列表容器已改为全屏出血（见 viewDidLoad），首行跟着大标题一起被系统收走。
-  var screenPrefersLargeTitle: Bool { true }
+  // fork：关掉大标题。顶上已有「回复我的 / 提到我的 / 收到的赞」分段说明是消息页，
+  // 大标题在 LiveContainer 实机上会压住首行（用户截图）；参照 cilicili，分段即标题。
+  var screenPrefersLargeTitle: Bool { false }
   /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
   var screenRightBarItems: [UIBarButtonItem]? {
     guard TiebaUserAPI.isLoggedIn else { return nil }

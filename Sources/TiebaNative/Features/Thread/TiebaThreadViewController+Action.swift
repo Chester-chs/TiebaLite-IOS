@@ -39,6 +39,7 @@ extension TiebaThreadViewController {
     case .seeLz:
       seeLz.toggle()
       TiebaSceneHaptics.fire("toggle")
+      TiebaStatusPill.shared.show(message: seeLz ? "只看楼主" : "显示全部回复", style: .info)
       reloadReplies()
     case .selectSort(let next):
       guard next != sort else { return }

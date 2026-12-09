@@ -154,6 +154,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       }
     }
     tabBar = tab
+    // 「滑动时底栏 → 隐藏」的执行口：只在手机形态、根屏时真的藏底栏（二级页由 syncTabChrome 管）。
+    TiebaTabBarScrollHider.shared.applyHidden = { [weak self] hidden in
+      self?.setRootTabBarHidden(hidden)
+    }
 
     // 四个 tab 各挂一条自己的导航栈。iOS 18 起用 UITab 描述（tabs 一旦设置，
     // viewControllers 就不再驱动界面），才能拿到 mode = .tabSidebar 的侧边栏形态；
@@ -234,7 +238,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // iPad 侧边栏形态由壳层自己写 .automatic / 系统托管，这里不覆盖。
     if #available(iOS 26.0, *), tab.traitCollection.userInterfaceIdiom != .pad {
       tab.tabBarMinimizeBehavior =
-        TiebaPreferences.bool("tabBarMinimizeEnabled", default: true) ? .onScrollDown : .never
+        TiebaTabBarScrollBehavior.current == .minimize ? .onScrollDown : .never
     }
 
     let shell = TiebaRootNavigationController(rootViewController: tab)
@@ -280,6 +284,31 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 底栏滚动收纳开关。
   public func setTabBarMinimizeEnabled(_ enabled: Bool) {
     tabBar?.tabBarMinimizeEnabled = enabled
+  }
+
+  /// 滑动时底栏（设置 → 导航与刷新）：收起走系统 tabBarMinimizeBehavior，
+  /// 隐藏走 TiebaTabBarScrollHider，固定两者都不开。
+  func applyTabBarScrollBehavior(_ behavior: TiebaTabBarScrollBehavior) {
+    tabBar?.tabBarMinimizeEnabled = behavior == .minimize
+    if behavior == .hide {
+      TiebaTabBarScrollHider.shared.track(tabRootHosts[currentTabIndex]?.scrollViewForSystem())
+    } else {
+      TiebaTabBarScrollHider.shared.stop()
+    }
+  }
+
+  /// 这个宿主是不是当前 tab 的根屏（底栏「隐藏」档只观察它的滚动）。
+  func isCurrentTabRoot(_ host: TiebaRouteHostViewController) -> Bool {
+    tabRootHosts[currentTabIndex] === host
+  }
+
+  /// 「隐藏」档藏/放底栏：只在手机形态、没有二级页压在上面时生效。
+  private func setRootTabBarHidden(_ hidden: Bool) {
+    guard let tabBar else { return }
+    guard #available(iOS 18.0, *) else { return }
+    guard tabBar.traitCollection.userInterfaceIdiom != .pad else { return }
+    if let shellNav, shellNav.viewControllers.count > 1 { return }
+    tabBar.setTabBarHidden(hidden, animated: true)
   }
 
   /// 底栏角标（未读数）。空串清除。
@@ -812,6 +841,8 @@ extension TiebaNavigator: UINavigationControllerDelegate {
       // 底栏高度同时改掉列表的安全区 ⇒ 用户看到的「页面闪一下」（进吧/进帖/返回）。
       // 这里只在 atRoot 翻转时调用一次，不会和转场动画重复叠加。
       tabBar.setTabBarHidden(!atRoot, animated: animated)
+      // 转场已经定了底栏可见性：「隐藏」档的记账跟上，避免回根屏后方向判定错位。
+      TiebaTabBarScrollHider.shared.syncExternal(hidden: !atRoot)
     }
   }
 

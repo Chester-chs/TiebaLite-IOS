@@ -366,6 +366,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       TiebaNavigator.shared.navigate(.user(uid: uid))
     case .toggleSeeLz:
       seeLz.toggle()
+      // 明确告诉用户切到了哪一档（药丸本身也会填色）。
+      TiebaStatusPill.shared.show(message: seeLz ? "只看楼主" : "显示全部回复", style: .info)
       reloadReplies()
     case .selectSort(let next):
       guard next != sort else { return }

@@ -508,7 +508,8 @@ extension TiebaPostRowView {
       observedToolbarSeeLz = toolbar.seeLz
       observedToolbarSort = toolbar.sort
     }
-    configurePill(seeLzButton, title: "只看楼主", selected: toolbar.seeLz, palette: palette)
+    // 只看楼主开启时整颗药丸填主色（用户反馈：淡色选中态看不出是否生效）。
+    configurePill(seeLzButton, title: "只看楼主", selected: toolbar.seeLz, palette: palette, prominent: true)
     // 排序药丸：离开默认档（热门）才加亮，箭头表明点开是三档菜单。
     let selected = toolbar.sort != .hot
     let color = selected ? palette.primary : TiebaAccessibleColors.metadata
@@ -541,16 +542,22 @@ extension TiebaPostRowView {
     }
   }
 
-  private func configurePill(_ button: UIButton, title: String, selected: Bool, palette: TiebaFeedRowPalette) {
+  /// `prominent`：选中时整颗填主色、白字（开关类药丸用，状态一眼可辨）；默认是淡色选中态。
+  private func configurePill(
+    _ button: UIButton, title: String, selected: Bool, palette: TiebaFeedRowPalette,
+    prominent: Bool = false
+  ) {
     button.setTitle(title, for: .normal)
-    let titleColor = selected ? palette.primary : TiebaAccessibleColors.metadata
+    let titleColor = selected
+      ? (prominent ? UIColor.white : palette.primary)
+      : TiebaAccessibleColors.metadata
     button.setTitleColor(titleColor, for: .normal)
     button.setTitleColor(titleColor, for: .highlighted)
     button.layer.borderWidth = 0
     button.layer.borderColor = UIColor.clear.cgColor
     // 白底玻璃：选中态用主色极淡 tint，未选中保持玻璃本色（不再填灰）。
     let background = selected
-      ? palette.primary.withAlphaComponent(0.18)
+      ? (prominent ? palette.primary : palette.primary.withAlphaComponent(0.18))
       : UIColor.clear
     if let pill = button as? TiebaPostPillButton {
       button.backgroundColor = .clear

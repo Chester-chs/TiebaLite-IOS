@@ -32,7 +32,6 @@ final class TiebaContentFilterSettingsViewController: TiebaFormPageController {
       addForumSection(),
       blockedForumListSection(),
       otherFiltersSection(),
-      homeSegmentsSection(),
       moreSection(),
     ]
   }
@@ -114,19 +113,6 @@ final class TiebaContentFilterSettingsViewController: TiebaFormPageController {
         toggle("filterDeletedThreads", "过滤已删除的动态帖", "trash.slash.fill", default: true),
         toggle("filterReplyFeedCards", "过滤回复类推荐卡", "text.bubble", default: true),
         toggle("blockVideo", "不显示视频贴", "video.slash.fill", default: false),
-      ]
-    )
-  }
-
-  private func homeSegmentsSection() -> TiebaFormSection {
-    TiebaFormSection(
-      title: "首页顶部分段",
-      footer: "推荐和热榜固定显示。改完重新打开 App 后生效。",
-      rows: [
-        toggle(
-          "exploreShowConcern", "显示「关注」", "person.2", default: false,
-          subtitle: "关注的人发的帖，不套质量门槛"),
-        toggle("exploreShowSquare", "显示「广场」", "square.grid.3x3", default: false),
       ]
     )
   }
