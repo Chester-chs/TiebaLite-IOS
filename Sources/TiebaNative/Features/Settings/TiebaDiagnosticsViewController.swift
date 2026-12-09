@@ -15,6 +15,8 @@ final class TiebaDiagnosticsViewController: UIViewController, UITableViewDataSou
 
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private var records: [TiebaCrashRecord] = []
+  /// 由启动提示模态弹出时为 true（左上角给一个「关闭」）；从设置里压栈进来时用系统返回。
+  var showsCloseButton = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -22,8 +24,7 @@ final class TiebaDiagnosticsViewController: UIViewController, UITableViewDataSou
     view.backgroundColor = .systemGroupedBackground
     navigationItem.rightBarButtonItem = UIBarButtonItem(
       title: "清空", style: .plain, target: self, action: #selector(confirmClear))
-    // 从启动提示模态弹出时，自带一个关闭按钮。
-    if presentingViewController != nil, navigationController?.viewControllers.first === self {
+    if showsCloseButton {
       navigationItem.leftBarButtonItem = UIBarButtonItem(
         title: "关闭", style: .plain, target: self, action: #selector(close))
     }
@@ -236,9 +237,18 @@ final class TiebaDiagnosticTextViewController: UIViewController {
 @MainActor
 enum TiebaDiagnosticsPrompt {
   static func presentIfNeeded() {
-    guard let newest = TiebaCrashRecorder.unseenRecords().first,
+    // 系统诊断（MetricKit）可能隔天才送达、和同一次闪退自己的记录重复：不为它单独弹窗，
+    // 只在列表里出现。
+    let unseen = TiebaCrashRecorder.unseenRecords().filter {
+      !$0.url.lastPathComponent.hasSuffix("-metrickit.txt")
+    }
+    // find() 已经走到最上层的 presented；那一层若是别的弹窗（比如发现新版本）或正在进出场，
+    // 这次就不叠上去 —— 记录仍是未读，下次启动再提示。
+    guard let newest = unseen.first,
       let presenter = TiebaTopViewController.find(),
-      presenter.presentedViewController == nil
+      !(presenter is UIAlertController),
+      !presenter.isBeingPresented,
+      !presenter.isBeingDismissed
     else { return }
     let alert = UIAlertController(
       title: "上次 Tieba 意外退出了",
@@ -250,8 +260,9 @@ enum TiebaDiagnosticsPrompt {
       })
     alert.addAction(
       UIAlertAction(title: "查看", style: .default) { _ in
-        let navigation = UINavigationController(rootViewController: TiebaDiagnosticsViewController())
-        presenter.present(navigation, animated: true)
+        let diagnostics = TiebaDiagnosticsViewController()
+        diagnostics.showsCloseButton = true
+        presenter.present(UINavigationController(rootViewController: diagnostics), animated: true)
       })
     presenter.present(alert, animated: true)
   }

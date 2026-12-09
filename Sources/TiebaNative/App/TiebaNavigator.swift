@@ -377,9 +377,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// tab 根屏，navigate 在 tab 分流就 return），却为不可达路径留了一处无防御下标
   /// targetNav.viewControllers[0]（栈空即崩）——整层已删，行为零变化。
   public func navigate(_ route: TiebaRoute) -> Bool {
-    // 闪退记录的「最近操作」：只记路径（去掉 ? 之后的参数）。
-    TiebaCrashRecorder.breadcrumb(
-      "打开 " + (route.signature.split(separator: "?").first.map(String.init) ?? route.name))
+    // 闪退记录的「最近操作」：只记路径（去掉 ? 之后的参数）；未知页面的原始路径可能来自外部
+    // 链接（路径里也可能夹带令牌），不记原文。
+    if case .notFound = route {
+      TiebaCrashRecorder.breadcrumb("打开 未知页面")
+    } else {
+      TiebaCrashRecorder.breadcrumb(
+        "打开 " + (route.signature.split(separator: "?").first.map(String.init) ?? route.name))
+    }
     let entry = TiebaRouteTable.entry(named: route.name)
     if let tabIdx = entry?.tabIndex {
       // tab 根屏：语义是"切到那个 tab"，不是压栈。旧实现里

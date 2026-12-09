@@ -62,7 +62,8 @@ enum TiebaCrashRecorder {
     NSSetUncaughtExceptionHandler(tiebaUncaughtExceptionHandler)
     installSignalHandlers()
     observeLifecycle()
-    pruneOldRecords()
+    // 清理旧记录要读目录与文件头：冷启动不在主线程做（本仓对首帧前 I/O 很克制）。
+    Task.detached(priority: .utility) { TiebaCrashRecorder.pruneOldRecords() }
     breadcrumb("启动 \(appVersionString())")
   }
 
@@ -276,11 +277,19 @@ enum TiebaCrashRecorder {
   }
 
   private static func installSignalHandlers() {
+    // 备用信号栈：栈溢出导致的 SIGSEGV 发生时原栈已经用光，没有备用栈处理器根本跑不起来。
+    // sigaltstack 只对调用线程（主线程）生效 —— 主线程栈溢出是最常见的那种。
+    let stackSize = 64 * 1024
+    var alternateStack = stack_t(
+      ss_sp: UnsafeMutableRawPointer.allocate(byteCount: stackSize, alignment: 16),
+      ss_size: .init(stackSize),
+      ss_flags: 0)
+    _ = sigaltstack(&alternateStack, nil)
     for sig in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE, SIGSYS] {
       var action = sigaction()
       action.__sigaction_u = __sigaction_u(__sa_handler: tiebaCrashSignalHandler)
       _ = sigemptyset(&action.sa_mask)
-      action.sa_flags = 0
+      action.sa_flags = SA_ONSTACK
       _ = sigaction(sig, &action, nil)
     }
   }
@@ -301,7 +310,7 @@ enum TiebaCrashRecorder {
     }
   }
 
-  private static func pruneOldRecords() {
+  fileprivate static func pruneOldRecords() {
     let all = records()
     guard all.count > maxRecords else { return }
     for record in all.dropFirst(maxRecords) {
@@ -379,6 +388,9 @@ private func tiebaUncaughtExceptionHandler(_ exception: NSException) {
 }
 
 private func tiebaCrashSignalHandler(_ sig: Int32) {
+  // 看门狗：backtrace 要拿 dyld / unwinder 的锁，万一闪退时正好有人持锁，3 秒后 SIGALRM 的
+  // 默认动作照样结束进程，不会卡死在半写的记录上。
+  _ = alarm(3)
   if exceptionAlreadyRecorded == 0, let path = signalRecordPath {
     let fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
     if fd >= 0 {
@@ -398,9 +410,10 @@ private func tiebaCrashSignalHandler(_ sig: Int32) {
       _ = close(fd)
     }
   }
-  // 恢复默认处理再重新触发：进程照常退出，系统照常生成自己的崩溃报告。
+  // 只恢复默认处理、不再 raise：返回后出错的那条指令会重新执行（SIGSEGV/SIGBUS/SIGILL/
+  // SIGFPE/SIGTRAP），按默认动作带着原始现场结束进程；SIGABRT 由 abort() 自己收尾。
+  // 再 raise 一次反而会让系统崩溃报告的现场变成本处理器的栈。
   _ = signal(sig, SIG_DFL)
-  _ = raise(sig)
 }
 
 /// withUTF8Buffer 同时兼容 StaticString 的两种表示（单个 Unicode 标量的字面量没有指针表示，
