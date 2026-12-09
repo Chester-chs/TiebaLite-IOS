@@ -115,12 +115,19 @@ extension TiebaExploreFeedViewController {
     case .followed:
       // 没登录拿不到关注的吧列表：这一段退回系统推荐（与「推荐」同一套门槛与补页）。
       guard isLoggedIn else { return try await fetchPersonalized(page: page, filterAds: filterAds) }
-      let feed = try await TiebaFollowedFeed.page(
-        page, filterAds: filterAds, mixRecommendations: TiebaFollowedFeed.mixesRecommendations)
-      var result = FetchResult()
-      result.items = feed.items
-      result.hasMore = feed.hasMore
-      return result
+      do {
+        let feed = try await TiebaFollowedFeed.page(
+          page, filterAds: filterAds, mixRecommendations: TiebaFollowedFeed.mixesRecommendations)
+        var result = FetchResult()
+        result.items = feed.items
+        result.hasMore = feed.hasMore
+        return result
+      } catch {
+        // 拿不到关注列表（如登录过期）或这批吧都没加载出来：「关注的吧为主」退回系统推荐；
+        // 「只看关注的吧」如实报错。被取消（换页 / 重新加载）不算失败，不退回。
+        if Task.isCancelled || TiebaFollowedFeed.mode == "followedOnly" { throw error }
+        return try await fetchPersonalized(page: page, filterAds: filterAds)
+      }
     case .concern:
       var result = FetchResult()
       guard isLoggedIn else { return result }

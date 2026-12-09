@@ -58,7 +58,9 @@ enum TiebaFollowedFeed {
     // 推荐与各吧并发：夹推荐不额外多一个往返。
     async let recommended = recommendationItems(
       page: page, filterAds: filterAds, enabled: mixRecommendations)
-    let perForum = await bestThreads(of: batch, forumPage: round + 1, filterAds: filterAds)
+    // 这一批吧一个都没拉下来（多半是断网）：报错让页面给「重试」，而不是谎称「没有新帖」。
+    guard let perForum = await bestThreads(of: batch, forumPage: round + 1, filterAds: filterAds)
+    else { throw TiebaFollowedFeedError.batchUnavailable }
     let items = unique(mix(interleave(perForum), with: await recommended))
     return TiebaFeedAPI.FeedPage(items: items, hasMore: pageIndex + 1 < batches * maxForumPages)
   }
@@ -70,14 +72,15 @@ enum TiebaFollowedFeed {
       .sorted { $0.levelId > $1.levelId }
   }
 
-  /// 一批吧并发取帖（同时最多 4 个），结果按吧的顺序排好。
+  /// 一批吧并发取帖（同时最多 4 个），结果按吧的顺序排好；全部失败时返回 nil。
   private static func bestThreads(of forums: [TiebaForumInfo], forumPage: Int, filterAds: Bool) async
-    -> [[TiebaTypedFeedItem]]
+    -> [[TiebaTypedFeedItem]]?
   {
     await withTaskGroup(
-      of: (Int, [TiebaTypedFeedItem]).self, returning: [[TiebaTypedFeedItem]].self
+      of: (Int, [TiebaTypedFeedItem]?).self, returning: [[TiebaTypedFeedItem]]?.self
     ) { group in
       var groups = Array(repeating: [TiebaTypedFeedItem](), count: forums.count)
+      var succeeded = 0
       var nextIndex = 0
       while nextIndex < min(maxConcurrentForums, forums.count) {
         let index = nextIndex
@@ -86,7 +89,10 @@ enum TiebaFollowedFeed {
         nextIndex += 1
       }
       while let result = await group.next() {
-        groups[result.0] = result.1
+        if let threads = result.1 {
+          groups[result.0] = threads
+          succeeded += 1
+        }
         if nextIndex < forums.count {
           let index = nextIndex
           let forum = forums[index]
@@ -94,18 +100,19 @@ enum TiebaFollowedFeed {
           nextIndex += 1
         }
       }
-      return groups
+      return succeeded > 0 || forums.isEmpty ? groups : nil
     }
   }
 
   /// 一个吧里的好帖：去置顶、照常过滤（不套全站门槛），按「回复 + 2×点赞」取前几条。
+  /// 这个吧拉取失败返回 nil（与「拉到了但没有可看的帖子」= 空数组区分开）。
   private static func bestThreads(in forum: TiebaForumInfo, page: Int, filterAds: Bool) async
-    -> [TiebaTypedFeedItem]
+    -> [TiebaTypedFeedItem]?
   {
     guard
       let feed = try? await TiebaForumFeedAPI.page(
         forumName: forum.forumName, page: page, sortType: 0, isGood: false, classifyId: nil)
-    else { return [] }
+    else { return nil }
     let candidates = TiebaFeedFilter.visible(
       feed.threads.filter { !$0.isTop }, filterAds: filterAds, applyQualityThresholds: false)
     return candidates
@@ -167,5 +174,16 @@ enum TiebaFollowedFeed {
   private static func unique(_ items: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
     var seen = Set<String>()
     return items.filter { $0.id.isEmpty || seen.insert($0.id).inserted }
+  }
+}
+
+enum TiebaFollowedFeedError: LocalizedError {
+  /// 这一批关注的吧一个都没加载出来。
+  case batchUnavailable
+
+  var errorDescription: String? {
+    switch self {
+    case .batchUnavailable: return "关注的吧这一批都没加载出来，检查网络后重试"
+    }
   }
 }
