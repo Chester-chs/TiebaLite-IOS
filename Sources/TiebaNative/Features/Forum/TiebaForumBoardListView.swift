@@ -37,6 +37,13 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 内层 collection view 缓存（listScrollView 会被 JXPagingView 高频调用）。
   private var cachedScrollView: UIScrollView?
 
+  /// 本板块的加载 / 空 / 错提示。分页就绪后吧页不再用全屏状态页（会盖住吧头和板块栏），
+  /// 而列表一条都没有时连页脚（转圈、重试）都不显示 —— 不挂这一层，首屏加载中、拿不到帖子、
+  /// 加载失败三种情况看上去都是同一片空白，也没有重试入口。贴顶放，不随列表滚动。
+  private let stateOverlay = UIContentUnavailableView(configuration: .empty())
+  /// 当前挂着的是哪种提示（见 showListState）。
+  private var stateKey: String?
+
   init(boardIndex: Int) {
     self.boardIndex = boardIndex
     self.content = TiebaKindListContentView()
@@ -48,6 +55,15 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       content.trailingAnchor.constraint(equalTo: trailingAnchor),
       content.topAnchor.constraint(equalTo: topAnchor),
       content.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    stateOverlay.translatesAutoresizingMaskIntoConstraints = false
+    stateOverlay.isHidden = true
+    addSubview(stateOverlay)
+    NSLayoutConstraint.activate([
+      stateOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stateOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stateOverlay.topAnchor.constraint(equalTo: topAnchor, constant: 24),
+      stateOverlay.heightAnchor.constraint(equalToConstant: 280),
     ])
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
@@ -79,6 +95,27 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
 
   func endRefreshing() {
     content.endRefreshing()
+  }
+
+  /// 挂一条提示（空 / 错，见 TiebaContentUnavailable）。`key` 相同且已在显示就不重设：
+  /// 每次发布行都会重算提示，重设同一份配置会让转圈重新开始、按钮闪一下。
+  func showListState(_ configuration: UIContentUnavailableConfiguration, key: String) {
+    guard stateKey != key || stateOverlay.isHidden else { return }
+    stateKey = key
+    stateOverlay.configuration = configuration
+    stateOverlay.isHidden = false
+  }
+
+  /// 首屏在拉、列表还一条没有时的转圈。
+  func showLoadingState() {
+    var configuration = UIContentUnavailableConfiguration.loading()
+    configuration.text = "正在加载"
+    showListState(configuration, key: "loading")
+  }
+
+  func hideListState() {
+    stateKey = nil
+    stateOverlay.isHidden = true
   }
 
   /// 内层 collection view（JXPagingView 需要它做纵向滚动接管）。

@@ -149,6 +149,55 @@ jobs:
           xcrun simctl bootstatus "$udid" -b
           xcrun simctl list devices | grep "$udid"
 
+      # 推送服务 apsd 在 CI 虚拟机上连不上苹果的推送服务器，每秒重连好几次、刷上千行系统日志
+      # （实测一条流程的模拟器日志 4~5 万行里六成是它），整台模拟器跟着变慢。App 不用远程推送，
+      # 测试期间停掉它；停不掉也不影响自测（只打印结果，下一步的限时兜底照样生效）。
+      - name: Quiet the simulator push daemon (best effort)
+        run: |
+          echo "before:"; xcrun simctl spawn "$SIM_UDID" launchctl list 2>&1 | grep -i apsd || echo "  (not listed)"
+          xcrun simctl spawn "$SIM_UDID" launchctl disable system/com.apple.apsd 2>&1 || true
+          xcrun simctl spawn "$SIM_UDID" launchctl bootout system/com.apple.apsd 2>&1 || true
+          echo "after:"; xcrun simctl spawn "$SIM_UDID" launchctl list 2>&1 | grep -i apsd || echo "  (not listed)"
+
+      # Maestro 2.13 每条流程结束都用 `xcrun simctl spawn <udid> log show --start <流程开始> …`
+      # 扫一遍模拟器日志找闪退；它自带的 30 秒超时排在 readText() 之后，等于没有（上游 main
+      # 也一样）。日志一多，扫一次就要几分钟、越往后越久（实测第 4 条流程收尾卡了 10 分钟以上，
+      # 整步超时）。这里放一个 xcrun 垫片：只给这一种调用加 60 秒上限，超时就当没查到
+      # （Maestro 记一条警告后改看闪退报告文件；闪退判定另有 DiagnosticReports 兜底），
+      # 其余 xcrun 调用原样交给系统的 /usr/bin/xcrun。
+      - name: Bound Maestro's per-flow log scan
+        run: |
+          shim_dir="$RUNNER_TEMP/xcrun-shim"
+          mkdir -p "$shim_dir"
+          cat > "$shim_dir/xcrun" <<'SHIM'
+          #!/bin/bash
+          if [ "$1" = "simctl" ] && [ "$2" = "spawn" ] && [ "$4" = "log" ] && [ "$5" = "show" ]; then
+            out="$(mktemp)"; err="$(mktemp)"
+            /usr/bin/xcrun "$@" >"$out" 2>"$err" &
+            pid=$!
+            for _ in $(seq 1 60); do
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 1
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              kill "$pid" 2>/dev/null
+              # simctl spawn 出来的 log 进程不是它的子进程，按命令行单独收掉：只认行首或「/」后的
+              # `log show --start`（运行时路径里有空格；本垫片和 xcrun/simctl 的命令行里它前面是空格，不会误杀）。
+              pkill -f '(^|/)log show --start' 2>/dev/null
+              rm -f "$out" "$err"
+              echo "xcrun shim: log show still running after 60s, gave up" >&2
+              exit 124
+            fi
+            wait "$pid"; rc=$?
+            cat "$out"; cat "$err" >&2; rm -f "$out" "$err"
+            exit "$rc"
+          fi
+          exec /usr/bin/xcrun "$@"
+          SHIM
+          chmod +x "$shim_dir/xcrun"
+          echo "$shim_dir" >> "$GITHUB_PATH"
+          PATH="$shim_dir:$PATH" xcrun --version
+
       - name: Install app on simulator
         run: xcrun simctl install "$SIM_UDID" "$APP_PATH"
 
@@ -171,7 +220,7 @@ jobs:
       - name: Run Maestro flows
         id: maestro
         continue-on-error: true
-        timeout-minutes: 40
+        timeout-minutes: 50
         working-directory: harness
         run: |
           mkdir -p "$OUT_DIR"

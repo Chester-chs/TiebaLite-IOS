@@ -55,6 +55,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 吧默认排序只播种一次（进新吧会话）。
   var didSeedSort = false
   var loadingBoards: Set<Int> = []
+  /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
+  var boardErrors: [Int: String] = [:]
+  /// 首屏已落地过的板块：区分「还没拉过」和「拉了但一条没有」（后者才提示没有帖子）。
+  var loadedBoards: Set<Int> = []
   var isLoading: Bool { loadingBoards.contains(currentTab) }
   var isLoadingMore = false
   /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。

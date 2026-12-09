@@ -1,27 +1,20 @@
 appId: com.tiebalite.app
 name: 04-thread
 ---
-# 进吧 → 点开一个帖子 → 「只看楼主」开/关（2.2.1 起有提示与填色）→ 翻帖。
+# 从热榜点开第一条帖子 → 「只看楼主」开/关（2.2.1 起有提示与填色）→ 翻帖。
+# 不从吧里点：吧页列表在 CI（未登录、机房在海外）里可能拿不到帖子，热榜在 CI 里稳定有内容。
 - launchApp
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 60000
-- openLink: "tiebalite://forum/iphone"
-# iOS 26 起 openurl 会弹「在“Tieba”中打开？」系统确认框（模拟器英文界面按钮叫 Open）。
-- tapOn:
-    text: "Open"
-    optional: true
+- tapOn: "热榜"
 - extendedWaitUntil:
-    visible: "(?i)iphone吧"
-    timeout: 30000
+    visible: "热门话题|已展示全部热榜内容"
+    timeout: 60000
     optional: true
-- swipe:
-    start: "50%, 80%"
-    end: "50%, 45%"
-    duration: 400
-# 屏幕中部大概率是一条帖子（点到图片会开看图，同样截图留证）。
+# 第一条热帖的标题大致在屏幕 30% 高处（「热门话题」胶囊与分类胶囊之下）。
 - tapOn:
-    point: "50%, 62%"
+    point: "50%, 30%"
 - extendedWaitUntil:
     visible: "只看楼主"
     timeout: 30000

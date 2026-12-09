@@ -50,9 +50,15 @@ extension TiebaForumViewController {
     let seq = loadSeq
     if page == 1, buckets[tab].isEmpty {
       loadingBoards.insert(tab)
+      boardErrors[tab] = nil
       if tab == currentTab { boardLists[tab]?.content.footerState = .loading }
+      // 列表还一条没有时页脚不显示，转圈挂在板块提示层上（见 refreshBoardState）。
+      refreshBoardState(tab)
     }
     Task { @MainActor in
+      // 回包作废（期间发过更新的请求，loadSeq 已变）而这一板块还一条没有：收尾时补拉，
+      // 否则正看着的板块会停在没有任何请求在途的转圈 / 空白上。
+      var droppedEmptyFirstPage = false
       defer {
         self.inFlightLoads.remove(loadKey)
         self.loadingBoards.remove(tab)
@@ -60,6 +66,10 @@ extension TiebaForumViewController {
           self.isUserRefresh = false
           self.boardLists[tab]?.endRefreshing()
         }
+        if droppedEmptyFirstPage, tab == self.currentTab {
+          self.loadBoardIfNeeded(tab)
+        }
+        self.refreshBoardState(tab)
       }
       do {
         let result = try await TiebaForumBoardAPI.page(
@@ -68,13 +78,22 @@ extension TiebaForumViewController {
           forumId: self.card?.forumId ?? self.routeForumId,
           page: page
         )
-        guard seq == self.loadSeq else { return }
+        guard seq == self.loadSeq else {
+          droppedEmptyFirstPage = page == 1 && self.buckets[tab].isEmpty
+          return
+        }
         self.apply(result, tab: tab, page: page, timeType: semantics.timeType)
       } catch {
-        guard seq == self.loadSeq else { return }
+        guard seq == self.loadSeq else {
+          droppedEmptyFirstPage = page == 1 && self.buckets[tab].isEmpty
+          return
+        }
         if page == 1, self.buckets[tab].isEmpty {
           self.recordVisitIfNeeded()
           self.showState(.error(self.message(from: error)))
+          self.boardErrors[tab] = self.message(from: error)
+          TiebaCrashRecorder.breadcrumb(
+            "吧页「\(self.boardTitle(tab))」加载失败（\(Self.errorTag(error))）")
         } else if page > 1 {
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
@@ -92,6 +111,8 @@ extension TiebaForumViewController {
     if page == 1 {
       buckets[tab] = result.threads
       pages[tab] = 1
+      loadedBoards.insert(tab)
+      boardErrors[tab] = nil
     } else {
       // 上限 200 条（原 MAX_THREADS_PER_LIST，长翻页不无限增长）。
       buckets[tab] = Array((buckets[tab] + result.threads).suffix(200))
@@ -121,6 +142,90 @@ extension TiebaForumViewController {
       publish(fresh: page == 1)
       showList()
     }
+    if page == 1 {
+      // 足迹只记板块名和条数（不记吧名）：用户反馈「吧里没帖子」时能看出是接口没给还是被过滤。
+      if result.threads.isEmpty {
+        TiebaCrashRecorder.breadcrumb("吧页「\(boardTitle(tab))」首屏 0 条")
+      } else if tab == currentTab, makeTypedInputs().isEmpty {
+        TiebaCrashRecorder.breadcrumb(
+          "吧页「\(boardTitle(tab))」首屏 \(result.threads.count) 条全被过滤")
+      }
+    }
+  }
+
+  /// 板块提示层的唯一入口：按「在拉 / 失败 / 已落地」和可看行数决定挂什么。会让行或加载状态
+  /// 变化的地方（发布行、请求开始与收尾、切板块、子页创建）都调它，提示不会和列表内容对不上。
+  /// 以前分页就绪后这三种情况都是同一片空白：列表一条没有时页脚（转圈 / 重试）不显示。
+  func refreshBoardState(_ tab: Int) {
+    guard boards.indices.contains(tab), buckets.indices.contains(tab),
+      let list = boardLists[tab]
+    else { return }
+    let bucketIsEmpty = buckets[tab].isEmpty
+    if bucketIsEmpty, loadingBoards.contains(tab) {
+      list.showLoadingState()
+      return
+    }
+    if bucketIsEmpty, let message = boardErrors[tab] {
+      list.showListState(
+        TiebaContentUnavailable.error(message) { [weak self] in self?.retryBoard(tab) },
+        key: "error:\(message)"
+      )
+      return
+    }
+    // 可看行只能按当前板块算（makeTypedInputs 只认 currentTab）；后台板块切过来时会再算一次。
+    guard tab == currentTab, loadedBoards.contains(tab), makeTypedInputs().isEmpty else {
+      list.hideListState()
+      return
+    }
+    if bucketIsEmpty {
+      list.showListState(
+        TiebaContentUnavailable.empty(
+          image: "tray",
+          text: "这个板块暂时没有帖子",
+          secondaryText: "可以刷新一下，或换个板块看看",
+          buttonTitle: "刷新",
+          buttonImage: "arrow.clockwise"
+        ) { [weak self] in self?.retryBoard(tab) },
+        key: "empty"
+      )
+    } else {
+      list.showListState(
+        TiebaContentUnavailable.empty(
+          image: "line.3.horizontal.decrease.circle",
+          text: "这一页的帖子都被过滤掉了",
+          secondaryText: "在 设置 → 内容过滤 里可以调整门槛和屏蔽词"
+        ),
+        key: "filtered"
+      )
+    }
+  }
+
+  /// 提示层上的「刷新 / 重试」：清掉错误、重拉这一板块首屏（同一请求在途就等它）。
+  /// 不置 isUserRefresh：请求被在途去重挡掉时它不会被复位，下次静默加载会误触发触觉。
+  func retryBoard(_ tab: Int) {
+    guard boards.indices.contains(tab) else { return }
+    boardErrors[tab] = nil
+    load(tab: tab, page: 1)
+    refreshBoardState(tab)
+  }
+
+  func boardTitle(_ tab: Int) -> String {
+    boards.indices.contains(tab) ? boards[tab].title : "?"
+  }
+
+  /// 足迹里只记错误类型与错误码，不记文案（系统网络错误的描述里可能带请求地址）。
+  static func errorTag(_ error: Error) -> String {
+    if let apiError = error as? TiebaForumAPIError {
+      switch apiError {
+      case .api(let code, _): return "接口错误码 \(code)"
+      case .http(let status): return "HTTP \(status)"
+      case .invalidResponse: return "响应无法解析"
+      case .invalidURL: return "地址无效"
+      }
+    }
+    if let urlError = error as? URLError { return "网络错误 \(urlError.errorCode)" }
+    let nsError = error as NSError
+    return "\(nsError.domain) \(nsError.code)"
   }
 
   func loadMore() {
@@ -231,6 +336,8 @@ extension TiebaForumViewController {
   func publish(fresh: Bool) {
     let inputs = makeTypedInputs()
     driver(for: currentTab).publishTypedFeed(fresh: fresh) { inputs }
+    // 行集合变了（新数据、屏蔽/不感兴趣、过滤设置、字号……）：提示层跟着重算。
+    refreshBoardState(currentTab)
   }
 
   /// 点击/菜单/预热路径的强类型读取口：命中发布期写好的缓存直接复用。

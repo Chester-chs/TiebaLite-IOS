@@ -47,6 +47,8 @@ extension TiebaForumViewController {
       self.warmThreadOnPress(row)
     }
     boardLists[index] = view
+    // 子页可能在请求发出之后才被 JXPagingView 懒创建：把在拉 / 失败的提示补挂上。
+    refreshBoardState(index)
     return view
   }
 
@@ -91,6 +93,8 @@ extension TiebaForumViewController {
     buckets = Array(repeating: [], count: newBoards.count)
     pages = Array(repeating: 1, count: newBoards.count)
     hasMores = Array(repeating: true, count: newBoards.count)
+    boardErrors.removeAll()
+    loadedBoards.removeAll()
     drivers.removeAll()
     boardLists.removeAll()
     currentTab = 0
@@ -178,6 +182,8 @@ extension TiebaForumViewController {
       boardsBar.setSelected(index, animated: false)
     }
     loadBoardIfNeeded(index)
+    // 已有数据的板块不会重拉：在这里按新的当前板块重算提示（旧的失败 / 空态不能盖在帖子上）。
+    refreshBoardState(index)
   }
 
   /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
@@ -197,6 +203,7 @@ extension TiebaForumViewController {
       invalidateInFlight(tab: index)
     }
     loadBoardIfNeeded(index)
+    refreshBoardState(index)
   }
 
   func loadBoardIfNeeded(_ index: Int) {
