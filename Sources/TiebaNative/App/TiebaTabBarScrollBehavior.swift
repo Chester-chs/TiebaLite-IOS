@@ -93,9 +93,12 @@ final class TiebaTabBarScrollHider {
     if let scrollView { anchorY = scrollView.contentOffset.y }
   }
 
+  /// 先翻记账再改栏（藏栏同理）：改栏时若同步触发 contentOffset 的 KVO 重入，重入的 handle
+  /// 看到的已是新状态，不会把缩小后的 inset 记成 visibleBottomInset；没改成就退回。
   private func reveal() {
-    guard isHidden, applyHidden?(false) == true else { return }
+    guard isHidden else { return }
     isHidden = false
+    if applyHidden?(false) != true { isHidden = true }
   }
 
   private func handle(_ observed: UIScrollView) {
@@ -134,7 +137,8 @@ final class TiebaTabBarScrollHider {
       anchorY = min(anchorY, y)
       if y - anchorY > threshold {
         anchorY = y
-        if applyHidden?(true) == true { isHidden = true }
+        isHidden = true
+        if applyHidden?(true) != true { isHidden = false }
       }
     }
   }
