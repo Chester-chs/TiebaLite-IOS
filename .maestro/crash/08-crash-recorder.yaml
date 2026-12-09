@@ -7,15 +7,7 @@ name: 08-crash-recorder
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 60000
-- tapOn: "我的"
-- tapOn: "通用设置"
-- scrollUntilVisible:
-    element:
-      text: "更多设置"
-    direction: DOWN
-    timeout: 20000
-- tapOn: "更多设置"
-- tapOn: "闪退与日志"
+- runFlow: ../common/open-diagnostics.yaml
 - tapOn: "测试闪退记录"
 # 点下去 App 就退出了：这一步本身可能被 Maestro 当成失败，标可选。
 - tapOn:

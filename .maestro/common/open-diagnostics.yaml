@@ -1,0 +1,36 @@
+appId: com.tiebalite.app
+---
+# 子流程（07、08 共用，不单独当测试跑：config.yaml 只收顶层 *.yaml）：
+# 我的 → 通用设置 → 更多设置 → 闪退与日志。
+- tapOn: "我的"
+- tapOn: "通用设置"
+# 先等「设置」页真的打开（第一组的组名），再往下找「更多设置」（在最后一组「通用」里）。
+# 实测：不等就找，Maestro 在第 0 次就判「更多设置」可见、按它报的坐标点下去点空了，
+# 一直停在「设置」页顶部，后面「闪退与日志」自然找不到。
+- extendedWaitUntil:
+    visible: "外观与主题"
+    timeout: 15000
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- scrollUntilVisible:
+    element:
+      text: "更多设置"
+    direction: DOWN
+    timeout: 20000
+    centerElement: true
+- tapOn: "更多设置"
+# 「问题反馈」是「更多设置」页的第一组：页面打开后「闪退与日志」就在顶部。
+- extendedWaitUntil:
+    visible: "闪退与日志"
+    timeout: 15000
+- tapOn: "闪退与日志"

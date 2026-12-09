@@ -6,15 +6,7 @@ name: 07-diagnostics
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 60000
-- tapOn: "我的"
-- tapOn: "通用设置"
-- scrollUntilVisible:
-    element:
-      text: "更多设置"
-    direction: DOWN
-    timeout: 20000
-- tapOn: "更多设置"
-- tapOn: "闪退与日志"
+- runFlow: common/open-diagnostics.yaml
 - extendedWaitUntil:
     visible: "最近操作"
     timeout: 15000
