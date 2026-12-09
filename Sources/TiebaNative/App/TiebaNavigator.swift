@@ -156,7 +156,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     tabBar = tab
     // 「滑动时底栏 → 隐藏」的执行口：只在手机形态、根屏时真的藏底栏（二级页由 syncTabChrome 管）。
     TiebaTabBarScrollHider.shared.applyHidden = { [weak self] hidden in
-      self?.setRootTabBarHidden(hidden)
+      self?.setRootTabBarHidden(hidden) ?? false
     }
 
     // 四个 tab 各挂一条自己的导航栈。iOS 18 起用 UITab 描述（tabs 一旦设置，
@@ -281,11 +281,6 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     }
   }
 
-  /// 底栏滚动收纳开关。
-  public func setTabBarMinimizeEnabled(_ enabled: Bool) {
-    tabBar?.tabBarMinimizeEnabled = enabled
-  }
-
   /// 滑动时底栏（设置 → 导航与刷新）：收起走系统 tabBarMinimizeBehavior，
   /// 隐藏走 TiebaTabBarScrollHider，固定两者都不开。
   func applyTabBarScrollBehavior(_ behavior: TiebaTabBarScrollBehavior) {
@@ -303,12 +298,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   }
 
   /// 「隐藏」档藏/放底栏：只在手机形态、没有二级页压在上面时生效。
-  private func setRootTabBarHidden(_ hidden: Bool) {
-    guard let tabBar else { return }
-    guard #available(iOS 18.0, *) else { return }
-    guard tabBar.traitCollection.userInterfaceIdiom != .pad else { return }
-    if let shellNav, shellNav.viewControllers.count > 1 { return }
+  /// 返回这次是否真的改了（hider 只在改成功时翻记账）。
+  private func setRootTabBarHidden(_ hidden: Bool) -> Bool {
+    guard let tabBar else { return false }
+    guard #available(iOS 18.0, *) else { return false }
+    guard tabBar.traitCollection.userInterfaceIdiom != .pad else { return false }
+    if let shellNav, shellNav.viewControllers.count > 1 { return false }
     tabBar.setTabBarHidden(hidden, animated: true)
+    return true
   }
 
   /// 底栏角标（未读数）。空串清除。

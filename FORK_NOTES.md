@@ -25,7 +25,7 @@
 |---|---|
 | 名字与版本 | 显示名改为 Tieba；版本 2.2.1（build 7），灵动岛扩展的版本号在 `Extensions/TiebaLiveActivity/BUILD.bazel` 同步改 |
 | 检查更新 | 改读本 fork 的 Releases（`TiebaUpdateService.latestAPI`）；以后发版要递增版本号，否则检测不到 |
-| 滑动时底栏 | 新偏好 `tabBarScrollBehavior`：`fixed` / `minimize`（系统收成小胶囊）/ `hide`（整条隐藏，`App/TiebaTabBarScrollBehavior.swift`）；未设置时按旧开关 `tabBarMinimizeEnabled` 推断 |
+| 滑动时底栏 | 新偏好 `tabBarScrollBehavior`：`fixed` / `minimize`（系统收成小胶囊）/ `hide`（整条隐藏，往回滑 / 回到顶部 / 离底 120pt 内时出现，只作用于手机上的 tab 根屏，`App/TiebaTabBarScrollBehavior.swift`）；未设置时按旧开关 `tabBarMinimizeEnabled` 推断 |
 | 设置首页 | 参照 cilicili：外观与主题 / 导航与刷新 / 内容过滤 / 浏览 / 振动与签到 / 账号与安全 / 通用；「浏览」直达三个子页，「阅读与贴子」改名「看帖」；首页分段、启动默认页、双击回顶挪到「导航与刷新」 |
 | 只看楼主 | 开启时药丸填满主色，切换时弹提示「只看楼主 / 显示全部回复」 |
 | 消息页 | 关掉大标题（会压住首行） |

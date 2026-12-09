@@ -513,6 +513,11 @@ public final class TiebaRouteHostViewController: UIViewController {
   public override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     syncNativeScreenChrome()
+    // 「滑动时底栏 → 隐藏」：切 tab、从二级页返回后这一屏重新成为当前 tab 根屏，
+    // 让 hider 改观察它（切 tab 不一定再走一次布局趟，只靠 syncContentScrollView 会漏）。
+    if TiebaNavigator.shared.isCurrentTabRoot(self) {
+      TiebaTabBarScrollHider.shared.track(scrollViewForSystem())
+    }
   }
 
   private func applyRouteChrome() {

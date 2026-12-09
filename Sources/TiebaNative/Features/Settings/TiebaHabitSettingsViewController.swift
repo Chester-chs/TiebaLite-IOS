@@ -111,9 +111,9 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
   /// 三页合计展示的全部偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
   /// 跨页共用一份：详情页各自只渲染自己那页的行，setValue 对不在屏的行无害。
   private static let preferenceKeys = [
-    "homePageShowHistoryForum", "forumListSingle", "startTab", "incognitoMode",
+    "homePageShowHistoryForum", "forumListSingle", "incognitoMode",
     "useBuiltInBrowser",
-    "navBarDoubleTapToTop", "tabBarMinimizeEnabled", "defaultSortType", "defaultPostSort",
+    "defaultSortType", "defaultPostSort",
     "hideMedia",
     "imageGridLayout",
     "showBothUsername", "showShortcutInThread", "threadShowForumName", "forumFabFunction",
@@ -157,8 +157,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     setFlag("forumListSingle", default: true)
     setFlag("incognitoMode", default: false)
     setFlag("useBuiltInBrowser", default: true)
-    setFlag("navBarDoubleTapToTop", default: true)
-    setFlag("tabBarMinimizeEnabled", default: true)
     setFlag("hideMedia", default: false)
     setFlag("imageGridLayout", default: false)
     setFlag("showBothUsername", default: false)
@@ -184,10 +182,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     setFlag("cardContentFlush", default: true)
     setFlag("collectSeeLz", default: true)
     setFlag("collectDescSort", default: false)
-    form.setValue(
-      id: "startTab",
-      value: TiebaPreferences.string(
-        "startTab", allowed: Self.startTabs.map(\.value), default: "explore"))
     form.setValue(
       id: "defaultSortType",
       value: TiebaPreferences.string(
@@ -454,11 +448,8 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     case .toggle(let id, let value):
       // 触觉不在页面层补发：行内控件（cell.toggleChanged）拨动时已经发过一次，
       // 再补一次就是背靠背两次相同 pattern（用户口径「手感发糊」）。
-      guard write(id, bool: value) else { return }
-      // 底栏收纳立即生效（原生壳的唯一开关入口；旧实现侧内存副本见报告）。
-      if id == "tabBarMinimizeEnabled" {
-        TiebaNavigator.shared.setTabBarMinimizeEnabled(value)
-      }
+      // 「底栏滚动收纳」开关已并入设置首页「滑动时底栏」（即时生效在那边处理）。
+      write(id, bool: value)
     case .pick:
       TiebaSceneHaptics.fire("toggle")
       // 行 id 与偏好键逐字同名（见 makeSections）：落库 + 回推走基类默认实现。
