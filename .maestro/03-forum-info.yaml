@@ -1,0 +1,26 @@
+appId: com.tiebalite.app
+name: 03-forum-info
+---
+# 用户实际路径：进吧 → 点吧头（吧名那一行）→「吧信息」页 → 滑动。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- openLink: "tiebalite://forum/iphone"
+- extendedWaitUntil:
+    visible: "(?i)iphone吧"
+    timeout: 30000
+    optional: true
+- tapOn:
+    text: "(?i)iphone吧"
+    optional: true
+- extendedWaitUntil:
+    visible: "吧信息"
+    timeout: 20000
+    optional: true
+- takeScreenshot: 03-1-forum-info
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 300
+- takeScreenshot: 03-2-forum-info-scrolled

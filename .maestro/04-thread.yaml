@@ -1,0 +1,41 @@
+appId: com.tiebalite.app
+name: 04-thread
+---
+# 进吧 → 点开一个帖子 → 「只看楼主」开/关（2.2.1 起有提示与填色）→ 翻帖。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- openLink: "tiebalite://forum/iphone"
+- extendedWaitUntil:
+    visible: "(?i)iphone吧"
+    timeout: 30000
+    optional: true
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 45%"
+    duration: 400
+# 屏幕中部大概率是一条帖子（点到图片会开看图，同样截图留证）。
+- tapOn:
+    point: "50%, 62%"
+- extendedWaitUntil:
+    visible: "只看楼主"
+    timeout: 30000
+    optional: true
+- takeScreenshot: 04-1-thread
+- tapOn:
+    text: "只看楼主"
+    optional: true
+- takeScreenshot: 04-2-thread-only-lz
+- tapOn:
+    text: "只看楼主"
+    optional: true
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 25%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 25%"
+    duration: 400
+- takeScreenshot: 04-3-thread-scrolled

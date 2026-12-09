@@ -1,0 +1,45 @@
+appId: com.tiebalite.app
+name: 05-settings-tabbar
+---
+# 我的 → 通用设置 → 「滑动时底栏」切到「隐藏」→ 回首页往下滑（底栏应藏起）→ 往回滑（应出现）
+# → 再切回「收起」（默认档），不影响后面的流程。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- extendedWaitUntil:
+    visible: "滑动时底栏"
+    timeout: 15000
+- takeScreenshot: 05-1-settings
+# 选择器是「点右侧当前值弹菜单」：默认档显示「收起」。
+- tapOn: "收起"
+- tapOn: "隐藏"
+- takeScreenshot: 05-2-picked-hide
+# 返回：从左边缘右滑（系统返回手势）。
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- tapOn: "首页"
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- takeScreenshot: 05-3-home-bar-should-be-hidden
+- swipe:
+    start: "50%, 35%"
+    end: "50%, 75%"
+    duration: 400
+- takeScreenshot: 05-4-home-bar-should-be-back
+# 复原默认档（收起）。
+- tapOn: "我的"
+- tapOn: "通用设置"
+- tapOn: "隐藏"
+- tapOn: "收起"
+- takeScreenshot: 05-5-restored

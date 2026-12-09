@@ -1,0 +1,17 @@
+# Maestro 自测工作区（.github/workflows/selftest.yml 在模拟器上跑这里的全部流程）。
+#
+# 判定口径：流程里只把「不依赖网络的界面文字」设为必须出现；页面数据走真实网络
+# （GitHub 机房在海外，可能慢或失败），相关等待都标了 optional —— 真正的硬门槛是
+# 「全程不闪退」（工作流另外收集模拟器的闪退日志），其余靠每步截图人工过目。
+# 一个流程失败不影响后面的流程继续跑：一次看全所有问题。
+flows:
+  - "*.yaml"
+executionOrder:
+  continueOnFailure: true
+  flowsOrder:
+    - 01-home-feed
+    - 02-forum-drag-before-load
+    - 03-forum-info
+    - 04-thread
+    - 05-settings-tabbar
+    - 06-tabs-and-search
