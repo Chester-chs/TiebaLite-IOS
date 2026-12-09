@@ -70,8 +70,10 @@ jobs:
           ref: ${{ inputs.app_ref || github.sha }}
           path: app
 
-      - name: Cache Bazel
-        uses: actions/cache@v4
+      # 缓存拆成 restore / save 两步：actions/cache 默认只在整个 job 成功时才存，自测一失败
+      # 编译结果就白丢、下一轮又冷编二十多分钟。编译成功就立刻存，不看后面测得怎样。
+      - name: Restore Bazel cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.bazel_cache/disk
@@ -82,6 +84,7 @@ jobs:
 
       # 用 release 配置（-c opt）：与交付的 IPA 同一套优化/断言口径，测到的就是用户会遇到的。
       - name: Build simulator app
+        id: build
         working-directory: app
         run: |
           brew install bazelisk
@@ -105,6 +108,15 @@ jobs:
           fi
           echo "APP_PATH=$app_path" >> "$GITHUB_ENV"
           echo "app: $app_path"
+
+      - name: Save Bazel cache
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.bazel_cache/disk
+            ~/.bazel_cache/repository
+          key: bazel-sim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/MODULE.bazel', 'app/MODULE.bazel.lock', 'app/.bazelrc', 'app/.bazelversion', 'app/**/BUILD.bazel') }}-${{ github.run_id }}
 
       - name: Boot iPhone simulator
         run: |

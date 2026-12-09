@@ -14,6 +14,10 @@ name: 06-tabs-and-search
 - takeScreenshot: 06-3-my
 - tapOn: "首页"
 - openLink: "tiebalite://search?q=iphone"
+# iOS 26 起 openurl 会弹「在“Tieba”中打开？」系统确认框（模拟器英文界面按钮叫 Open）。
+- tapOn:
+    text: "Open"
+    optional: true
 - extendedWaitUntil:
     visible: "(?i).*iphone.*"
     timeout: 30000
