@@ -58,6 +58,12 @@ jobs:
       # 官方 release 附带的 checksums_sha256.txt 里 maestro.zip 的值；换版本时一并更新。
       MAESTRO_SHA256: 'ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff'
       OUT_DIR: ${{ github.workspace }}/selftest-out
+      # GitHub 的 Intel Mac 上 Maestro 的 XCTest 驱动起得慢，默认等待会超时
+      # （实测：IOSDriverTimeoutException: iOS driver not ready in time）。放宽到 5 分钟。
+      MAESTRO_DRIVER_STARTUP_TIMEOUT: '300000'
+      # 不向 Maestro 发送使用统计。
+      MAESTRO_CLI_NO_ANALYTICS: '1'
+      MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
     steps:
       - name: Checkout self-test flows
         uses: actions/checkout@v4
