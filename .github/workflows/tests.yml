@@ -1,0 +1,54 @@
+name: Core Logic Tests
+
+# 跑 //Tests:core_logic_tests（只编 Foundation-only 的纯逻辑文件，不牵入 UIKit / 网络 / SQLite）。
+# 打包 IPA 的 build-ipa.yml 不跑测试，所以单独一条：推送 quality-filter 分支、提 PR 或手动触发时运行。
+
+on:
+  push:
+    branches:
+      - quality-filter
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Core logic tests
+    runs-on: macos-26
+    timeout-minutes: 60
+    concurrency:
+      group: core-tests-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Cache Bazel
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bazel_cache/disk
+            ~/.bazel_cache/repository
+          key: bazel-tests-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc', '.bazelversion', 'BUILD.bazel', '**/BUILD.bazel') }}
+          restore-keys: |
+            bazel-tests-${{ runner.os }}-
+
+      # 与 build-ipa.yml 同理：缓存目录要写进 .bazelrc.user（.bazelrc 用 try-import 引入）才会生效。
+      - name: Enable Bazel disk/repository cache
+        run: |
+          cat > .bazelrc.user <<EOF
+          build --disk_cache=$HOME/.bazel_cache/disk
+          build --repository_cache=$HOME/.bazel_cache/repository
+          EOF
+
+      - name: Run core logic tests
+        run: |
+          brew install bazelisk
+          sh Tests/run-tests.sh --test_output=errors
