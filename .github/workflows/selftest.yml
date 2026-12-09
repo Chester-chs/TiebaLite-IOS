@@ -1,0 +1,201 @@
+name: Self-test (simulator + Maestro)
+
+# 自测：在 GitHub 云端 Mac 上编译模拟器版 App → 启动 iPhone 模拟器 → 安装 → 用 Maestro 按
+# .maestro/ 里的流程把主要页面走一遍（每步截图）→ 收集模拟器上的闪退日志。
+# 任一流程失败或出现闪退即判失败（发版前必须跑过）。截图、报告、闪退日志都在 Artifact
+# selftest-results 里。
+#
+# 局限：CI 里不放任何账号（不需要也不使用 secrets），关注的吧 / 消息 / 签到等需要登录的功能
+#       测不到；模拟器 ≠ 真机；页面数据走真实网络（机房在海外），网络相关的等待是可选的，
+#       硬门槛是「不闪退 + 静态界面在」。
+#
+# app_ref：要测的 App 代码版本（留空 = 触发分支的这次提交）。自测流程（.maestro/）始终取
+#          触发分支上的，所以可以拿新脚本去测旧代码（比如验证自测能不能抓到某个已修的闪退）。
+
+on:
+  # 推送即自测：只在 App 代码 / 自测脚本变化时跑。selftest/** 分支用来拿新脚本测旧代码
+  # （workflow_dispatch 只认默认分支上存在的工作流，本 fork 的默认分支是上游的 main）。
+  push:
+    branches:
+      - quality-filter
+      - 'selftest/**'
+    paths:
+      - 'Sources/**'
+      - 'TiebaLite/**'
+      - 'Extensions/**'
+      - 'MODULE.bazel'
+      - 'BUILD.bazel'
+      - '.maestro/**'
+      - '.github/workflows/selftest.yml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: '构建机器（Intel 排队最稳；Apple 芯片用 macos-26）'
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+        default: macos-26-intel
+      app_ref:
+        description: '要测的 App 代码版本（commit / tag / 分支；留空 = 当前分支这次提交）'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: Self-test
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 120
+    concurrency:
+      group: selftest-${{ github.ref }}-${{ inputs.app_ref || 'head' }}-${{ inputs.runner || 'macos-26-intel' }}
+      cancel-in-progress: true
+    env:
+      MAESTRO_VERSION: '2.13.0'
+      # 官方 release 附带的 checksums_sha256.txt 里 maestro.zip 的值；换版本时一并更新。
+      MAESTRO_SHA256: 'ccc536679ed35e3a84b7e9e5c364f2371204c291fb331fec8c00e3e496dda5ff'
+      OUT_DIR: ${{ github.workspace }}/selftest-out
+    steps:
+      - name: Checkout self-test flows
+        uses: actions/checkout@v4
+        with:
+          path: harness
+
+      - name: Checkout app source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.app_ref || github.sha }}
+          path: app
+
+      - name: Cache Bazel
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bazel_cache/disk
+            ~/.bazel_cache/repository
+          key: bazel-sim-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/MODULE.bazel', 'app/MODULE.bazel.lock', 'app/.bazelrc', 'app/.bazelversion', 'app/**/BUILD.bazel') }}
+          restore-keys: |
+            bazel-sim-${{ runner.os }}-${{ runner.arch }}-
+
+      # 用 release 配置（-c opt）：与交付的 IPA 同一套优化/断言口径，测到的就是用户会遇到的。
+      - name: Build simulator app
+        working-directory: app
+        run: |
+          brew install bazelisk
+          cat > .bazelrc.user <<EOF
+          build --disk_cache=$HOME/.bazel_cache/disk
+          build --repository_cache=$HOME/.bazel_cache/repository
+          EOF
+          # 模拟器架构跟宿主走：Intel = x86_64 模拟器，Apple 芯片 = sim_arm64。
+          # 直接传 --ios_multi_cpus（不依赖 .bazelrc 的 config），旧版本代码也能这样编。
+          case "$(uname -m)" in arm64) cpu=sim_arm64 ;; *) cpu=x86_64 ;; esac
+          bazel build //:App --config=release --ios_multi_cpus="$cpu"
+          mkdir -p "$RUNNER_TEMP/simapp"
+          if [ -f bazel-bin/App.ipa ]; then
+            unzip -q bazel-bin/App.ipa -d "$RUNNER_TEMP/simapp"
+          fi
+          app_path="$(find "$RUNNER_TEMP/simapp" bazel-bin/ -maxdepth 4 -type d -name 'tiebalite.app' 2>/dev/null | head -1)"
+          if [ -z "$app_path" ]; then
+            echo "::error::找不到模拟器 .app 产物"
+            ls -la bazel-bin/ || true
+            exit 1
+          fi
+          echo "APP_PATH=$app_path" >> "$GITHUB_ENV"
+          echo "app: $app_path"
+
+      - name: Boot iPhone simulator
+        run: |
+          xcrun simctl list runtimes
+          udid="$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+          best = None
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              version = (int(m.group(1)), int(m.group(2)))
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      key = (version, d["name"])
+                      if best is None or key > best[0]:
+                          best = (key, d["udid"])
+          if best is None:
+              sys.exit("no available iPhone simulator")
+          print(best[1])
+          ')"
+          echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
+          xcrun simctl boot "$udid" || true
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl list devices | grep "$udid"
+
+      - name: Install app on simulator
+        run: xcrun simctl install "$SIM_UDID" "$APP_PATH"
+
+      - name: Set up Java (Maestro needs 17+)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Maestro (pinned, checksum verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" \
+            "https://github.com/mobile-dev-inc/Maestro/releases/download/cli-${MAESTRO_VERSION}/maestro.zip"
+          echo "${MAESTRO_SHA256}  $RUNNER_TEMP/maestro.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME"
+          echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Run Maestro flows
+        id: maestro
+        continue-on-error: true
+        working-directory: harness
+        run: |
+          mkdir -p "$OUT_DIR"
+          maestro --version
+          maestro --device "$SIM_UDID" test .maestro \
+            --format junit --output "$OUT_DIR/report.xml" \
+            --test-output-dir "$OUT_DIR/maestro"
+
+      - name: Collect crash reports and screenshots
+        if: always()
+        run: |
+          mkdir -p "$OUT_DIR/crashes"
+          # 模拟器里的闪退日志落在宿主机的 DiagnosticReports（进程名 tiebalite）。
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -name 'tiebalite*' \
+            -exec cp {} "$OUT_DIR/crashes/" \; 2>/dev/null || true
+          # 截图默认进 --test-output-dir；万一落在工作目录也一并收走。
+          find harness -maxdepth 2 -name '*.png' -exec cp {} "$OUT_DIR/" \; 2>/dev/null || true
+          n="$(find "$OUT_DIR/crashes" -type f | wc -l | tr -d ' ')"
+          echo "crash reports: $n"
+          echo "CRASH_COUNT=$n" >> "$GITHUB_ENV"
+          for f in "$OUT_DIR"/crashes/*; do
+            [ -f "$f" ] || continue
+            echo "===== $f ====="
+            head -c 6000 "$f"
+            echo
+          done
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-results
+          path: selftest-out
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Verdict
+        if: always()
+        run: |
+          if [ "${CRASH_COUNT:-0}" != "0" ]; then
+            echo "::error::自测期间 App 闪退 ${CRASH_COUNT} 次（日志见 selftest-results/crashes）"
+            exit 1
+          fi
+          if [ "${{ steps.maestro.outcome }}" != "success" ]; then
+            echo "::error::Maestro 流程有失败（截图与报告见 selftest-results）"
+            exit 1
+          fi
+          echo "自测通过：全部流程走完、无闪退"

@@ -1,0 +1,26 @@
+appId: com.tiebalite.app
+name: 06-tabs-and-search
+---
+# 四个底栏页逐个点开（未登录态）→ 搜索直达。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "关注的吧"
+- takeScreenshot: 06-1-followed-forums
+- tapOn: "消息"
+- takeScreenshot: 06-2-messages
+- tapOn: "我的"
+- takeScreenshot: 06-3-my
+- tapOn: "首页"
+- openLink: "tiebalite://search?q=iphone"
+- extendedWaitUntil:
+    visible: "(?i).*iphone.*"
+    timeout: 30000
+    optional: true
+- takeScreenshot: 06-4-search
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 400
+- takeScreenshot: 06-5-search-scrolled

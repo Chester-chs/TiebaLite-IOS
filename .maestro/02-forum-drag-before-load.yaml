@@ -1,0 +1,34 @@
+appId: com.tiebalite.app
+name: 02-forum-drag-before-load
+---
+# 回归：2.2.0 实机闪退 —— 吧页列表还没加载出来（0 个 section）时一拖就崩
+# （滚动预热 aheadIndexPaths 直接问 numberOfItems(inSection: 0)）。打开吧后立刻连拖几下。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- openLink: "tiebalite://forum/iphone"
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 40%"
+    duration: 120
+- swipe:
+    start: "50%, 40%"
+    end: "50%, 80%"
+    duration: 120
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 120
+- takeScreenshot: 02-1-forum-dragged-early
+# 吧头出现（网络相关，可选）后再滑一次。
+- extendedWaitUntil:
+    visible: "(?i)iphone吧"
+    timeout: 30000
+    optional: true
+- takeScreenshot: 02-2-forum-loaded
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 30%"
+    duration: 300
+- takeScreenshot: 02-3-forum-scrolled

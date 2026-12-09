@@ -1,0 +1,32 @@
+appId: com.tiebalite.app
+name: 01-home-feed
+---
+# 冷启动（清数据）→ 首页「推荐 | 热榜」→ 来回滑动。
+- launchApp:
+    clearState: true
+# 「推荐」是首页顶部分段的固定文字，不依赖网络：等不到说明启动/首页本身有问题。
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- takeScreenshot: 01-1-home
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- swipe:
+    start: "50%, 28%"
+    end: "50%, 78%"
+    duration: 400
+- takeScreenshot: 01-2-home-scrolled
+- tapOn: "热榜"
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- takeScreenshot: 01-3-hot
+- tapOn: "推荐"
+- takeScreenshot: 01-4-back-to-recommend
