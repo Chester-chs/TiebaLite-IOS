@@ -230,6 +230,9 @@ extension TiebaExploreFeedViewController {
     guard !threadId.isEmpty else { return }
     let name = item.forumName
     let forumId = item.forumId
+    // 先在本机记住这个吧（TiebaQualityFilter）：推荐、关注动态、热榜刷新后都不再出现。
+    // 服务端的「不感兴趣」只影响推荐算法，未登录或请求失败时本机屏蔽照样生效。
+    let savedLocally = !name.isEmpty && TiebaQualityFilter.blockForum(name)
     Task { @MainActor in
       do {
         try await TiebaFeedAPI.submitDislike(
@@ -237,16 +240,19 @@ extension TiebaExploreFeedViewController {
           dislikeIds: TiebaDislikeSheetViewController.forumReasonId,
           forumId: forumId
         )
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(
-          message: name.isEmpty ? "已屏蔽这个吧" : "已屏蔽 \(name)吧",
-          style: .success
-        )
-        removeForumRows(name: name, threadId: threadId)
       } catch {
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "屏蔽失败，请稍后重试", style: .error)
+        guard savedLocally else {
+          TiebaSceneHaptics.fire("action-fail")
+          TiebaStatusPill.shared.show(message: "屏蔽失败，请稍后重试", style: .error)
+          return
+        }
       }
+      TiebaSceneHaptics.fire("action-success")
+      TiebaStatusPill.shared.show(
+        message: name.isEmpty ? "已屏蔽这个吧" : "已屏蔽 \(name)吧",
+        style: .success
+      )
+      removeForumRows(name: name, threadId: threadId)
     }
   }
 

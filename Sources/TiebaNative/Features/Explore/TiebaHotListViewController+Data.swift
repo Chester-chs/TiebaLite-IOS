@@ -207,6 +207,9 @@ extension TiebaHotListViewController {
   func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
     guard !threads.isEmpty else { return [] }
     let filter = TiebaPostBlockFilter.load()
+    // 屏蔽的吧始终生效；质量门槛只在打开「应用到热榜」时生效（热榜本身已经挑过）。
+    let quality = TiebaQualityFilter.load()
+    let applyQuality = TiebaQualityFilter.appliesToHotList
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
     return threads.filter { thread in
@@ -215,7 +218,9 @@ extension TiebaHotListViewController {
         filterAds: false,
         filterDeleted: filterDeleted,
         filterReply: filterReply,
-        filter: filter
+        filter: filter,
+        quality: quality,
+        applyQualityThresholds: applyQuality
       )
     }
   }

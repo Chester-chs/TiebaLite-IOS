@@ -181,7 +181,7 @@ extension TiebaForumViewController {
   /// 行派发的输入版本串（偏好/屏蔽表/字号/网格开关都会让它变）。
   func rowVersionString() -> String {
     let options = TiebaTypedFeedRowOptions.current(closeMenuOptions: ["dislike", "block"])
-    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)"
+    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)|\(TiebaQualityFilter.revision())"
   }
 
   func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
@@ -193,11 +193,14 @@ extension TiebaForumViewController {
       cardContextMenu: true
     )
     let blockFilter = TiebaPostBlockFilter.load()
+    // 「应用到吧内列表」打开时才按质量门槛过滤；屏蔽的吧不在吧内生效（进了这个吧就是想看它）。
+    let quality = TiebaQualityFilter.appliesToForum ? TiebaQualityFilter.load() : TiebaQualityFilter()
     let timeType = semantics(currentTab).timeType
     var inputs: [TiebaTypedFeedRowInput] = []
     inputs.reserveCapacity(buckets[currentTab].count + 4)
 
     @inline(__always) func appendIfVisible(_ thread: TiebaTypedFeedItem, timeType: String) {
+      if quality.hasThresholds, !quality.meetsThresholds(TiebaQualityFacts(thread)) { return }
       if !blockFilter.isEmpty {
         let text = "\(thread.title) \(thread.abstractText)"
         if blockFilter.isContentBlocked(text) { return }

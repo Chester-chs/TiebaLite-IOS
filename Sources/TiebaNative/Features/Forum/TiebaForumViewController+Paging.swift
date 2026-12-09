@@ -83,8 +83,14 @@ extension TiebaForumViewController {
     boardsBar.setBoards(newBoards.map(\.title))
   }
 
-  /// 首屏落在哪个板块：服务端 is_default 优先，否则第一档（改造前默认「热门」）。
+  /// 首屏落在哪个板块：打开了「进吧默认看精品」且吧里有精品板块时落在精品；
+  /// 否则服务端 is_default 优先，再否则第一档（改造前默认「热门」）。
   func defaultBoardIndex() -> Int {
+    if TiebaQualityFilter.opensGoodBoardByDefault,
+      let index = boards.firstIndex(where: { $0.kind == .good })
+    {
+      return index
+    }
     if boardsResolved, let index = boards.firstIndex(where: { $0.isDefault }) { return index }
     return 0
   }

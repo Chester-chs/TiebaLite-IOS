@@ -14,6 +14,12 @@ extension TiebaQualityFilter {
     static let blockedForums = "qualityBlockedForums"
     static let applyToHotList = "qualityApplyToHotList"
     static let applyToForum = "qualityApplyToForum"
+    static let forumOpensGood = "qualityForumOpensGood"
+  }
+
+  /// 进吧时默认打开精品板块（吧里有精品板块时）。默认关。
+  static var opensGoodBoardByDefault: Bool {
+    TiebaPreferenceSnapshot.bool(Key.forumOpensGood, default: false)
   }
 
   /// 按当前偏好组装过滤器。偏好读走进程内缓存，可以在列表构造路径上调用。
