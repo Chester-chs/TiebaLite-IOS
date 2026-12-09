@@ -15,3 +15,4 @@ executionOrder:
     - 04-thread
     - 05-settings-tabbar
     - 06-tabs-and-search
+    - 07-diagnostics

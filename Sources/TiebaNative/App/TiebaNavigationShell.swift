@@ -291,6 +291,8 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     if index == lastTabSelectionIndex, now - lastTabSelectionAt < 0.05 { return }
     lastTabSelectionIndex = index
     lastTabSelectionAt = now
+    let names = TiebaRouteTable.tabNames
+    TiebaCrashRecorder.breadcrumb("底栏 " + (names.indices.contains(index) ? names[index] : String(index)))
     let selected = indexOfSelected
     if index == selected {
       // 重按已选中 tab（回顶/刷新由各 tab 根屏的 tabReselected 受理），档位

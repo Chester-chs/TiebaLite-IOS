@@ -290,7 +290,16 @@ final class TiebaHttpClient: @unchecked Sendable {
       request.httpBody = Data(body.utf8)
     }
 
-    let response = try await perform(request)
+    let response: TiebaHttpTransportResponse
+    do {
+      response = try await perform(request)
+    } catch {
+      Self.noteFailure(url: url, error: error)
+      throw error
+    }
+    if response.statusCode >= 400 {
+      TiebaCrashRecorder.breadcrumb("请求失败 HTTP \(response.statusCode) \(url.path)")
+    }
     return TiebaHttpRawResponse(
       status: response.statusCode,
       statusText: HTTPURLResponse.localizedString(forStatusCode: response.statusCode),
@@ -306,11 +315,28 @@ final class TiebaHttpClient: @unchecked Sendable {
     guard let url = request.url, Self.isAllowedHost(url) else {
       throw TiebaClientError.disallowedHost
     }
-    let response = try await perform(request)
+    let response: TiebaHttpTransportResponse
+    do {
+      response = try await perform(request)
+    } catch {
+      Self.noteFailure(url: url, error: error)
+      throw error
+    }
     guard (200..<300).contains(response.statusCode) else {
+      TiebaCrashRecorder.breadcrumb("请求失败 HTTP \(response.statusCode) \(url.path)")
       throw TiebaClientError.httpStatus(response.statusCode)
     }
     return response.data
+  }
+
+  /// 「最近操作」里记一笔请求出错：只记路径与错误码（不记参数、请求头、Cookie）；
+  /// 取消是正常行为（滑走、换页），不记。
+  private static func noteFailure(url: URL, error: Error) {
+    if let clientError = error as? TiebaClientError, case .cancelled = clientError { return }
+    if error is CancellationError { return }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
+    TiebaCrashRecorder.breadcrumb("请求出错 \(url.path) \(nsError.domain) \(nsError.code)")
   }
 
   // MARK: - 发送核心

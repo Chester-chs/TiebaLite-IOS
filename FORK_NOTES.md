@@ -19,6 +19,17 @@
 | 首页分段 | 推荐、热榜固定；关注动态、广场默认隐藏，可在设置里打开（重新打开 App 生效） |
 | 设置 | 设置首页分组改为 外观与主题 / 内容过滤 / 使用习惯 / 图片与流量 / 账号与安全 / 通用；新增「内容过滤」页 |
 
+## 2.2.3 闪退记录 + 自测
+
+| 变化 | 说明 |
+|---|---|
+| 闪退记录 | `Core/TiebaCrashRecorder.swift`：未捕获 ObjC 异常（同步写全文）+ 信号类闪退（信号处理器只用 open/write/backtrace_symbols_fd 与预分配缓冲区）+ 最近 80 步操作足迹（打开的页面路径、底栏、请求失败的路径与错误码、前后台/内存告警）。存 `Application Support/Diagnostics/crash-*.txt`（排除 iCloud 备份，最多 20 条），记录头含主二进制 UUID 与加载地址 |
+| 系统诊断 | `Core/TiebaMetricKitReceiver.swift`：MetricKit 下次启动交付的闪退诊断转存成「系统诊断」记录（侧载能否收到看系统） |
+| 闪退与日志页 | 设置 → 更多设置 → 问题反馈 → 闪退与日志：最近操作 / 闪退记录全文（复制、分享）/ 测试闪退记录；上次闪退过则启动 2.5s 后提示一次（`TiebaDiagnosticsPrompt`）|
+| 足迹接入点 | `TiebaNavigator.navigate`（路径，去掉参数）、`TiebaMainTabBarController.handleTabSelection`、`TiebaHttpClient.send/sendData` 失败分支（只记路径 + 状态码/错误码，不记参数、请求头、Cookie）|
+| dSYM | build-ipa 多传一个 Artifact `dsym`（`dSYM.zip`，保留 90 天）：配合记录头的 UUID/加载地址把地址还原成函数名 |
+| 自测 | `.github/workflows/selftest.yml` + `.maestro/`：推送到 quality-filter（App 代码或自测脚本有变化）即在模拟器上跑 7 条主流程并逐步截图；之后单独跑 `.maestro/crash/08-crash-recorder.yaml` 故意闪退一次验证记录链路。意外闪退或流程失败 → 判失败，不发版 |
+
 ## 2.2.2 修复
 
 | 变化 | 说明 |

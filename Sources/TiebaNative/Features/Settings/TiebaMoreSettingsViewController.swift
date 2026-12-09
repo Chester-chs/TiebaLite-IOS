@@ -64,6 +64,19 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
 
     return [
       TiebaFormSection(
+        title: "问题反馈",
+        footer: "闪退记录和最近操作只保存在这台手机上，你主动分享才会离开手机。",
+        rows: [
+          TiebaFormRow(
+            id: "diagnostics",
+            kind: .link,
+            title: "闪退与日志",
+            subtitle: "查看、复制闪退记录与最近操作",
+            icon: "stethoscope"
+          )
+        ]
+      ),
+      TiebaFormSection(
         title: "通知",
         footer: "前台消息检查频率；低电量模式自动加倍，后台任务由系统统一调度。",
         rows: [
@@ -156,10 +169,17 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     case .confirm(let id):
       handleConfirm(id)
     case .press(let id):
-      guard id == "systemSettings" else { return }
-      TiebaSceneHaptics.fire("press")
-      guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-      UIApplication.shared.open(url)
+      switch id {
+      case "diagnostics":
+        TiebaSceneHaptics.fire("press")
+        navigationController?.pushViewController(TiebaDiagnosticsViewController(), animated: true)
+      case "systemSettings":
+        TiebaSceneHaptics.fire("press")
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+      default:
+        break
+      }
     default:
       break
     }

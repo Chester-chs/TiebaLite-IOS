@@ -1,0 +1,35 @@
+appId: com.tiebalite.app
+name: 08-crash-recorder
+---
+# 端到端验证闪退记录：主动闪退一次 → 重新打开 → 启动提示 → 记录里能看到 TiebaTestCrash。
+# 单独跑（工作流在统计「意外闪退」之后才跑它）：这次闪退是故意的，不计入判定。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- scrollUntilVisible:
+    element:
+      text: "更多设置"
+    direction: DOWN
+    timeout: 20000
+- tapOn: "更多设置"
+- tapOn: "闪退与日志"
+- tapOn: "测试闪退记录"
+# 点下去 App 就退出了：这一步本身可能被 Maestro 当成失败，标可选。
+- tapOn:
+    text: "确定闪退"
+    optional: true
+- launchApp
+- extendedWaitUntil:
+    visible: "上次 Tieba 意外退出了"
+    timeout: 30000
+- takeScreenshot: 08-1-crash-prompt
+- tapOn: "查看"
+- extendedWaitUntil:
+    visible: ".*TiebaTestCrash.*"
+    timeout: 15000
+- takeScreenshot: 08-2-crash-records
+- tapOn: ".*TiebaTestCrash.*"
+- takeScreenshot: 08-3-crash-detail

@@ -198,6 +198,26 @@ jobs:
           path: build/${{ env.IPA_NAME }}
           if-no-files-found: error
 
+      # 符号文件：交付包剥了符号表，App 内「闪退与日志」记下的是地址 + 主二进制加载地址/UUID，
+      # 配这份 dSYM 才能还原成函数名（剥离不改 UUID）。找不到就跳过，不影响出包。
+      - name: Package dSYM
+        run: |
+          dsym="$(find -L bazel-bin -maxdepth 2 -type d -name '*.dSYM' 2>/dev/null | head -1)"
+          if [ -z "$dsym" ]; then
+            echo "no dSYM found, skip"
+            exit 0
+          fi
+          ( cd "$(dirname "$dsym")" && zip -qry "$GITHUB_WORKSPACE/build/dSYM.zip" "$(basename "$dsym")" )
+          ls -la build/dSYM.zip
+
+      - name: Upload dSYM
+        if: hashFiles('build/dSYM.zip') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dsym
+          path: build/dSYM.zip
+          retention-days: 90
+
   # 构建产物出来后发 Release，挂上那一个 IPA。
   # 只在"手动触发且填了 tag_name"或"push 了 v* tag"时执行。
   release:

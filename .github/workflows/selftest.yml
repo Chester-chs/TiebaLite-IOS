@@ -190,6 +190,21 @@ jobs:
             echo
           done
 
+      # 闪退记录端到端：故意闪退一次，再确认 App 自己记下了（启动提示 + 记录列表）。
+      # 放在上一步统计「意外闪退」之后，这次闪退不计入判定。旧代码没有这个页面，跳过。
+      - name: Crash recorder end-to-end (intentional crash, not counted)
+        id: crashflow
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        working-directory: harness
+        run: |
+          if ! grep -rq 'TiebaDiagnosticsViewController' ../app/Sources 2>/dev/null; then
+            echo "skip: 被测代码还没有闪退记录页"
+            exit 0
+          fi
+          maestro --device "$SIM_UDID" test .maestro/crash/08-crash-recorder.yaml \
+            --test-output-dir "$OUT_DIR/maestro-crash"
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -208,6 +223,10 @@ jobs:
           fi
           if [ "${{ steps.maestro.outcome }}" != "success" ]; then
             echo "::error::Maestro 流程有失败（截图与报告见 selftest-results）"
+            exit 1
+          fi
+          if [ "${{ steps.crashflow.outcome }}" = "failure" ]; then
+            echo "::error::闪退记录端到端验证失败：故意闪退后 App 没记下来或没提示（截图见 selftest-results/maestro-crash）"
             exit 1
           fi
           echo "自测通过：全部流程走完、无闪退"

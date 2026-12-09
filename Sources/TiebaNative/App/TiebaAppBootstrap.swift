@@ -36,6 +36,9 @@ public final class TiebaAppBootstrap {
   /// BGTask 的 launch handler 必须在启动结束前注册；UNUserNotificationCenter 的
   /// delegate 必须早于 scene 回调（冷启动点通知的响应只在 launch 阶段可达）。
   public func installLaunchHandlers() {
+    // 闪退记录最先装：后面任何一步出事都能被记下来（详见 TiebaCrashRecorder）。
+    TiebaCrashRecorder.install()
+    TiebaMetricKitReceiver.shared.start()
     // 侧载覆盖安装后的数据库升级必须与首帧/登录态读取解耦：这里只调度，
     // 迁移在 utility 队列完成；页面缓存表迁移好之前自动 miss，关注列表等
     // 登录态数据继续从旧 KV 表读取，不等备份/DDL。
@@ -97,6 +100,11 @@ public final class TiebaAppBootstrap {
         #if DEBUG
         self.applyLaunchRouteIfNeeded()
         #endif
+        // 上次闪退过：等启动图淡出、首页落定后提示一次（见 TiebaDiagnosticsPrompt）。
+        Task { @MainActor in
+          try? await Task.sleep(nanoseconds: 2_500_000_000)
+          TiebaDiagnosticsPrompt.presentIfNeeded()
+        }
         // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
         // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
         Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
