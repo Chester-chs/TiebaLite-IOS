@@ -131,6 +131,9 @@ public enum TiebaNativeRouteTable {
     // 屏蔽设置：本地屏蔽项读写原生 KV。
     case .blockSettings:
       return TiebaBlockSettingsViewController()
+    // 内容过滤：质量门槛、屏蔽的吧、首页分段（TiebaQualityFilter）。
+    case .settingsContentFilter:
+      return TiebaContentFilterSettingsViewController()
     // 设置群：
     // 分组列表 = TiebaFormListView，偏好读写全原生（TiebaPreferences）。
     case .settings:

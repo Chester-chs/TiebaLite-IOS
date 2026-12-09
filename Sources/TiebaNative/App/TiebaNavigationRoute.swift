@@ -84,6 +84,7 @@ public enum TiebaRouteTable {
     entry("settings/account", title: "账号管理"),
     entry("settings/edit-profile", title: "编辑资料"),
     entry("settings/block", title: "屏蔽设置"),
+    entry("settings/content-filter", title: "内容过滤"),
     entry("settings/habit", title: "使用习惯"),
     entry("settings/haptics", title: "振动设置"),
     entry("settings/image", title: "图片与流量"),
@@ -261,6 +262,7 @@ public enum TiebaRouteTable {
     case "settings/account": return .account
     case "settings/edit-profile": return .editProfile
     case "settings/block": return .blockSettings
+    case "settings/content-filter": return .settingsContentFilter
     default: return nil
     }
   }

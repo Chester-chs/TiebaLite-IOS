@@ -61,6 +61,8 @@ public enum TiebaRoute: Equatable, Hashable, Sendable {
   case account
   case editProfile
   case blockSettings
+  /// 设置 → 内容过滤（「只看好帖」门槛与屏蔽的吧）。
+  case settingsContentFilter
 
   public var name: String {
     switch self {
@@ -96,6 +98,7 @@ public enum TiebaRoute: Equatable, Hashable, Sendable {
     case .account: return "settings/account"
     case .editProfile: return "settings/edit-profile"
     case .blockSettings: return "settings/block"
+    case .settingsContentFilter: return "settings/content-filter"
     }
   }
 
@@ -171,6 +174,7 @@ public enum TiebaRoute: Equatable, Hashable, Sendable {
     case .account: return "/settings/account"
     case .editProfile: return "/settings/edit-profile"
     case .blockSettings: return "/settings/block"
+    case .settingsContentFilter: return "/settings/content-filter"
     }
   }
 

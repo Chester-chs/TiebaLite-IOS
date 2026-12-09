@@ -69,10 +69,20 @@ final class TiebaSettingsViewController: TiebaFormPageController {
     let autoCheckUpdate = TiebaPreferences.bool("autoCheckUpdate", default: true)
 
     return [
+      // 分组参照 cilicili：外观与主题 / 内容过滤 / 使用习惯 / 图片与流量 / 账号与安全 / 通用。
       TiebaFormSection(
-        title: "外观",
+        title: "外观与主题",
         rows: [
           iconRow("/settings/theme", "个性化", "深浅色外观、字号、导航栏样式", "paintpalette.fill", "#AF52DE", dark: dark)
+        ]
+      ),
+      TiebaFormSection(
+        title: "内容过滤",
+        rows: [
+          iconRow(
+            "/settings/content-filter", "内容过滤", "只看好帖的门槛、屏蔽的吧、首页分段",
+            "line.3.horizontal.decrease.circle", "#FF2D55", dark: dark),
+          iconRow("/settings/block", "屏蔽设置", "屏蔽词、屏蔽用户、云端黑名单", "hand.raised", "#FF9500", dark: dark),
         ]
       ),
       TiebaFormSection(
@@ -88,10 +98,9 @@ final class TiebaSettingsViewController: TiebaFormPageController {
         ]
       ),
       TiebaFormSection(
-        title: "内容与流量",
+        title: "图片与流量",
         rows: [
-          iconRow("/settings/image", "图片与流量", "图片加载策略、水印、清晰度与流量", "photo.on.rectangle", "#34C759", dark: dark),
-          iconRow("/settings/block", "屏蔽设置", "屏蔽词、屏蔽用户、云端黑名单", "hand.raised", "#FF9500", dark: dark),
+          iconRow("/settings/image", "图片与流量", "图片加载策略、水印、清晰度与流量", "photo.on.rectangle", "#34C759", dark: dark)
         ]
       ),
       TiebaFormSection(
@@ -132,6 +141,8 @@ final class TiebaSettingsViewController: TiebaFormPageController {
         TiebaSettingsForm.push(.settingsImage)
       case "/settings/block":
         TiebaSettingsForm.push(.blockSettings)
+      case "/settings/content-filter":
+        TiebaSettingsForm.push(.settingsContentFilter)
       case "/settings/account":
         TiebaSettingsForm.push(.account)
       case "/settings/more":
