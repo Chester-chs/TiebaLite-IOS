@@ -58,8 +58,13 @@ extension TiebaForumViewController {
   func handleListEvent(_ event: TiebaKindListEvent, boardIndex: Int) {
     if boardIndex != currentTab, boards.indices.contains(boardIndex) {
       currentTab = boardIndex
+      // 行缓存按当前板块算、版本串里没有板块下标：换了板块必须作废（与 switchBoard /
+      // handleBoardDidAppear 同口径），否则紧接着的行点击和提示层会拿到上一个板块的行。
+      lastWarmupRange = nil
+      rowInputsVersion += 1
       boardsBar.setSelected(boardIndex, animated: false)
       updateHeader()
+      refreshBoardState(boardIndex)
     }
     handleListEvent(event)
   }

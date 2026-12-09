@@ -73,6 +73,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var inFlightLoads: Set<LoadKey> = []
   var isUserRefresh = false
   var loadSeq = 0
+  /// 每个板块最近一次 load() 的代际。只有它收尾才算这个板块「不在拉」，也只有它的回包被作废
+  /// 时才补拉：在途键按值存取（旧请求收尾会摘掉同键新请求的标记），不能拿来判断「还有没有
+  /// 更新的请求在途」；不分新旧就补拉会让两个请求互相作废、无限重发。
+  var latestLoadSeq: [Int: Int] = [:]
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
   var drivers: [Int: TiebaRowPageDriver] = [:]
   var recordedVisit = false

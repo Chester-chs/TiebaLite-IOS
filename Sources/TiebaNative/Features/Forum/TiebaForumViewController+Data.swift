@@ -48,6 +48,7 @@ extension TiebaForumViewController {
     inFlightLoads.insert(loadKey)
     loadSeq += 1
     let seq = loadSeq
+    latestLoadSeq[tab] = seq
     if page == 1, buckets[tab].isEmpty {
       loadingBoards.insert(tab)
       boardErrors[tab] = nil
@@ -56,17 +57,22 @@ extension TiebaForumViewController {
       refreshBoardState(tab)
     }
     Task { @MainActor in
-      // 回包作废（期间发过更新的请求，loadSeq 已变）而这一板块还一条没有：收尾时补拉，
-      // 否则正看着的板块会停在没有任何请求在途的转圈 / 空白上。
+      // 回包作废（期间发过更新的请求，loadSeq 已变）而这一板块还一条没有。
       var droppedEmptyFirstPage = false
       defer {
         self.inFlightLoads.remove(loadKey)
-        self.loadingBoards.remove(tab)
+        // 这一板块最近发出的那次请求收尾了才算「不在拉」：旧请求先回来时新请求还在途，
+        // 这时摘掉会让提示层闪一下空白（判断依据见 latestLoadSeq 的说明）。
+        let isLatestForBoard = self.latestLoadSeq[tab] == seq
+        if isLatestForBoard { self.loadingBoards.remove(tab) }
         if seq == self.loadSeq {
           self.isUserRefresh = false
           self.boardLists[tab]?.endRefreshing()
         }
-        if droppedEmptyFirstPage, tab == self.currentTab {
+        // 作废的正是这个板块最近一次请求（后面不会再有回包来填它），而用户正看着它：补拉一次，
+        // 否则会停在没有任何请求在途的空白上。只认「最近一次」：不分新旧就补拉的话，补拉会把
+        // 同板块在途的新请求作废，新请求回来又补拉，两边互相作废、无限重发。
+        if droppedEmptyFirstPage, isLatestForBoard, tab == self.currentTab {
           self.loadBoardIfNeeded(tab)
         }
         self.refreshBoardState(tab)
@@ -93,7 +99,7 @@ extension TiebaForumViewController {
           self.showState(.error(self.message(from: error)))
           self.boardErrors[tab] = self.message(from: error)
           TiebaCrashRecorder.breadcrumb(
-            "吧页「\(self.boardTitle(tab))」加载失败（\(Self.errorTag(error))）")
+            "吧页「\(self.boardTitle(tab))」加载失败（\(TiebaForumViewController.errorTag(error))）")
         } else if page > 1 {
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
