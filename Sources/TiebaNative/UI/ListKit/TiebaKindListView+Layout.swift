@@ -168,7 +168,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// `didScroll`，下游（吸合/上拉加载/埋点）会把它当成用户滚动。
   private func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
     guard collectionView.window != nil else { return }
-    guard anchor.index < collectionView.numberOfItems(inSection: 0) else { return }
+    guard anchor.index < currentItemCount else { return }
     guard
       let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
         at: IndexPath(item: anchor.index, section: 0)
@@ -390,7 +390,10 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   }
 
   /// 行数与数据源同源（`numberOfItems` 在无 section 时会抛，先判段数）。
-  private var currentItemCount: Int {
+  /// ⚠️ 本类里所有「第 0 段有几行」的查询都必须走这里：空列表（还没数据/全被滤掉）
+  /// 没有任何 section，直接问 `numberOfItems(inSection: 0)` 会触发 UIKit 断言闪退
+  ///（2.2.0 实机崩溃：吧页列表为空时一拖动，滚动预热 aheadIndexPaths 直接问第 0 段）。
+  var currentItemCount: Int {
     collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
   }
 

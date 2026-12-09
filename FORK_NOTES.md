@@ -19,6 +19,12 @@
 | 首页分段 | 推荐、热榜固定；关注动态、广场默认隐藏，可在设置里打开（重新打开 App 生效） |
 | 设置 | 设置首页分组改为 外观与主题 / 内容过滤 / 使用习惯 / 图片与流量 / 账号与安全 / 通用；新增「内容过滤」页 |
 
+## 2.2.2 修复
+
+| 变化 | 说明 |
+|---|---|
+| 空列表一拖就闪退（上游 bug） | 吧页列表还没加载出来（0 个 section）时拖动，滚动预热 `aheadIndexPaths` 直接问 `numberOfItems(inSection: 0)` → UIKit 断言 `_existingNumberOfItemsInSection:` 闪退（2.2.0 实机三份崩溃日志同一调用链）。两处都改走 `TiebaKindListContentView.currentItemCount`（先判段数，已改为 internal） |
+
 ## 2.2.1（q2）新增
 
 | 变化 | 说明 |
