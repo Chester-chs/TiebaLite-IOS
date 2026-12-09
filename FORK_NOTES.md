@@ -1,0 +1,65 @@
+# Fork 改动说明（quality-filter 分支）
+
+这个 fork 基于 [toamdou/TiebaLite-IOS](https://github.com/toamdou/TiebaLite-IOS)（GPL-3.0），
+目标是「只看高质量帖子」，界面布局参照 cilicili。所有改动都在 `quality-filter` 分支。
+
+合并上游更新时，重点看下面「改过的上游文件」：新功能尽量放在新文件里，上游文件只加了几行接入代码。
+
+## 新功能
+
+| 功能 | 说明 |
+|---|---|
+| 质量门槛 | 最低回复数、最低点赞数、最低浏览量、作者最低等级；0 = 不过滤。浏览量和作者等级为 0 时视为接口没给，不参与判断；置顶帖不受门槛影响 |
+| 作用范围 | 默认只对首页「推荐」生效；可选「应用到热榜」「应用到吧内列表」。关注动态只按屏蔽的吧过滤 |
+| 屏蔽的吧 | 推荐、关注动态、热榜里隐藏；进到吧里照常显示。推荐卡片菜单的「屏蔽吧」会同时写入本机列表（服务端反馈失败也生效） |
+| 自动补页 | 推荐流设了门槛后，一批过滤完少于 6 条就自动多拉，每次最多 3 页 |
+| 进吧默认看精品 | 吧里有精品板块时，进吧直接打开精品 |
+| 底栏 | 首页（推荐流）/ 关注的吧 / 消息 / 我的。只改显示顺序和名称，路由索引不变 |
+| 首页分段 | 推荐、热榜固定；关注动态、广场默认隐藏，可在设置里打开（重新打开 App 生效） |
+| 设置 | 设置首页分组改为 外观与主题 / 内容过滤 / 使用习惯 / 图片与流量 / 账号与安全 / 通用；新增「内容过滤」页 |
+
+## 新增偏好键
+
+| 键 | 类型 | 默认 | 含义 |
+|---|---|---|---|
+| `qualityMinReplies` | 数字 | 0 | 最低回复数 |
+| `qualityMinAgrees` | 数字 | 0 | 最低点赞数 |
+| `qualityMinViews` | 数字 | 0 | 最低浏览量 |
+| `qualityMinAuthorLevel` | 数字 | 0 | 作者最低等级 |
+| `qualityApplyToHotList` | 布尔 | false | 门槛也作用于热榜 |
+| `qualityApplyToForum` | 布尔 | false | 门槛也作用于吧内列表 |
+| `qualityForumOpensGood` | 布尔 | false | 进吧默认打开精品板块 |
+| `qualityBlockedForums` | JSON 字符串数组 | `[]` | 屏蔽的吧（按用户看到的吧名保存） |
+| `exploreShowConcern` | 布尔 | false | 首页显示「关注」分段 |
+| `exploreShowSquare` | 布尔 | false | 首页显示「广场」分段 |
+
+改动了默认值的已有键：`startTab` 默认从 `index` 改为 `explore`；`tabOrder` 为空时按 `explore,index,notifications,profile` 摆放。
+
+## 新文件
+
+- `Sources/TiebaNative/Core/Models/TiebaQualityFilter.swift`：门槛与屏蔽吧的纯逻辑（只依赖 Foundation，单元测试直接编译）
+- `Sources/TiebaNative/Core/Models/TiebaQualityFilter+Store.swift`：偏好读写、信息流条目 → 判定指标
+- `Sources/TiebaNative/Features/Settings/TiebaContentFilterSettingsViewController.swift`：设置 → 内容过滤
+- `Tests/QualityFilterTests.swift`：单元测试
+- `.github/workflows/tests.yml`：推送时在云端跑单元测试
+
+## 改过的上游文件
+
+- `Core/Networking/TiebaFeedAPI+Filter.swift`：`visible` / `isVisible` 加质量参数（带默认值）
+- `Features/Explore/TiebaExploreFeedViewController+Data.swift`：推荐流套门槛与自动补页，关注动态不套门槛
+- `Features/Explore/TiebaExploreFeedViewController+Action.swift`：「屏蔽吧」同时写本机列表
+- `Features/Explore/TiebaHotListViewController+Data.swift`：热榜接入
+- `Features/Explore/TiebaExploreViewController.swift`：首页分段可配置
+- `Features/Forum/TiebaForumViewController+Data.swift`：吧内列表接入、行缓存版本串
+- `Features/Forum/TiebaForumViewController+Paging.swift`：进吧默认精品
+- `App/TiebaNavigator.swift`、`App/TiebaNavigationRoute.swift`、`App/TiebaAppBootstrap.swift`：底栏顺序、名称、启动页
+- `App/TiebaNotFoundViewController.swift`、`Features/Web/TiebaWebViewController.swift`：「返回首页」落到推荐流
+- `Features/Home/TiebaHomeViewController.swift`：标题改为「关注的吧」
+- `Features/Settings/TiebaSettingsViewController.swift`、`Features/Settings/TiebaHabitSettingsViewController.swift`：设置分组、启动页选项
+- `Core/Routing/TiebaRoute.swift`、`App/TiebaNativeRoute.swift`：新路由 `settings/content-filter`
+- `Sources/TiebaNative/BUILD.bazel`、`Tests/BUILD.bazel`：导出和测试目标
+
+## 打包
+
+在 GitHub 的 Actions 页面手动运行「Build iOS Unsigned IPA」，或推送 `v*` 标签（会自动发布 Release）。
+产物是未签名 IPA，导入 LiveContainer（或 SideStore）即可。iOS 17 的旧底栏路径没有做顺序调整（只影响 iOS 17）。
