@@ -297,8 +297,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   private static func tabSpec(index: Int) -> (normal: String, selected: String, title: String) {
     let spec: (normal: String, selected: String, title: String)
     switch index {
-    case 0: spec = ("house", "house.fill", "关注")
-    case 1: spec = ("safari", "safari.fill", "动态")
+    case 0: spec = ("square.grid.2x2", "square.grid.2x2.fill", "关注的吧")
+    case 1: spec = ("house", "house.fill", "首页")
     case 2: spec = ("bell", "bell.fill", "消息")
     default: spec = ("person", "person.fill", "我的")
     }
@@ -314,14 +314,22 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return raw.split(separator: ",").map(String.init).filter { known.contains($0) }
   }
 
-  /// 按存下的顺序摆放：没记录的 tab 保持声明顺序跟在后面（新增 tab 不会被挤掉）。
+  /// 没拖过顺序时的默认摆放：首页（推荐流，路由 explore）排第一，关注的吧（路由 index）第二。
+  /// 只改显示顺序；路由索引（tabIndex / 角标 / 重按回调）保持不变。
+  static let defaultTabOrder = ["explore", "index", "notifications", "profile"]
+
+  /// 「首页」对应的路由索引（「返回首页」、网页回根屏都落在这里）。
+  static var homeRouteIndex: Int { TiebaRouteTable.tabNames.firstIndex(of: "explore") ?? 0 }
+
+  /// 按存下的顺序摆放（没存过就用 defaultTabOrder）：没记录的 tab 保持声明顺序跟在后面
+  /// （新增 tab 不会被挤掉）。
   @available(iOS 18.0, *)
   private static func orderedForDisplay(_ items: [UITab]) -> [UITab] {
     let saved = savedTabOrder()
-    guard !saved.isEmpty else { return items }
+    let order = saved.isEmpty ? defaultTabOrder : saved
     var rest = items
     var ordered: [UITab] = []
-    for identifier in saved {
+    for identifier in order {
       guard let index = rest.firstIndex(where: { $0.identifier == identifier }) else { continue }
       ordered.append(rest.remove(at: index))
     }

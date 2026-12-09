@@ -58,7 +58,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var didConfigureAvatarControl = false
 
   // TiebaNativeScreen：标题 / 左头像 / 右签到·排序 / 原生搜索。
-  var screenTitle: String? { "关注" }
+  var screenTitle: String? { "关注的吧" }
   var screenLeftBarItems: [UIBarButtonItem]? { [avatarBarItem] }
   var screenRightBarItems: [UIBarButtonItem]? { [signBarItem, sortBarItem] }
   var screenSearchController: UISearchController? { searchController }

@@ -59,8 +59,8 @@ public enum TiebaRouteTable {
     // ── tab 根屏 ──（C3：恢复系统原生可见导航栏 —— 原生 UISearchController /
     // titleView 分段 / Liquid Glass 栏渲染都以可见栏为前提；标题回到路由表，
     // 屏内自绘顶栏已停用）
-    entry("index", title: "关注", tabIndex: 0),
-    entry("explore", title: "动态", tabIndex: 1),
+    entry("index", title: "关注的吧", tabIndex: 0),
+    entry("explore", title: "首页", tabIndex: 1),
     entry("notifications", title: "消息", tabIndex: 2),
     entry("profile", title: "我的", tabIndex: 3),
 

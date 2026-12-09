@@ -86,7 +86,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
   }
 
   private static let startTabs: [(value: String, label: String)] = [
-    ("index", "关注"), ("explore", "动态"), ("notifications", "消息"), ("profile", "我的"),
+    ("explore", "首页"), ("index", "关注的吧"), ("notifications", "消息"), ("profile", "我的"),
   ]
   private static let sortTypes: [(value: String, label: String)] = [
     ("0", "按回复时间"), ("1", "按发贴时间"),
@@ -185,7 +185,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     form.setValue(
       id: "startTab",
       value: TiebaPreferences.string(
-        "startTab", allowed: Self.startTabs.map(\.value), default: "index"))
+        "startTab", allowed: Self.startTabs.map(\.value), default: "explore"))
     form.setValue(
       id: "defaultSortType",
       value: TiebaPreferences.string(
@@ -255,7 +255,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
 
   private func homeAndListSections() -> [TiebaFormSection] {
     let startTab = TiebaPreferences.string(
-      "startTab", allowed: Self.startTabs.map(\.value), default: "index")
+      "startTab", allowed: Self.startTabs.map(\.value), default: "explore")
     // 吧默认排序也走白名单（TiebaForumViewController 直接消费，脏值不能直通）。
     let sortType = TiebaPreferences.string(
       "defaultSortType", allowed: Self.sortTypes.map(\.value), default: "0")

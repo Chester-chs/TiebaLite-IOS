@@ -201,8 +201,9 @@ public final class TiebaAppBootstrap {
   /// 启动默认页（设置→使用习惯→首页）。首帧前应用：深链/通知冷启动随后压栈，
   /// 不会被这次切 tab 顶掉（selectTab 在栈深 > 1 时会 popToRoot）。
   private func applyStartTab() {
-    let startTab = TiebaPreferences.string("startTab", default: "index")
-    guard let index = TiebaRouteTable.tabNames.firstIndex(of: startTab), index > 0 else { return }
+    let startTab = TiebaPreferences.string("startTab", default: "explore")
+    // 底栏显示顺序可调（默认首页排第一），不能再假设「0 号就是首屏」：一律显式选中。
+    guard let index = TiebaRouteTable.tabNames.firstIndex(of: startTab) else { return }
     TiebaNavigator.shared.selectTab(index)
   }
 

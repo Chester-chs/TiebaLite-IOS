@@ -13,7 +13,14 @@
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "关注", "热榜", "广场"])
+  /// 顶部分段：推荐、热榜固定显示；关注动态、广场在设置里打开（重新打开 App 后生效）。
+  private lazy var visibleSegments: [(title: String, controller: UIViewController)] = {
+    var list: [(title: String, controller: UIViewController)] = [("推荐", personalized), ("热榜", hot)]
+    if TiebaPreferences.bool("exploreShowConcern", default: false) { list.append(("关注", concern)) }
+    if TiebaPreferences.bool("exploreShowSquare", default: false) { list.append(("广场", square)) }
+    return list
+  }()
+  private lazy var segmented = TiebaExploreSegmentedControl(titles: visibleSegments.map(\.title))
   /// 顶部静态渐隐面纱：零实时模糊开销，让列表文字平滑溶入悬浮分段胶囊下方。
   private let topFadeVeil = UIView()
   private let topFadeGradient = CAGradientLayer()
@@ -24,7 +31,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()
   private let square = TiebaSquareViewController()
-  private var segments: [UIViewController] { [personalized, concern, hot, square] }
+  private var segments: [UIViewController] { visibleSegments.map(\.controller) }
 
   private var activeIndex = 0
   private var lastPagerSize: CGSize = .zero
@@ -135,7 +142,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     topFadeVeil.layer.addSublayer(topFadeGradient)
     view.addSubview(topFadeVeil)
 
-    segmented.accessibilityLabel = "动态内容分区"
+    segmented.accessibilityLabel = "首页内容分区"
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
     view.addSubview(segmented)
 

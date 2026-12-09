@@ -119,7 +119,7 @@ final class TiebaWebViewController: UIViewController {
     if !raw.isEmpty, !Self.isTrustedWebURL(raw) {
       // 旧实现：非可信 → 外开 + 回根屏。见文件头的说明（不加载）。
       openInBrowser(raw)
-      TiebaNavigator.shared.selectTab(0)
+      TiebaNavigator.shared.selectTab(TiebaNavigator.homeRouteIndex)
       return
     }
     load(Self.isTrustedWebURL(raw) ? raw : Self.defaultURL)
@@ -387,7 +387,7 @@ final class TiebaWebViewController: UIViewController {
     TiebaSceneHaptics.fire("press")
     // 回到 tab 根屏：'/' 解析成 index（tab 0），原生等价 = selectTab(0)
     //（它先把栈收敛回根屏，本页随即被 pop）。
-    TiebaNavigator.shared.selectTab(0)
+    TiebaNavigator.shared.selectTab(TiebaNavigator.homeRouteIndex)
   }
 
   /// 「…」菜单：分享链接 / 复制链接 / 在 Safari 中打开 / 取消
