@@ -166,9 +166,12 @@ jobs:
           unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME"
           echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
 
+      # 限时：卡住（比如 App 主线程不响应）时按「这一步失败」收场，后面的收集/上传照常执行。
+      # 被别的推送取消时 always() 步骤不一定跑得到（实测没传上任何截图），所以不能只靠取消。
       - name: Run Maestro flows
         id: maestro
         continue-on-error: true
+        timeout-minutes: 40
         working-directory: harness
         run: |
           mkdir -p "$OUT_DIR"
@@ -202,6 +205,7 @@ jobs:
         id: crashflow
         if: always() && steps.build.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 15
         working-directory: harness
         run: |
           if ! grep -rq 'TiebaDiagnosticsViewController' ../app/Sources 2>/dev/null; then
