@@ -124,25 +124,26 @@ extension TiebaExploreFeedViewController {
         // 还不够再补第三页（上限仍是 maxAutoFillPages）。补页失败不影响已拿到的结果。
         async let secondPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 1)
         async let thirdPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 2)
-        var requested = 2
+        var succeeded = 0
         for next in [try? await secondPage, try? await thirdPage] {
           guard let next else { continue }
+          succeeded += 1
           result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
           result.hasMore = next.hasMore
         }
         if result.items.count < Self.minVisiblePerFetch, result.hasMore,
-          requested < Self.maxAutoFillPages
+          succeeded == 2, Self.maxAutoFillPages > 2,
+          let next = try? await TiebaFeedAPI.personalized(loadType: 2, page: page + 3)
         {
-          requested += 1
-          if let next = try? await TiebaFeedAPI.personalized(loadType: 2, page: page + requested) {
-            result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
-            result.hasMore = next.hasMore
-          }
+          succeeded += 1
+          result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
+          result.hasMore = next.hasMore
         }
         // 同时拉的几页可能有重叠：按帖子 id 去重（先到先留）。
         result.items = Self.uniqueById(result.items)
-        // 页码按「发出去的请求」推进：下一次加载更多不再重复请求这几页。
-        result.pagesConsumed = 1 + requested
+        // 页码只按拉成功的页推进（与原先「失败就停、下次重试」一致）；
+        // 重试时拉回的重复帖子由去重挡掉。
+        result.pagesConsumed = 1 + succeeded
       }
     case .concern:
       guard isLoggedIn else { return result }

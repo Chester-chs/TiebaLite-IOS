@@ -614,8 +614,12 @@ extension TiebaKindListContentView {
   /// 按住约 0.08 秒、手指没动：把按住的行下标交给调用方（onRowPressBegan）。
   @objc fileprivate func handleRowPress(_ gesture: UILongPressGestureRecognizer) {
     guard gesture.state == .began, let onRowPressBegan else { return }
+    // 按住是为了停住正在滑的列表（不会变成点击）：不预载。
+    guard !collectionView.isDragging, !collectionView.isDecelerating else { return }
     let point = gesture.location(in: collectionView)
     guard let indexPath = collectionView.indexPathForItem(at: point) else { return }
+    // 只认帖子行：简单行（用户 / 吧 / 提示等）不是帖子，预载会白发一个帖子请求。
+    guard kind(at: indexPath.item, pageKey: pageKey) == .feed else { return }
     onRowPressBegan(indexPath.item)
   }
 }
