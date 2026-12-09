@@ -256,6 +256,12 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
     openThread(indexPath.item)
   }
 
+  /// 按下预载：手指按住热榜某条（还没松开）就开始拉这帖首屏。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard threads.indices.contains(indexPath.item) else { return }
+    TiebaThreadWarmup.warmNow(threads[indexPath.item].item.id)
+  }
+
   /// 热榜长按菜单：本页**已有**这套菜单（查看作者 / 进入吧），帖子长按需求落地时
   /// 按「有就扩展、不挂第二套」原则在它后面追加四项（分享帖子 / 复制帖子内容 /
   /// 不感兴趣 / 屏蔽作者）—— 全页仍然只有一个 UIContextMenuInteraction 入口。

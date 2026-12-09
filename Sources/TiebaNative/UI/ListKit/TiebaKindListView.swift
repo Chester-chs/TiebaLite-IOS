@@ -26,6 +26,11 @@ public final class TiebaKindListContentView: UIView {
 
   /// 连续滚动回调（浮动栏自动隐藏用；不对每一次滚动做任何计算）。
   public var onScroll: ((UIScrollView) -> Void)?
+  /// 手指按住某一行约 0.08 秒（还没松开、也没在滑）时回调行下标：调用方据此提前预载
+  /// （帖子首屏，见 TiebaThreadWarmup.warmNow）。只上报、不拦截，不影响点击、长按菜单与滚动。
+  /// nil = 不启用。
+  var onRowPressBegan: ((Int) -> Void)?
+  private let rowPressDelegate = TiebaRowPressGestureDelegate()
 
   /// 减速开始**之前**改写落点（移植自上游 submodules/ScrollComponent/Sources/ScrollComponent.swift:100-105
   /// 的 contentOffsetWillCommit —— 上游把 scrollViewWillEndDragging 的 targetContentOffset 直接透出）。
@@ -491,6 +496,16 @@ public final class TiebaKindListContentView: UIView {
     collectionView.dataSource = dataSource
     collectionView.prefetchDataSource = self
 
+    // 按下预载：只上报不拦截 —— cancelsTouchesInView = false，且代理允许与列表上其它所有
+    // 手势（行内单击、长按菜单、滚动）同时识别；手指一动（滑动）它就失败，不会误报。
+    let rowPress = UILongPressGestureRecognizer(target: self, action: #selector(handleRowPress(_:)))
+    rowPress.minimumPressDuration = 0.08
+    rowPress.cancelsTouchesInView = false
+    rowPress.delaysTouchesBegan = false
+    rowPress.delaysTouchesEnded = false
+    rowPress.delegate = rowPressDelegate
+    collectionView.addGestureRecognizer(rowPress)
+
     // ⚠️ 三个 cell 注册必须在这里就建好，不能等 cellProvider 首次访问 lazy 属性再建：
     // UIKit 会断言"registration 是在 cell provider 里创建的"并抛
     // NSInternalInconsistencyException（真机崩溃原文：Attempted to dequeue a cell
@@ -591,4 +606,26 @@ public final class TiebaKindListContentView: UIView {
 
   /// 可见窗口外多补几行：滚动时下一屏的行常落在窗口外沿，缓冲几行免得"滚一行补测一行"。
   static let syncRemeasureBuffer = 4
+}
+
+// MARK: - 按下预载
+
+extension TiebaKindListContentView {
+  /// 按住约 0.08 秒、手指没动：把按住的行下标交给调用方（onRowPressBegan）。
+  @objc fileprivate func handleRowPress(_ gesture: UILongPressGestureRecognizer) {
+    guard gesture.state == .began, let onRowPressBegan else { return }
+    let point = gesture.location(in: collectionView)
+    guard let indexPath = collectionView.indexPathForItem(at: point) else { return }
+    onRowPressBegan(indexPath.item)
+  }
+}
+
+/// 按下预载手势的代理：与列表上所有其它手势（行内单击、长按菜单、滚动）同时识别，绝不抢。
+private final class TiebaRowPressGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    true
+  }
 }

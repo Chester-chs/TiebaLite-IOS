@@ -93,6 +93,11 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     // 触摸穿透：状态层只负责画，手势落到底下仍可见的列表上（下拉刷新不被空态挡住）。
     stateView.isUserInteractionEnabled = false
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    // 按下预载：手指按住卡片约 0.08 秒就开始拉这帖首屏（松手进帖时内存命中或合并在途请求）。
+    list.onRowPressBegan = { [weak self] index in
+      guard let id = self?.item(at: index)?.id, !id.isEmpty else { return }
+      TiebaThreadWarmup.warmNow(id)
+    }
     list.onScroll = { [weak self] scrollView in
       guard let self else { return }
       self.observedListScrollView = scrollView

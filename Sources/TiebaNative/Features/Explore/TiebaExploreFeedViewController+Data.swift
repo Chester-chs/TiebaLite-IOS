@@ -76,7 +76,9 @@ extension TiebaExploreFeedViewController {
         page += result.pagesConsumed
         pageTag = result.pageTag
         hasMore = result.hasMore
-        items.append(contentsOf: result.items)
+        // 与已展示的去重：补页并发拉取时，服务端可能把同一帖推两次。
+        let shown = Set(items.lazy.map(\.id).filter { !$0.isEmpty })
+        items.append(contentsOf: result.items.filter { $0.id.isEmpty || !shown.contains($0.id) })
         publishFresh()
       } catch {
         guard generation == loadGeneration else { return }
@@ -99,6 +101,12 @@ extension TiebaExploreFeedViewController {
   static let minVisiblePerFetch = 6
   static let maxAutoFillPages = 3
 
+  /// 按帖子 id 去重（保留先出现的）；没有 id 的条目原样保留。
+  static func uniqueById(_ items: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
+    var seen = Set<String>()
+    return items.filter { $0.id.isEmpty || seen.insert($0.id).inserted }
+  }
+
   func fetch(page: Int) async throws -> FetchResult {
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
     let loadType = page == 1 ? 1 : 2
@@ -109,19 +117,32 @@ extension TiebaExploreFeedViewController {
       result.items = TiebaFeedFilter.visible(page1.items, filterAds: filterAds)
       result.hasMore = page1.hasMore
       // 门槛或屏蔽的吧都可能把一批滤空：任一规则在就补页。
-      if !TiebaQualityFilter.load().isEmpty {
-        var extra = 0
-        while result.items.count < Self.minVisiblePerFetch, result.hasMore,
-          extra < Self.maxAutoFillPages
-        {
-          // 补页失败不影响已拿到的这一页：停止补页，按已有结果返回。
-          guard let next = try? await TiebaFeedAPI.personalized(loadType: 2, page: page + extra + 1)
-          else { break }
-          extra += 1
+      if !TiebaQualityFilter.load().isEmpty,
+        result.items.count < Self.minVisiblePerFetch, result.hasMore
+      {
+        // 先同时拉后两页（门槛下缺口一般一两页就补齐）：一个往返代替原来串行的两个；
+        // 还不够再补第三页（上限仍是 maxAutoFillPages）。补页失败不影响已拿到的结果。
+        async let secondPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 1)
+        async let thirdPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 2)
+        var requested = 2
+        for next in [try? await secondPage, try? await thirdPage] {
+          guard let next else { continue }
           result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
           result.hasMore = next.hasMore
         }
-        result.pagesConsumed = 1 + extra
+        if result.items.count < Self.minVisiblePerFetch, result.hasMore,
+          requested < Self.maxAutoFillPages
+        {
+          requested += 1
+          if let next = try? await TiebaFeedAPI.personalized(loadType: 2, page: page + requested) {
+            result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
+            result.hasMore = next.hasMore
+          }
+        }
+        // 同时拉的几页可能有重叠：按帖子 id 去重（先到先留）。
+        result.items = Self.uniqueById(result.items)
+        // 页码按「发出去的请求」推进：下一次加载更多不再重复请求这几页。
+        result.pagesConsumed = 1 + requested
       }
     case .concern:
       guard isLoggedIn else { return result }

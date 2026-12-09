@@ -41,6 +41,11 @@ extension TiebaForumViewController {
     view.onDidAppear = { [weak self] index in
       self?.handleBoardDidAppear(index)
     }
+    // 按下预载：只认当前板块（行下标与 cachedInputs 同口径）。
+    view.content.onRowPressBegan = { [weak self] row in
+      guard let self, index == self.currentTab else { return }
+      self.warmThreadOnPress(row)
+    }
     boardLists[index] = view
     return view
   }
@@ -51,7 +56,16 @@ extension TiebaForumViewController {
     Task { @MainActor in
       var resolved: [TiebaForumBoard]?
       do {
-        let snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
+        // 在「关注的吧」里按下这个吧时已经开始拉了（TiebaForumWarmup）：接手那个请求，
+        // 在途就等它、已到就直接用；没有预热或预热失败才自己发。
+        let snapshot: TiebaForumBoardBootstrap
+        if let warm = TiebaForumWarmup.take(forumName: forumName),
+          let warmed = try? await warm.value
+        {
+          snapshot = warmed
+        } else {
+          snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
+        }
         if !snapshot.boards.isEmpty {
           resolved = snapshot.boards
           if let card = snapshot.card { self.card = card }

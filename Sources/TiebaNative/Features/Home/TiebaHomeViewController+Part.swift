@@ -44,6 +44,13 @@ extension TiebaHomeViewController: UICollectionViewDelegate {
     openForum(displayedForums[indexPath.item].forumName)
   }
 
+  /// 按下预载：手指按住某个吧（还没松开）就开始拉吧页首屏；松手进吧时吧页直接接手
+  ///（TiebaForumWarmup）。按下后改成滑动的，系统不会给高亮，也就不会预热。
+  func collectionView(_ collectionView: UICollectionView, didHighlightItemAt indexPath: IndexPath) {
+    guard displayedForums.indices.contains(indexPath.item) else { return }
+    TiebaForumWarmup.prefetch(forumName: displayedForums[indexPath.item].forumName)
+  }
+
   /// 首屏入场批次边界：首个布局趟里所有 willDisplay 走完（下个 runloop 清标志），
   /// 之后滚动回填的 cell 不再播入场。
   func collectionView(

@@ -26,10 +26,33 @@ enum TiebaThreadWarmup {
   private static var debounce: Task<Void, Never>?
 
   private static let debounceNanoseconds: UInt64 = 320_000_000
-  private static let maxPerRound = 2
-  /// 同时在途的预热请求上限（页缓存回源/用户进帖请求不在这里限）。
-  private static let maxConcurrent = 2
+  /// 每轮预热条数：Wi-Fi（不计流量、非低数据模式）放宽到 4，蜂窝 / 热点 / 低数据模式保持 2。
+  private static var maxPerRound: Int { isUnmeteredNetwork ? 4 : 2 }
+  /// 同时在途的预热请求上限（页缓存回源/用户进帖请求不在这里限）：Wi-Fi 3，其余 2。
+  private static var maxConcurrent: Int { isUnmeteredNetwork ? 3 : 2 }
   private static let maxRemembered = 200
+
+  /// 不计流量的网络（Wi-Fi / 有线，且没开低数据模式）：可以多预热几条。
+  private static var isUnmeteredNetwork: Bool {
+    let network = TiebaNetworkMonitor.shared.snapshot()
+    guard network.isConnected, !network.isExpensive, !network.isConstrained else { return false }
+    return network.interface == .wifi || network.interface == .wiredEthernet
+  }
+
+  /// 手指按下（还没松开）就开始拉这条帖子的第一页（cilicili 的「按下预载」）：
+  /// 不等 320ms 防抖、不占每轮名额。缓存里已有就直接命中（preferCache），没有才发请求；
+  /// 松手进帖时，帖子页的请求要么内存命中，要么与这次在途请求合并（TiebaHttpClient 合并键相同）。
+  static func warmNow(_ id: String) {
+    guard !id.isEmpty, !warmed.contains(id), !inFlight.contains(id) else { return }
+    inFlight.insert(id)
+    Task { @MainActor in
+      let ok = await warmOne(id, preferCache: true)
+      inFlight.remove(id)
+      guard ok else { return }
+      warmed.insert(id)
+      if warmed.count > maxRemembered { warmed.removeAll() }
+    }
+  }
 
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
   static func schedule(_ ids: [String]) {
@@ -73,7 +96,7 @@ enum TiebaThreadWarmup {
   }
 
   /// 单条预热：成功返回 true；失败/取消返回 false 且静默。
-  private static func warmOne(_ id: String) async -> Bool {
+  private static func warmOne(_ id: String, preferCache: Bool = false) async -> Bool {
     guard !Task.isCancelled else { return false }
     do {
       let page = try await TiebaThreadAPI.page(
@@ -82,9 +105,10 @@ enum TiebaThreadWarmup {
         postId: nil,
         seeLz: false,
         sort: defaultSort(),
-        // false = 真发一次网络（true 会命中缓存直接返回，等于不预热）。
+        // 滚动预热传 false = 真发一次网络（true 会命中缓存直接返回，等于不预热）；
+        // 按下预载传 true：已有缓存就不必再拉，没有才走网络。
         // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page）。
-        preferCache: false
+        preferCache: preferCache
       )
       guard !Task.isCancelled else { return false }
       return page.thread != nil || page.posts.isEmpty == false

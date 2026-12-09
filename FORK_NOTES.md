@@ -28,6 +28,10 @@
 | 闪退与日志页 | 设置 → 更多设置 → 问题反馈 → 闪退与日志：最近操作 / 闪退记录全文（复制、分享）/ 测试闪退记录；上次闪退过则启动 2.5s 后提示一次（`TiebaDiagnosticsPrompt`）|
 | 足迹接入点 | `TiebaNavigator.navigate`（路径，去掉参数）、`TiebaMainTabBarController.handleTabSelection`、`TiebaHttpClient.send/sendData` 失败分支（只记路径 + 状态码/错误码，不记参数、请求头、Cookie）|
 | dSYM | build-ipa 多传一个 Artifact `dsym`（`dSYM.zip`，保留 90 天）：配合记录头的 UUID/加载地址把地址还原成函数名 |
+| 页面提速：按下预载 | 列表行按住约 0.08 秒（没在滑）就开始拉帖子首屏：`TiebaKindListContentView.onRowPressBegan`（只上报不拦截的长按手势 + 允许同时识别的代理）→ 推荐流 / 吧内列表 → `TiebaThreadWarmup.warmNow`；热榜用 `didHighlightItemAt`。松手进帖时内存命中或与在途请求合并（上游 TiebaHttpClient 本来就有在途合并） |
+| 页面提速：进吧预热 | 「关注的吧」按下某个吧（`didHighlightItemAt`）→ `Features/Forum/TiebaForumWarmup` 开始拉吧页 bootstrap；吧页 `startBootstrap` 接手（20 秒内有效，在途就等） |
+| 页面提速：Wi-Fi 多预热 | 滚动停稳后的帖子预热：Wi-Fi/有线且非低数据模式每轮 4 条、同时 3 个；蜂窝/热点/低数据模式仍 2/2 |
+| 页面提速：补页并发 | 推荐流设了门槛时的自动补页：后两页同时拉（一个往返），不够再补第三页；按帖子 id 去重（加载更多也与已展示的去重） |
 | 自测 | `.github/workflows/selftest.yml` + `.maestro/`：推送到 quality-filter（App 代码或自测脚本有变化）即在模拟器上跑 7 条主流程并逐步截图；之后单独跑 `.maestro/crash/08-crash-recorder.yaml` 故意闪退一次验证记录链路。意外闪退或流程失败 → 判失败，不发版 |
 
 ## 2.2.2 修复

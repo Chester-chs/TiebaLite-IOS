@@ -88,6 +88,15 @@ extension TiebaForumViewController {
     }
   }
 
+  /// 按下预载：吧内列表按住某帖就开始拉它的首屏（行下标 → 帖子 id 与可视区预热同一来源）。
+  func warmThreadOnPress(_ row: Int) {
+    let inputs = cachedInputs()
+    guard inputs.indices.contains(row) else { return }
+    let id = inputs[row].item.id
+    guard !id.isEmpty else { return }
+    TiebaThreadWarmup.warmNow(id)
+  }
+
   /// 列表可视区变化 → 预热范围内的帖子（只读行缓存，不重派）。
   func scheduleWarmup(start: Int, end: Int) {
     guard end > start else { return }
