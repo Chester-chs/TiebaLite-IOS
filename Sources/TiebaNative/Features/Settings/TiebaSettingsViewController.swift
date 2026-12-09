@@ -10,6 +10,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
   private static let preferenceKeys = [
     "hapticFeedback", "autoCheckUpdate", "navBarDoubleTapToTop", "exploreShowConcern",
     "exploreShowSquare", "startTab", TiebaTabBarScrollBehavior.preferenceKey,
+    TiebaFollowedFeed.modeKey,
   ]
   /// 本页开关的默认档（与各自消费方的默认值一致）。
   private static let toggleDefaults: [(key: String, fallback: Bool)] = [
@@ -38,6 +39,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       id: "/pref/" + TiebaTabBarScrollBehavior.preferenceKey,
       value: TiebaTabBarScrollBehavior.current.rawValue)
     form.setValue(id: "/pref/startTab", value: Self.currentStartTab())
+    form.setValue(id: "/pref/" + TiebaFollowedFeed.modeKey, value: TiebaFollowedFeed.mode)
   }
 
   private static func currentStartTab() -> String {
@@ -115,7 +117,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       ),
       TiebaFormSection(
         title: "导航与刷新",
-        footer: "「收起」是 iOS 26 自带效果，底栏缩成小胶囊；「隐藏」会把整条底栏藏起来，往回滑或回到顶部时出现。首页分段改完重新打开 App 生效。",
+        footer: "「收起」是 iOS 26 自带效果，底栏缩成小胶囊；「隐藏」会把整条底栏藏起来，往回滑或回到顶部时出现。首页内容「关注的吧为主」是每 3 条关注的吧帖子夹 1 条推荐；选「系统推荐」时首页先打开「推荐」。首页分段改完重新打开 App 生效。",
         rows: [
           pickerRow(
             "/pref/" + TiebaTabBarScrollBehavior.preferenceKey, "滑动时底栏", "往下浏览时底栏怎么处理",
@@ -128,8 +130,12 @@ final class TiebaSettingsViewController: TiebaFormPageController {
           toggleRow(
             "/pref/navBarDoubleTapToTop", "双击顶栏回顶", "双击页面顶部回到列表开头", "arrow.up.circle",
             "#34C759", on: doubleTapToTop, dark: dark),
+          pickerRow(
+            "/pref/" + TiebaFollowedFeed.modeKey, "首页内容", "首页「关注」里的帖子从哪来",
+            "house.fill", "#FF2D55", table: TiebaFollowedFeed.modeOptions,
+            value: TiebaFollowedFeed.mode, dark: dark),
           toggleRow(
-            "/pref/exploreShowConcern", "首页显示「关注」", "关注的人发的帖，不套质量门槛", "person.2",
+            "/pref/exploreShowConcern", "首页显示「关注的人」", "你关注的人发的帖，不套质量门槛", "person.2",
             "#FF9500", on: showConcern, dark: dark),
           toggleRow(
             "/pref/exploreShowSquare", "首页显示「广场」", "推荐、热榜之外的广场分段", "square.grid.3x3",
@@ -273,6 +279,11 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       else { return }
       TiebaSceneHaptics.fire("toggle")
       write("startTab", string: value, row: id)
+    case "/pref/" + TiebaFollowedFeed.modeKey:
+      guard TiebaFollowedFeed.modeOptions.contains(where: { $0.value == value }) else { return }
+      TiebaSceneHaptics.fire("toggle")
+      guard write(TiebaFollowedFeed.modeKey, string: value, row: id) else { return }
+      TiebaStatusPill.shared.show(message: "下拉刷新「关注」即生效；默认分段重新打开 App 后生效", style: .info)
     default:
       break
     }

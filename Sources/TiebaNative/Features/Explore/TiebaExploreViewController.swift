@@ -13,13 +13,17 @@
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  /// 顶部分段：推荐、热榜固定显示；关注动态、广场在设置里打开（重新打开 App 后生效）。
+  /// 顶部分段：「关注」（关注的吧里的帖子为主）、推荐、热榜固定显示；第一个即默认打开的 ——
+  /// 首页内容选「系统推荐」时「推荐」排第一。关注的人、广场在设置里打开。都在重新打开 App 后生效。
   private lazy var visibleSegments: [(title: String, controller: UIViewController)] = {
-    var list: [(title: String, controller: UIViewController)] = [
-      (title: "推荐", controller: self.personalized), (title: "热榜", controller: self.hot),
-    ]
+    var list: [(title: String, controller: UIViewController)] =
+      TiebaFollowedFeed.prefersRecommendFirst
+      ? [(title: "推荐", controller: self.personalized), (title: "关注", controller: self.followed)]
+      : [(title: "关注", controller: self.followed), (title: "推荐", controller: self.personalized)]
+    list.append((title: "热榜", controller: self.hot))
     if TiebaPreferences.bool("exploreShowConcern", default: false) {
-      list.append((title: "关注", controller: self.concern))
+      // 关注的「人」发的帖（userlike）；「关注」这个名字给了关注的吧，这里改叫「关注的人」。
+      list.append((title: "关注的人", controller: self.concern))
     }
     if TiebaPreferences.bool("exploreShowSquare", default: false) {
       list.append((title: "广场", controller: self.square))
@@ -34,6 +38,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private let pagerScrollView = UIScrollView()
   private var pageSlots: [UIView] = []
 
+  private let followed = TiebaExploreFeedViewController(segment: .followed)
   private let personalized = TiebaExploreFeedViewController(segment: .personalized)
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()

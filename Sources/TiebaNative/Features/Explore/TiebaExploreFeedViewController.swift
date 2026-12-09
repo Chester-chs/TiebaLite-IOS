@@ -16,15 +16,26 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   enum Segment: String {
     case personalized
     case concern
+    /// 首页「关注」：关注的吧里的帖子为主（TiebaFollowedFeed，2.2.4）。
+    case followed
+
+    /// 行页键前缀（推荐 / 关注动态沿用旧的 rec / concern）。
+    var pageKeyPrefix: String {
+      switch self {
+      case .personalized: return "rec"
+      case .concern: return "concern"
+      case .followed: return "followed"
+      }
+    }
   }
 
   let segment: Segment
   let list = TiebaKindListContentView()
-  /// 整页发布驱动（页键 = explore-<rec|concern>-<seq>）：测量在后台，旧页后到
+  /// 整页发布驱动（页键 = explore-<rec|concern|followed>-<seq>）：测量在后台，旧页后到
   /// 不覆盖新页。
   lazy var driver = TiebaRowPageDriver(
     list: list,
-    keyPrefix: "explore-\(segment == .personalized ? "rec" : "concern")"
+    keyPrefix: "explore-\(segment.pageKeyPrefix)"
   )
   let stateView = TiebaStateContentView()
   /// 供发现页 chrome 收缩的只读滚动位置；更新只做一次标量赋值与阈值通知。

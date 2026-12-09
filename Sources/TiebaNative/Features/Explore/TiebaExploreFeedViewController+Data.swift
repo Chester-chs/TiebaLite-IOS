@@ -109,11 +109,39 @@ extension TiebaExploreFeedViewController {
 
   func fetch(page: Int) async throws -> FetchResult {
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
-    let loadType = page == 1 ? 1 : 2
-    var result = FetchResult()
     switch segment {
     case .personalized:
-      let page1 = try await TiebaFeedAPI.personalized(loadType: loadType, page: page)
+      return try await fetchPersonalized(page: page, filterAds: filterAds)
+    case .followed:
+      // 没登录拿不到关注的吧列表：这一段退回系统推荐（与「推荐」同一套门槛与补页）。
+      guard isLoggedIn else { return try await fetchPersonalized(page: page, filterAds: filterAds) }
+      let feed = try await TiebaFollowedFeed.page(
+        page, filterAds: filterAds, mixRecommendations: TiebaFollowedFeed.mixesRecommendations)
+      var result = FetchResult()
+      result.items = feed.items
+      result.hasMore = feed.hasMore
+      return result
+    case .concern:
+      var result = FetchResult()
+      guard isLoggedIn else { return result }
+      let page1 = try await TiebaFeedAPI.userLike(
+        pageTag: page == 1 ? "" : pageTag,
+        loadType: page == 1 ? 1 : 2
+      )
+      // 关注动态是自己关注的人发的：只按屏蔽的吧过滤，不套质量门槛。
+      result.items = TiebaFeedFilter.visible(
+        page1.items, filterAds: filterAds, applyQualityThresholds: false)
+      result.hasMore = page1.hasMore
+      result.pageTag = page1.pageTag
+      return result
+    }
+  }
+
+  /// 系统推荐（「推荐」分段，以及未登录时的「关注」分段）：质量门槛 + 门槛下自动补页。
+  private func fetchPersonalized(page: Int, filterAds: Bool) async throws -> FetchResult {
+    var result = FetchResult()
+    do {
+      let page1 = try await TiebaFeedAPI.personalized(loadType: page == 1 ? 1 : 2, page: page)
       result.items = TiebaFeedFilter.visible(page1.items, filterAds: filterAds)
       result.hasMore = page1.hasMore
       // 门槛或屏蔽的吧都可能把一批滤空：任一规则在就补页。
@@ -145,17 +173,6 @@ extension TiebaExploreFeedViewController {
         // 重试时拉回的重复帖子由去重挡掉。
         result.pagesConsumed = 1 + succeeded
       }
-    case .concern:
-      guard isLoggedIn else { return result }
-      let page1 = try await TiebaFeedAPI.userLike(
-        pageTag: page == 1 ? "" : pageTag,
-        loadType: loadType
-      )
-      // 关注动态是自己关注的人发的：只按屏蔽的吧过滤，不套质量门槛。
-      result.items = TiebaFeedFilter.visible(
-        page1.items, filterAds: filterAds, applyQualityThresholds: false)
-      result.hasMore = page1.hasMore
-      result.pageTag = page1.pageTag
     }
     return result
   }

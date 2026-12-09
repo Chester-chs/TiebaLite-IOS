@@ -51,8 +51,18 @@ extension TiebaExploreFeedViewController {
   // MARK: - 状态
 
   var emptyState: TiebaState {
-    // 开了质量过滤时，推荐流空掉多半是这一批都没达到门槛：说清原因，给刷新入口。
-    if segment == .personalized, !TiebaQualityFilter.load().isEmpty {
+    // 「关注」分段（已登录）：关注的吧这一批没有可看的帖子（好帖在吧内比较，不套全站门槛）。
+    if segment == .followed, isLoggedIn {
+      return .empty(
+        image: "square.grid.2x2",
+        text: "关注的吧里暂时没有新帖",
+        secondary: "去「关注的吧」多关注几个吧，或到「推荐」看看",
+        retryTitle: "刷新"
+      )
+    }
+    // 开了质量过滤时，推荐流（含未登录时的「关注」分段）空掉多半是这一批都没达到门槛：
+    // 说清原因，给刷新入口。
+    if segment != .concern, !TiebaQualityFilter.load().isEmpty {
       return .empty(
         image: "line.3.horizontal.decrease.circle",
         text: "这一批都被过滤掉了",
@@ -63,7 +73,7 @@ extension TiebaExploreFeedViewController {
     return .empty(
       image: "tray",
       text: "暂无内容",
-      secondary: segment == .personalized ? "去关注一些贴吧获取推荐" : "暂无关注动态",
+      secondary: segment != .concern ? "去关注一些贴吧获取推荐" : "暂无关注动态",
       retryTitle: "刷新"
     )
   }

@@ -32,6 +32,8 @@
 | 页面提速：进吧预热 | 「关注的吧」按下某个吧（`didHighlightItemAt`）→ `Features/Forum/TiebaForumWarmup` 开始拉吧页 bootstrap；吧页 `startBootstrap` 接手（20 秒内有效，在途就等） |
 | 页面提速：Wi-Fi 多预热 | 滚动停稳后的帖子预热：Wi-Fi/有线且非低数据模式每轮 4 条、同时 3 个；蜂窝/热点/低数据模式仍 2/2 |
 | 页面提速：补页并发 | 推荐流设了门槛时的自动补页：后两页同时拉（一个往返），不够再补第三页；按帖子 id 去重（加载更多也与已展示的去重） |
+| 首页「关注」 | 用户反馈推荐里全是陌生帖子（百度全站推荐 + 一刀切门槛滤掉了关注的小吧）。新 `Features/Explore/TiebaFollowedFeed.swift`：关注的吧按我在该吧的等级排，每页轮流取 8 个吧、每吧取一页（`TiebaForumFeedAPI`，按回复时间、带页缓存，并发 4），去置顶、按「回复 + 2×点赞」取吧内前 3 条，各吧穿插；「关注的吧为主」每 3 条夹 1 条系统推荐。首页分段改为「关注 \| 推荐 \| 热榜」（第一个即默认），原「关注」（关注的人）改名「关注的人」。未登录时「关注」退回系统推荐 |
+| 首页内容设置 | 设置 → 导航与刷新 → 首页内容：`homeFeedMode` = `mixed`（默认，关注的吧为主）/ `followedOnly` / `recommend`（「推荐」排第一） |
 | 自测 | `.github/workflows/selftest.yml` + `.maestro/`：推送到 quality-filter（App 代码或自测脚本有变化）即在模拟器上跑 7 条主流程并逐步截图；之后单独跑 `.maestro/crash/08-crash-recorder.yaml` 故意闪退一次验证记录链路。意外闪退或流程失败 → 判失败，不发版 |
 
 ## 2.2.2 修复
