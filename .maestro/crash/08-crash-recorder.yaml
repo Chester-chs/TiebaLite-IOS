@@ -19,9 +19,16 @@ name: 08-crash-recorder
     timeout: 30000
 - takeScreenshot: 08-1-crash-prompt
 - tapOn: "查看"
+# 认「记录行」本身（标题形如「2026-12-10 13:38:09 · 异常 TiebaTestCrash」）：页脚说明文字里也有
+# TiebaTestCrash 这个词，只匹配它会在一条记录都没有时照样通过（上一版就是这样空过的）。
 - extendedWaitUntil:
-    visible: ".*TiebaTestCrash.*"
+    visible: "(?s).*\\d{2}:\\d{2}:\\d{2} · (异常|信号).*"
     timeout: 15000
 - takeScreenshot: 08-2-crash-records
-- tapOn: ".*TiebaTestCrash.*"
+# 记录类型应当是抛出的那个异常；目前实测记成了「信号 SIGSEGV」，先收集证据（可选），查清后升成硬门槛。
+- extendedWaitUntil:
+    visible: "(?s).*· 异常 TiebaTestCrash.*"
+    timeout: 3000
+    optional: true
+- tapOn: "(?s).*\\d{2}:\\d{2}:\\d{2} · (异常|信号).*"
 - takeScreenshot: 08-3-crash-detail

@@ -176,10 +176,14 @@ jobs:
           mkdir -p build
           rm -f build/dSYM.zip
           # 主 App 与灵动岛扩展各一份 .dSYM，打进同一个 zip（.dSYM 本身是目录，不往里找）。
-          find -L bazel-bin -maxdepth 4 -type d -name '*.dSYM' -prune 2>/dev/null > build/dsym-list.txt || true
+          # 不进 *.runfiles（那里是同一份 dSYM 的又一个入口）。
+          find -L bazel-bin -maxdepth 4 -path '*.runfiles' -prune -o -type d -name '*.dSYM' -prune -print \
+            2>/dev/null > build/dsym-list.txt || true
           while IFS= read -r dsym; do
             [ -n "$dsym" ] || continue
-            ( cd "$(dirname "$dsym")" && zip -qry "$GITHUB_WORKSPACE/build/dSYM.zip" "$(basename "$dsym")" )
+            # zip 不带 -y：Bazel 输出目录里的 DWARF 文件是指向 execroot 的符号链接，带 -y 只会存下
+            # 一条离开构建机就失效的链接（实测主 App 那份只有 222 字节），必须跟进去存文件本体。
+            ( cd "$(dirname "$dsym")" && zip -qr "$GITHUB_WORKSPACE/build/dSYM.zip" "$(basename "$dsym")" )
             # 记下 UUID，方便和 App 内闪退记录头里的 UUID 对上。
             xcrun dwarfdump --uuid "$dsym" 2>/dev/null || true
           done < build/dsym-list.txt

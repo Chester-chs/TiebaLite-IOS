@@ -264,6 +264,26 @@ jobs:
           maestro --device "$SIM_UDID" test .maestro/crash/08-crash-recorder.yaml \
             --test-output-dir "$OUT_DIR/maestro-crash"
 
+      # App 自己写下的闪退记录（Application Support/Diagnostics）原文一并收走：截图只能看到列表，
+      # 记录里的类型、调用栈要看原文才知道记得对不对（模拟器上没有账号，里面没有任何用户数据）。
+      - name: Collect the app's own crash records
+        if: always() && steps.build.outcome == 'success'
+        run: |
+          data="$(xcrun simctl get_app_container "$SIM_UDID" com.tiebalite.app data 2>/dev/null || true)"
+          dir="$data/Library/Application Support/Diagnostics"
+          if [ -n "$data" ] && [ -d "$dir" ]; then
+            mkdir -p "$OUT_DIR/app-crash-records"
+            cp "$dir"/crash-*.txt "$OUT_DIR/app-crash-records/" 2>/dev/null || true
+            for f in "$OUT_DIR"/app-crash-records/*; do
+              [ -f "$f" ] || continue
+              echo "===== $(basename "$f") ====="
+              head -c 6000 "$f"
+              echo
+            done
+          else
+            echo "no app crash records"
+          fi
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
