@@ -85,8 +85,10 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
-      [weak self] in
+    // 总开关也可能在别处被改（导入备份）。
+    prefToken = TiebaPreferenceChange.observe(
+      keys: TiebaHapticsCatalog.preferenceKeys + ["hapticFeedback"]
+    ) { [weak self] in
       self?.refreshDisplayedValues()
     }
   }

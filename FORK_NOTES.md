@@ -29,7 +29,7 @@
 | 设置首页 | 参照 cilicili：首页只放入口行（图标 + 标题 + 当前值摘要）。分组 体验与浏览 / 内容与隐私 / 账号与签到 / 存储与高级 / 关于 / 退出登录 |
 | 设置子页 | 首页与导航、看帖与回复、隐私设置（`TiebaHabitSettingsViewController.swift` 三个子页）；图片类开关并入「图片与流量」；卡片排版两项并入「外观与显示」；振动总开关并入「振动反馈」；「更多设置」拆成 消息通知 / 缓存与数据。键名和默认值都没变 |
 | 设置备份与恢复 | `Core/TiebaSettingsBackup.swift` + `Features/Settings/TiebaBackupSettingsViewController.swift`：导出 / 导入 JSON（偏好、屏蔽词、屏蔽用户、反感吧）；不含登录凭据；导入逐项校验 |
-| 更新后保持登录 | `Core/TiebaCredentialMirror.swift`：登录凭据在 App 自己的目录里再存一份（系统文件保护、不进备份），Keychain 读不到时用它恢复；可关闭。接入点 `Core/TiebaKeychain.swift`、`Core/TiebaBackgroundSnapshot.swift`、`App/TiebaAppBootstrap.swift` |
+| 更新后保持登录 | `Core/TiebaCredentialMirror.swift`：登录凭据在 App 自己的目录里再存一份（系统文件保护、不进备份），Keychain 读不到时用它恢复；可关闭（开关是副本旁的标记文件，不是偏好，重置设置和导入备份都不改它）。接入点 `Core/TiebaKeychain.swift`、`Core/TiebaBackgroundSnapshot.swift`、`App/TiebaAppBootstrap.swift` |
 | 自测 | 04 增加楼中楼表单；05 走新的设置路径；新增 09（导出设置） |
 
 ## 2.2.3 闪退记录 + 自测
@@ -89,7 +89,6 @@
 | `qualityBlockedForums` | JSON 字符串数组 | `[]` | 屏蔽的吧（按用户看到的吧名保存） |
 | `exploreShowConcern` | 布尔 | false | 首页显示「关注」分段 |
 | `exploreShowSquare` | 布尔 | false | 首页显示「广场」分段 |
-| `keepLoginMirror` | 布尔 | true | 更新后保持登录（登录副本）；关掉即删除副本 |
 
 改动了默认值的已有键：`startTab` 默认从 `index` 改为 `explore`；`tabOrder` 为空时按 `explore,index,notifications,profile` 摆放。
 

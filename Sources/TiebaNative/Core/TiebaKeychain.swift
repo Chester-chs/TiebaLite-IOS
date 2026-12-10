@@ -82,8 +82,11 @@ enum TiebaKeychain {
       break
     }
 
+    // 三个 service 是不是都明确回答"没有这一项"（而不是暂时读不了）。
+    var confirmedMissing = true
     for service in [noAuthService, authService, baseService] {
-      if let data = copy(service: service, key: key) {
+      let result = copy(service: service, key: key)
+      if let data = result.data {
         let value = String(data: data, encoding: .utf8)
         // 与旧实现一致：解码失败（非 UTF-8）时 value 为 nil → 字典赋值等于移除，
         // 该键不进任何表，下次读仍会去问 Security。
@@ -91,15 +94,25 @@ enum TiebaKeychain {
           state.hits[key] = value
           state.misses.remove(key)
         }
-        // 顺手补登录副本（升级到带副本的版本后第一次读、或副本被关过又打开）：值相同不动盘。
-        if let value { TiebaCredentialMirror.set(value, for: key) }
         return value
       }
+      if result.status != errSecItemNotFound { confirmedMissing = false }
     }
-    // Keychain 里没有：看登录副本（换签名 / 换安装方式后 Keychain 读不到时的后备，
-    // 见 TiebaCredentialMirror）。命中就顺手写回 Keychain；写不回去不影响这次读。
+    // Keychain 里读不到：看登录副本（换签名 / 换安装方式后 Keychain 读不到时的后备，
+    // 见 TiebaCredentialMirror）。只有 Keychain 明确说"没有"才顺手写回去——暂时读不了时
+    // 那一项可能还在，不能拿副本去盖它。写不回去不影响这次读。
     if let mirrored = TiebaCredentialMirror.value(for: key) {
-      _ = try? writeKeychain(key: key, value: mirrored)
+      if confirmedMissing {
+        _ = try? writeKeychain(key: key, value: mirrored)
+        // 写回期间这一项被删了（退出登录 / 移除账号）：撤掉刚写回的，不让它复活。
+        if TiebaCredentialMirror.value(for: key) == nil {
+          for service in [baseService, authService, noAuthService] {
+            SecItemDelete(baseQuery(service: service, key: key) as CFDictionary)
+          }
+          cache.withLock { _ = $0.misses.insert(key) }
+          return nil
+        }
+      }
       cache.withLock { state in
         state.hits[key] = mirrored
         state.misses.remove(key)
@@ -208,29 +221,39 @@ enum TiebaKeychain {
     return found.sorted()
   }
 
-  /// 把 Keychain 里现有的本 App 凭据补进登录副本（用户重新打开副本开关时调用；
-  /// 平时由 get/set 顺手维护，不需要主动调）。
+  /// 把 Keychain 里现有的本 App 凭据补进登录副本（每次启动一次，以及用户重新打开副本
+  /// 开关时）。平时的写入由 set 维护；读路径不补写。
   ///
   /// 只抄逐字段的账号凭据。冷启动快照（account = tiebalite.native.background_snapshot）
   /// 也在 "tiebalite." 前缀下，但它是二进制 payload，由 TiebaBackgroundSnapshot 自己按
   /// base64 抄，这里不能当字符串再抄一份。
+  ///
+  /// 删除代数：先取代数再读 Keychain，写副本时核对——中间如果有人退出登录 / 移除账号，
+  /// 这一轮剩下的补写全部作废，不会把刚删掉的凭据写回副本。
   static func seedMirror() {
+    guard TiebaCredentialMirror.isEnabled else { return }
+    let generation = TiebaCredentialMirror.deletionGeneration
+    var pairs: [(key: String, value: String)] = []
     for prefix in ["tiebalite.account.", "tiebalite.active."] {
       for key in keys(prefix: prefix) {
-        if let value = get(key: key) { TiebaCredentialMirror.set(value, for: key) }
+        if let value = get(key: key) { pairs.append((key: key, value: value)) }
       }
     }
+    // 攒齐一次落盘（升级后第一次启动时副本是空的，逐项写要整份重写好几遍）。
+    TiebaCredentialMirror.setMany(pairs, ifDeletionGeneration: generation)
   }
 
   // MARK: - 原语
 
-  private static func copy(service: String, key: String) -> Data? {
+  /// status 一并带回：调用方要分清"没有这一项"和"暂时读不了"。
+  private static func copy(service: String, key: String) -> (data: Data?, status: OSStatus) {
     var query = baseQuery(service: service, key: key)
     query[kSecMatchLimit as String] = kSecMatchLimitOne
     query[kSecReturnData as String] = kCFBooleanTrue
     var item: CFTypeRef?
-    guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-    return item as? Data
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    guard status == errSecSuccess else { return (nil, status) }
+    return (item as? Data, status)
   }
 
   private static func baseQuery(service: String, key: String) -> [String: Any] {

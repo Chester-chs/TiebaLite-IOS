@@ -202,9 +202,9 @@ enum TiebaSession {
     sessionLog.info("孤儿登录态已清理（Keychain 有凭据但沙盒已清空）")
     snapshot.clear()
     invalidateActiveUidCache()
-    for field in credentialFields {
-      TiebaKeychain.delete(key: "tiebalite.active.\(field)")
-    }
+    // 沙盒已确证被清空：每账号的凭据（tiebalite.account.<uid>.*）同样是孤儿，一并删。
+    // 原来只删活跃凭据，剩下的会永久留在 Keychain 里（现在还会被抄进登录副本）。
+    clearAllCredentials()
     do {
       try kv.remove(key: currentMetaKey)
     } catch {

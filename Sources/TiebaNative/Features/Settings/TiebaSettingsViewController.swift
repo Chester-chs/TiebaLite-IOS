@@ -84,7 +84,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     typealias Habit = TiebaHabitSettingsDetailViewController
-    var sections = [
+    var sections: [TiebaFormSection] = [
       TiebaFormSection(
         title: "体验与浏览",
         rows: [
@@ -242,7 +242,9 @@ final class TiebaSettingsViewController: TiebaFormPageController {
     case .toggle(let id, let value):
       guard id == Row.autoCheckUpdate else { return }
       // 行 id 与偏好键不同名：显式给 row，写失败时才能把开关拨回去。
-      write("autoCheckUpdate", bool: value, row: id)
+      guard write("autoCheckUpdate", bool: value, row: id) else { return }
+      TiebaStatusPill.shared.show(
+        message: value ? "已开启自动检测更新" : "已关闭自动检测更新", style: .success)
     case .confirm(let id):
       if id == Row.logout { logout() }
     default:

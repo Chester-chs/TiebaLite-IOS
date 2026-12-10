@@ -222,7 +222,8 @@ public final class TiebaAppBootstrap {
   /// 由 runDeferredWork（协作线程池）调用；设置页改档仍走自己的主线程路径（用户
   /// 主动动作，那次 sweep 是预期成本）。
   private nonisolated static func applyCacheLimits() {
-    let mb = max(0, TiebaPreferences.number("cacheMaxSizeMb", default: 400))
+    // 上界同样要夹：存储值可能来自导入的备份，超大数字乘完再转 Int 会溢出崩溃（每次启动都崩）。
+    let mb = min(max(0, TiebaPreferences.number("cacheMaxSizeMb", default: 400)), 1_000_000)
     let bytes = Int(mb * 1024 * 1024)
     TiebaNuke.setCacheLimits(
       diskBytes: bytes,
@@ -300,7 +301,7 @@ public final class TiebaAppBootstrap {
     TiebaSession.purgeOrphanedSession()
     // 登录副本补齐（见 TiebaCredentialMirror）：把 Keychain 里现有的凭据抄一份到 App 自己的
     // 目录，下次 Keychain 读不到时用它恢复。值没变不动盘；必须排在孤儿清理之后。
-    if TiebaCredentialMirror.isEnabled { TiebaKeychain.seedMirror() }
+    TiebaKeychain.seedMirror()
     maybeAutoCleanCache()
     scheduleAutoSign()
     await recoverLiveActivities()
@@ -314,7 +315,8 @@ public final class TiebaAppBootstrap {
 
   /// 缓存定期自动清理（设置可选 1/3/7/15/30 天，0 = 关闭）。
   private nonisolated static func maybeAutoCleanCache() {
-    let days = Int(TiebaPreferences.number("cacheAutoCleanDays", default: 0))
+    // 夹到合理范围再转 Int（理由同 applyCacheLimits）。
+    let days = Int(min(max(TiebaPreferences.number("cacheAutoCleanDays", default: 0), 0), 100_000))
     guard days > 0 else { return }
     let key = "@tiebalite:cache_auto_clean_at"
     let now = Date().timeIntervalSince1970 * 1000

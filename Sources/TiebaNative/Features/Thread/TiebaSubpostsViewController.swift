@@ -10,8 +10,14 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
   /// 表单顶栏（照 cilicili「评论回复」弹窗）：左关闭、右刷新；「打开原帖」排在刷新左边。
   /// 栏按钮只建一次：宿主每次同步顶栏都会来取，现造新对象会让它每次都当成"变了"重设一遍。
-  var screenLeftBarItems: [UIBarButtonItem]? { [closeItem] }
-  var screenRightBarItems: [UIBarButtonItem]? { [refreshItem] + openThreadItems }
+  var screenLeftBarItems: [UIBarButtonItem]? { retinted([closeItem]) }
+  var screenRightBarItems: [UIBarButtonItem]? { retinted([refreshItem] + openThreadItems) }
+  /// 按钮只建一次，颜色却要跟着主题 / 深浅色走：宿主每次来取时对一下。
+  private func retinted(_ items: [UIBarButtonItem]) -> [UIBarButtonItem] {
+    let tint = TiebaChromeTheme.current.navTint
+    for item in items where item.tintColor != tint { item.tintColor = tint }
+    return items
+  }
   private lazy var closeItem = closeBarItem()
   private lazy var refreshItem = refreshBarItem()
   private lazy var openThreadItems = openThreadBarItem() ?? []

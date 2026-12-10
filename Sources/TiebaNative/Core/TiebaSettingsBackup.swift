@@ -11,10 +11,10 @@
 //   ① 白名单：只认下面列出的四个键前缀；
 //   ② 偏好键再过一道黑名单：键名里出现 bduss / cookie / token … 的一律跳过。登录凭据存在
 //      Keychain 和登录副本里，本来就不在这几个前缀下；这道闸防的是以后有人把敏感值写进偏好；
-//   ③ 值的类型：偏好必须是 JSON 的布尔 / 数字 / 字符串 / 对象 / 数组，导入时还要和这台手机上
-//      同名键现有的类型一致；屏蔽词、屏蔽用户、反感吧必须能解成各自的结构，且键名和内容里的
-//      id 对得上。
-// 导入的文件是外来输入：先看大小，不合格的项跳过并计数，不整份拒绝。
+//   ③ 值的类型：偏好必须是 JSON 的布尔 / 数字 / 字符串 / 对象 / 数组，数字要在合理范围内，
+//      导入时还要和这台手机上同名键现有的类型一致；屏蔽词、屏蔽用户、反感吧必须能解成各自的
+//      结构，且键名和内容里的 id 逐字节对得上；导入的正则屏蔽词要能编译、不能是嵌套量词。
+// 导入的文件是外来输入：最多只读 4 MB，不合格的项跳过并计数，不整份拒绝。
 import Foundation
 
 struct TiebaSettingsBackupArchive: Codable, Equatable, Sendable {
@@ -103,9 +103,20 @@ enum TiebaSettingsBackup {
   /// 外来文件的上限：正常的备份只有几十 KB。
   static let maxFileBytes = 4 * 1024 * 1024
   private static let maxEntries = 20_000
-  private static let maxKeyLength = 512
+  private static let maxKeyBytes = 512
   private static let maxValueBytes = 256 * 1024
   private static let maxKeywordLength = 500
+
+  /// 数字偏好的合理范围。不设界的话，一个 1e30 就能让启动时的 Int(天数)、
+  /// Int(MB × 1024 × 1024) 换算溢出崩溃——而且每次启动都崩，用户进不了设置页改回来。
+  private static let numberRanges: [String: ClosedRange<Double>] = [
+    "cacheMaxSizeMb": 0...100_000,
+    "cacheAutoCleanDays": 0...3_650,
+    "notificationPollMinutes": 1...1_440,
+  ]
+  /// 没单独登记的数字键的兜底范围（Int 换算、再乘几个量级都不会溢出）。
+  /// 要容得下「上次同步时间」这类以秒计的时间戳。
+  private static let defaultNumberRange: ClosedRange<Double> = -1e12...1e12
 
   // MARK: - 导出
 
@@ -113,7 +124,7 @@ enum TiebaSettingsBackup {
     var entries: [String: String] = [:]
     for item in categories {
       for (key, value) in TiebaKvStore.shared.scan(prefix: item.prefix)
-      where classify(key: key, value: value) != nil {
+      where classify(key: key, value: value, forImport: false) != nil {
         entries[key] = value
       }
     }
@@ -136,7 +147,7 @@ enum TiebaSettingsBackup {
   /// 导出成临时文件，返回文件地址（交给系统分享面板「存储到文件」）。
   static func writeExportFile(now: Date = Date()) throws -> (url: URL, summary: Summary) {
     let archive = makeArchive(now: now)
-    let summary = summarize(archive)
+    let summary = exportSummary(archive)
     guard summary.total > 0 else { throw TiebaSettingsBackupError.nothingToExport }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -154,11 +165,11 @@ enum TiebaSettingsBackup {
 
   // MARK: - 导入
 
-  /// 读外来文件：先看大小再读内容。
+  /// 读外来文件：最多读「上限 + 1」字节，多出来的那一个字节用来判超限（不依赖文件自报的大小）。
   static func readArchive(at url: URL) throws -> TiebaSettingsBackupArchive {
-    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-    guard size <= maxFileBytes else { throw TiebaSettingsBackupError.tooLarge }
-    let data = try Data(contentsOf: url)
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    let data = try handle.read(upToCount: maxFileBytes + 1) ?? Data()
     return try decode(data)
   }
 
@@ -178,7 +189,12 @@ enum TiebaSettingsBackup {
 
   /// 这份备份里能恢复的内容（导入前给用户确认用；不写任何东西）。
   static func summarize(_ archive: TiebaSettingsBackupArchive) -> Summary {
-    accept(archive).summary
+    accept(archive, forImport: true).summary
+  }
+
+  /// 刚导出的这份里有什么（导出页显示用）。
+  static func exportSummary(_ archive: TiebaSettingsBackupArchive) -> Summary {
+    accept(archive, forImport: false).summary
   }
 
   /// 写回：同名的键覆盖，备份里没有的键不动（不会删掉现有的屏蔽词）。
@@ -186,7 +202,7 @@ enum TiebaSettingsBackup {
   @MainActor
   @discardableResult
   static func apply(_ archive: TiebaSettingsBackupArchive) throws -> Summary {
-    let accepted = accept(archive)
+    let accepted = accept(archive, forImport: true)
     guard accepted.summary.total > 0 else { throw TiebaSettingsBackupError.nothingToImport }
     try TiebaKvStore.shared.batchWrite(accepted.writes)
 
@@ -196,6 +212,12 @@ enum TiebaSettingsBackup {
     TiebaPreferenceSnapshot.invalidateCache()
     TiebaBlockStore.clearMemoryCache()
     for key in accepted.preferenceKeys { TiebaPreferenceChange.post(key) }
+    // 触感总开关除了偏好还有引擎状态，和设置页里拨开关做同样的事。
+    if accepted.preferenceKeys.contains("hapticFeedback") {
+      let enabled = TiebaPreferences.bool("hapticFeedback", default: true)
+      TiebaChrome.setHapticChromeHapticsEnabled(enabled)
+      if enabled { TiebaHaptics.warmUp() } else { TiebaHaptics.shutdown() }
+    }
     return accepted.summary
   }
 
@@ -209,14 +231,14 @@ enum TiebaSettingsBackup {
   }
 
   /// 逐项过校验。summarize 与 apply 共用，确认框里的数字和实际写入的一定一致。
-  private static func accept(_ archive: TiebaSettingsBackupArchive) -> Accepted {
+  private static func accept(_ archive: TiebaSettingsBackupArchive, forImport: Bool) -> Accepted {
     var accepted = Accepted()
     // 按键排序：超出条数上限时丢掉哪些是确定的。
     for key in archive.entries.keys.sorted() {
       guard accepted.writes.count < maxEntries,
         let value = archive.entries[key],
-        let item = classify(key: key, value: value),
-        matchesStoredKind(key: key, kind: item.kind)
+        let item = classify(key: key, value: value, forImport: forImport),
+        !forImport || matchesStoredKind(key: key, kind: item.kind)
       else {
         accepted.summary.skipped += 1
         continue
@@ -235,8 +257,9 @@ enum TiebaSettingsBackup {
   }
 
   /// 键和值都合格 → 它属于哪一类（偏好再带上值的 JSON 类型）；否则 nil。
-  private static func classify(key: String, value: String) -> Classified? {
-    guard key.count <= maxKeyLength, value.utf8.count <= maxValueBytes,
+  /// forImport：外来文件多查一道正则屏蔽词（自己手机上已有的照原样导出）。
+  private static func classify(key: String, value: String, forImport: Bool) -> Classified? {
+    guard key.utf8.count <= maxKeyBytes, value.utf8.count <= maxValueBytes,
       let match = categories.first(where: { key.hasPrefix($0.prefix) })
     else { return nil }
     let name = String(key.dropFirst(match.prefix.count))
@@ -246,37 +269,53 @@ enum TiebaSettingsBackup {
     case .preference:
       let lowered = name.lowercased()
       guard !forbiddenTokens.contains(where: { lowered.contains($0) }),
-        let kind = preferenceKind(of: data)
+        let parsed = preferenceValue(of: data)
       else { return nil }
-      return Classified(category: .preference, kind: kind)
+      if let number = parsed.number {
+        let range = numberRanges[name] ?? defaultNumberRange
+        guard number.isFinite, range.contains(number) else { return nil }
+      }
+      return Classified(category: .preference, kind: parsed.kind)
     case .blockedWord:
+      // id 与键名按字节比：String 的 == 认 Unicode 等价，键名字节不同的话之后在界面里删不掉。
       guard let word = try? JSONDecoder().decode(TiebaBlockedWord.self, from: data),
-        word.id == name, !word.keyword.isEmpty, word.keyword.count <= maxKeywordLength
+        word.id.utf8.elementsEqual(name.utf8),
+        !word.keyword.isEmpty, word.keyword.count <= maxKeywordLength
       else { return nil }
+      if forImport, word.isRegex == true, !isSafeRegex(word.keyword) { return nil }
       return Classified(category: .blockedWord, kind: nil)
     case .blockedUser:
       guard let user = try? JSONDecoder().decode(TiebaBlockedUser.self, from: data),
-        user.uid == name
+        user.uid.utf8.elementsEqual(name.utf8)
       else { return nil }
       return Classified(category: .blockedUser, kind: nil)
     case .dislikedForum:
       guard let forum = try? JSONDecoder().decode(TiebaLocalDislikeForum.self, from: data),
-        forum.forumId == name
+        forum.forumId.utf8.elementsEqual(name.utf8)
       else { return nil }
       return Classified(category: .dislikedForum, kind: nil)
     }
   }
 
-  /// 偏好值的 JSON 类型；不是合法 JSON（或是 null）→ nil。
-  private static func preferenceKind(of data: Data) -> ValueKind? {
+  /// 导入的正则屏蔽词：要能编译（界面里手动添加时也查这一条），并且不能是 (a+)+ 这类
+  /// 嵌套量词——它在长文本上会回溯到卡死，而屏蔽词是每一行帖子都要过一遍的。
+  private static func isSafeRegex(_ pattern: String) -> Bool {
+    guard (try? NSRegularExpression(pattern: pattern)) != nil else { return false }
+    let nestedQuantifier = #"\([^()]*[+*][^()]*\)[+*{]"#
+    return pattern.range(of: nestedQuantifier, options: .regularExpression) == nil
+  }
+
+  /// 偏好值的 JSON 类型（数字顺带给出数值）；不是合法 JSON（或是 null）→ nil。
+  private static func preferenceValue(of data: Data) -> (kind: ValueKind, number: Double?)? {
     guard
       let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     else { return nil }
     if let number = object as? NSNumber {
-      return CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() ? .bool : .number
+      if CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() { return (ValueKind.bool, nil) }
+      return (ValueKind.number, number.doubleValue)
     }
-    if object is NSString { return .string }
-    if object is [String: Any] || object is [Any] { return .container }
+    if object is NSString { return (ValueKind.string, nil) }
+    if object is [String: Any] || object is [Any] { return (ValueKind.container, nil) }
     return nil
   }
 
@@ -285,8 +324,8 @@ enum TiebaSettingsBackup {
   private static func matchesStoredKind(key: String, kind: ValueKind?) -> Bool {
     guard let kind else { return true }
     guard let stored = TiebaKvStore.shared.get(key: key),
-      let storedKind = preferenceKind(of: Data(stored.utf8))
+      let storedValue = preferenceValue(of: Data(stored.utf8))
     else { return true }
-    return storedKind == kind
+    return storedValue.kind == kind
   }
 }

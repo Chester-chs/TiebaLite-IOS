@@ -10,7 +10,8 @@ import UniformTypeIdentifiers
 final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocumentPickerDelegate {
   private static let exportRow = "backup.export"
   private static let importRow = "backup.import"
-  private static let mirrorRow = TiebaCredentialMirror.preferenceKey
+  /// 不是偏好键：开关存在登录副本旁边的标记文件里（见 TiebaCredentialMirror）。
+  private static let mirrorRow = "loginMirror.enabled"
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -20,7 +21,7 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
 
   /// 首页那一行的副标题也用它。
   static func exportableSummaryText() -> String {
-    TiebaSettingsBackup.summarize(TiebaSettingsBackup.makeArchive()).text
+    TiebaSettingsBackup.exportSummary(TiebaSettingsBackup.makeArchive()).text
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
@@ -57,7 +58,8 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
         title: "登录保护",
         footer: "登录信息原本只存在系统钥匙串里，换签名或换安装方式后可能读不到，表现为更新完要重新登录。"
           + "打开后，App 会在自己的文件夹里再留一份（受系统加密保护，不进 iCloud 和电脑备份），"
-          + "钥匙串读不到时自动用它恢复。退出登录时这份副本一并删除；卸载 App 再重装仍需要重新登录。",
+          + "钥匙串读不到时自动用它恢复。退出登录时这份副本一并删除；卸载 App 再重装仍需要重新登录。"
+          + "关掉会立刻删除副本；这个开关不随「重置所有设置」或导入备份改变。",
         rows: [
           TiebaFormRow(
             id: Self.mirrorRow,
@@ -121,15 +123,31 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
     _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
   ) {
     guard let url = urls.first else { return }
+    // asCopy 给的是系统拷进 App 临时目录的副本：读完就删，不留在 tmp 里。
+    defer { try? FileManager.default.removeItem(at: url) }
     do {
       let archive = try TiebaSettingsBackup.readArchive(at: url)
       let summary = TiebaSettingsBackup.summarize(archive)
       guard summary.total > 0 else { throw TiebaSettingsBackupError.nothingToImport }
-      confirmImport(archive, summary: summary)
+      afterDismissal(of: controller) { [weak self] in
+        self?.confirmImport(archive, summary: summary)
+      }
     } catch let error as TiebaSettingsBackupError {
       fail(error.localizedDescription)
     } catch {
       fail("读不了这个文件")
+    }
+  }
+
+  /// 文件选择器选完后是自己收起的：等它收完再弹确认框，
+  /// 否则 UIKit 会以"这一页已经在展示别的页面"拒绝，确认框就不出现了。
+  private func afterDismissal(of picker: UIViewController, _ work: @escaping () -> Void) {
+    if let coordinator = picker.transitionCoordinator {
+      _ = coordinator.animate(alongsideTransition: nil) { _ in work() }
+    } else if presentedViewController === picker {
+      picker.dismiss(animated: true) { work() }
+    } else {
+      work()
     }
   }
 
@@ -144,7 +162,10 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
       "包含 \(summary.text)。",
       "同名设置会被覆盖，现有的屏蔽词和屏蔽用户不会被删除。",
     ]
-    if summary.skipped > 0 { lines.append("另有 \(summary.skipped) 项不认识的内容会被跳过。") }
+    if summary.blockedUsers > 0 {
+      lines.append("导入的屏蔽用户，之后手动「同步账号黑名单」时会一并推送到你的百度账号。")
+    }
+    if summary.skipped > 0 { lines.append("另有 \(summary.skipped) 项不认识或不合格的内容会被跳过。") }
     let alert = UIAlertController(
       title: "导入这份备份？", message: lines.joined(separator: "\n"), preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -158,8 +179,6 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
   private func applyImport(_ archive: TiebaSettingsBackupArchive) {
     do {
       let summary = try TiebaSettingsBackup.apply(archive)
-      // 备份里带着「更新后保持登录」的开关：按导入后的值对齐副本。
-      syncMirror(enabled: TiebaCredentialMirror.isEnabled)
       TiebaSceneHaptics.fire("action-success")
       TiebaStatusPill.shared.show(
         message: "已导入 \(summary.text)，重新打开 App 后完全生效", style: .success)
@@ -173,20 +192,20 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
 
   // MARK: - 登录保护
 
+  /// 关：标记 + 立刻删除副本文件（TiebaCredentialMirror.setEnabled 里做）；
+  /// 开：把现有登录状态补进副本。
   private func setMirror(enabled: Bool) {
-    guard write(TiebaCredentialMirror.preferenceKey, bool: enabled) else { return }
-    syncMirror(enabled: enabled)
-    reload()
-  }
-
-  /// 开：把现有登录状态补进副本；关：删掉副本文件。
-  private func syncMirror(enabled: Bool) {
-    guard enabled else {
-      TiebaCredentialMirror.removeAll()
+    guard TiebaCredentialMirror.setEnabled(enabled) else {
+      // 没改成：把开关拨回原位。
+      form.setValue(id: Self.mirrorRow, value: enabled ? "0" : "1")
+      reportWriteFailure()
       return
     }
-    TiebaKeychain.seedMirror()
-    if TiebaSession.isLoggedIn { TiebaBackgroundSnapshot.shared.persist() }
+    if enabled {
+      TiebaKeychain.seedMirror()
+      if TiebaSession.isLoggedIn { TiebaBackgroundSnapshot.shared.persist() }
+    }
+    reload()
   }
 
   private func fail(_ message: String) {

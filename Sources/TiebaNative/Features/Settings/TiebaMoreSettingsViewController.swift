@@ -78,8 +78,9 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   }
 
   static func storageSummary() -> String {
-    let maxSize = Int(TiebaPreferences.number("cacheMaxSizeMb", default: 400))
-    let days = Int(TiebaPreferences.number("cacheAutoCleanDays", default: 0))
+    // 存储值不可信（可能来自导入的备份）：先夹到合理范围再转 Int，超大数字直接转会溢出崩溃。
+    let maxSize = Int(min(max(TiebaPreferences.number("cacheMaxSizeMb", default: 400), 0), 1e6))
+    let days = Int(min(max(TiebaPreferences.number("cacheAutoCleanDays", default: 0), 0), 1e5))
     let autoClean = days > 0 ? "每 \(days) 天自动清理" : "不自动清理"
     return "缓存上限 \(maxSize.formatted()) MB · \(autoClean)"
   }

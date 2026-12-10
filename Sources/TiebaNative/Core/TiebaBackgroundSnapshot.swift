@@ -317,21 +317,33 @@ final class TiebaBackgroundSnapshot: Sendable {
       kSecReturnData as String: true,
       kSecMatchLimit as String: kSecMatchLimitOne
     ]
+    // 删除代数要在读 Keychain 之前取：读和补写之间如果退出过登录，这次补写作废。
+    let generation = TiebaCredentialMirror.deletionGeneration
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
     if status == errSecSuccess, let data = item as? Data {
       // 顺手补登录副本（升级后第一次冷启动时副本还是空的）：值相同不动盘。
       TiebaCredentialMirror.set(
-        data.base64EncodedString(), for: TiebaCredentialMirror.snapshotKey)
+        data.base64EncodedString(), for: TiebaCredentialMirror.snapshotKey,
+        ifDeletionGeneration: generation)
       return data
     }
-    // Keychain 读不到（换签名 / 换安装方式后条目失联）：用登录副本恢复，并写回 Keychain。
+    // Keychain 读不到（换签名 / 换安装方式后条目失联）：用登录副本恢复。
     guard let mirrored = TiebaCredentialMirror.value(for: TiebaCredentialMirror.snapshotKey),
       let data = Data(base64Encoded: mirrored)
     else { return nil }
+    // 只有 Keychain 明确说"没有这一项"才写回去：暂时读不了时那一项可能还在，不能拿副本盖它。
+    guard status == errSecItemNotFound else { return data }
     // 写 Keychain 的约定是持 persistLock；本方法只被 load() 在取锁之前调用，这里取不会重入。
-    persistLock.withLock { _ in writeKeychain(data) }
-    return data
+    // 等锁期间别处（登录、刷新 tbs）可能已经写进了更新的快照：拿到锁后再看一眼，
+    // 有新的就用新的，仍然没有才把副本写回去。
+    return persistLock.withLock { _ -> Data in
+      var again: CFTypeRef?
+      let recheck = SecItemCopyMatching(query as CFDictionary, &again)
+      if recheck == errSecSuccess, let fresh = again as? Data { return fresh }
+      if recheck == errSecItemNotFound { writeKeychain(data) }
+      return data
+    }
   }
 
   private func deleteKeychain() {
