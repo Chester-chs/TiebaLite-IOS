@@ -181,6 +181,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let classifySpacer = UIView()
   /// 进度条填充宽约束（按比例；数据变化时重建）。
   private var levelFillWidth: NSLayoutConstraint?
+  /// 大字号档：吧名行竖排 + 靠左对齐时，吧名自己不知道该在哪换行（按固有宽度一行排到底），
+  /// 钉成标题列宽才会折行，页头高度也才量得对。
+  private var axNameWidthConstraint: NSLayoutConstraint?
 
   private var avatar: TiebaForumAvatarView { headerRow.avatarView }
   private var titleColumn: UIStackView { headerRow.titleColumn }
@@ -741,6 +744,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     nameRow.alignment = ax ? .leading : .center
     nameRow.spacing = ax ? 4 : 6
     nameSpacer.isHidden = ax
+    if axNameWidthConstraint == nil {
+      axNameWidthConstraint = nameLabel.widthAnchor.constraint(equalTo: titleColumn.widthAnchor)
+    }
+    axNameWidthConstraint?.isActive = ax
     levelRow.axis = ax ? .vertical : .horizontal
     levelRow.alignment = ax ? .fill : .center
     levelRow.spacing = ax ? 4 : 10

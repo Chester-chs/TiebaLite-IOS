@@ -432,15 +432,24 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       sheet.isBeingDismissed == false,
       sheet is TiebaRootNavigationController || sheet is TiebaRouteHostViewController
     {
-      sheet.dismiss(animated: true)
       // 表单底下本来就是这张帖子（从帖子页点开的楼中楼再点「打开原帖」）：
       // 收掉表单就已经回到原帖，不再叠一张一模一样的帖子页（也不白建一个宿主）。
       if case .thread(let id, let postId, _, _) = route, postId == nil,
         let under = targetNav.topViewController as? TiebaRouteHostViewController,
         case .thread(let underId, _, _, _) = under.route, underId == id
       {
+        sheet.dismiss(animated: true)
         return
       }
+      // 两个转场不能同时跑（收表单 + 带动画压栈会互相打断，UIKit 可能直接丢掉压栈）：
+      // 先不带动画把新页压到表单底下，再收表单——表单滑下去，露出来的就是新页。
+      let host = makeHost(route: route, eager: true)
+      if #unavailable(iOS 18.0) {
+        host.hidesBottomBarWhenPushed = true
+      }
+      targetNav.pushViewController(host, animated: false)
+      sheet.dismiss(animated: true)
+      return
     }
 
     let host = makeHost(route: route, eager: true)
@@ -499,8 +508,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   @discardableResult
   public func goBack() -> Bool {
     guard let nav = activeNav else { return false }
-    if nav.presentedViewController != nil {
-      nav.dismiss(animated: true)
+    if let top = topPresented(over: nav) {
+      top.dismiss(animated: true)
       pruneHosts()
       return true
     }
@@ -514,8 +523,18 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
 
   /// 关掉当前上推的表单（登录页 / 更多）。
   public func dismissPresented(animated: Bool) {
-    activeNav?.presentedViewController?.dismiss(animated: animated)
+    if let nav = activeNav { topPresented(over: nav)?.dismiss(animated: animated) }
     pruneHosts()
+  }
+
+  /// 最上面那张表单。表单可以叠（楼中楼里点赞 → 再推登录）：对底下那张调 dismiss 会把
+  /// 它上面的一起收掉——关登录页不该连楼中楼一起关。
+  private func topPresented(over nav: UINavigationController) -> UIViewController? {
+    var top = nav.presentedViewController
+    while let next = top?.presentedViewController, next.isBeingDismissed == false {
+      top = next
+    }
+    return top
   }
 
   /// 能否返回（对应旧实现的 canGoBack 语义）。

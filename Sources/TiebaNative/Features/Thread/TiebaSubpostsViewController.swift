@@ -9,8 +9,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     displayFloor.isEmpty ? "楼中楼" : "第\(displayFloor)楼"
   }
   /// 表单顶栏（照 cilicili「评论回复」弹窗）：左关闭、右刷新；「打开原帖」排在刷新左边。
-  var screenLeftBarItems: [UIBarButtonItem]? { [closeBarItem()] }
-  var screenRightBarItems: [UIBarButtonItem]? { [refreshBarItem()] + (openThreadBarItem() ?? []) }
+  /// 栏按钮只建一次：宿主每次同步顶栏都会来取，现造新对象会让它每次都当成"变了"重设一遍。
+  var screenLeftBarItems: [UIBarButtonItem]? { [closeItem] }
+  var screenRightBarItems: [UIBarButtonItem]? { [refreshItem] + openThreadItems }
+  private lazy var closeItem = closeBarItem()
+  private lazy var refreshItem = refreshBarItem()
+  private lazy var openThreadItems = openThreadBarItem() ?? []
 
   private let threadId: String
   private let postId: String
