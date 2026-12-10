@@ -37,9 +37,11 @@ name: 02-forum-drag-before-load
     timeout: 60000
 # 帖子必须真的出来：2.2.3 之前「最新」「热门」这类标准板块被送进了 generalTabList，进吧永远是空的
 # （贴吧接口从 GitHub 机房能正常返回帖子，实测过；所以这里是硬门槛，不是可选等待）。
+# 等 60 秒：App 自己的请求超时 15 秒、最多再重试两次（共约 47 秒），之后转圈一定会变成帖子或
+# 「加载失败」。等得比这短，网络慢的时候报出来的就是「还在转圈」，看不出最后是成是败。
 - extendedWaitUntil:
     notVisible: "正在加载"
-    timeout: 30000
+    timeout: 60000
 - assertNotVisible: "这个板块暂时没有帖子"
 - assertNotVisible: "加载失败"
 # 正面信号（可选，先收集证据再决定要不要升成硬门槛）：帖子行上的相对时间。
