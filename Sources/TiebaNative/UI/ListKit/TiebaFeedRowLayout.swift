@@ -173,10 +173,12 @@ nonisolated enum TiebaFeedRowLayout {
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
   static let longTextWeightedChars: CGFloat = 120
   static let topTitleMax = 28
-  // ── 底栏（视觉 28pt，热区仍 ≥44pt；左对齐紧凑数字组，分享收右侧）──
-  static let actionRowMinHeight: CGFloat = 28
-  static let actionIconSize: CGFloat = 15
-  static let actionIconGap: CGFloat = 4
+  // ── 底栏（视觉 30pt，热区仍 ≥44pt；左对齐紧凑数字组，分享收右侧）──
+  // 用户 2026-12-10：「评论数 / 点赞数有点小了，放大一点」⇒ 图标 15→18、数字 12.5→15
+  //（见下方 actionText），行高 28→30 给大一号的图标留出上下气口。
+  static let actionRowMinHeight: CGFloat = 30
+  static let actionIconSize: CGFloat = 18
+  static let actionIconGap: CGFloat = 5
   /// 评论 / 点赞两个数字组之间的间距（style.txt：间距 24pt）。
   static let actionGroupGap: CGFloat = 24
   /// 操作栏顶部间距（对齐旧实现的 actionRow.marginTop = 2）。
@@ -244,7 +246,7 @@ nonisolated enum TiebaFeedRowLayout {
       quoteTitle = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(size: 14, weight: .regular, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      actionText = Self.scaledMonospacedDigit(size: 12.5, weight: .medium, style: .footnote, scale: fontScale)
+      actionText = Self.scaledMonospacedDigit(size: 15, weight: .medium, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(size: 13, weight: .medium, style: .footnote, scale: fontScale)
       badge = Self.scaled(size: 11, weight: .semibold, style: .caption2, scale: fontScale)
     }
@@ -292,7 +294,7 @@ nonisolated enum TiebaFeedRowLayout {
       quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(18, style: .footnote, scale: fontScale)
-      actionText = Self.scaled(17, style: .footnote, scale: fontScale)
+      actionText = Self.scaled(20, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(18, style: .footnote, scale: fontScale)
     }
 

@@ -23,6 +23,98 @@ enum TiebaForumHeaderMetrics {
   static let horizontalInset: CGFloat = 16
   /// 关注/签到按钮视觉高（命中区由 TiebaForumHeaderActionButton 外扩到 44）。
   static let actionButtonHeight: CGFloat = 30
+  /// 悬浮吧名片：卡面离页头左右 / 顶部的留白，以及卡面圆角（与全仓卡片同一个圆角定义）。
+  static let cardOuterInset: CGFloat = 12
+  static let cardTopInset: CGFloat = 8
+  static var cardRadius: CGFloat { TiebaDesignSystem.Radius.card }
+}
+
+/// 吧名片卡面：圆角 + 柔和投影的悬浮卡（用户 2026-12-10："做成悬浮的那种卡片，两边要有空隙"）。
+/// 阴影轮廓和顶部氛围光跟着自己的 bounds 走——卡面嵌在两层栈里，页头的
+/// layoutSubviews 触发时卡面的尺寸还没定，所以放在卡面自己的布局趟里更新。
+private final class TiebaForumHeaderCardView: UIView {
+  /// 顶部极克制漫射氛围光（单层静态 CAGradientLayer，零实时模糊耗电）。
+  private let glowLayer = CAGradientLayer()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    let radius = TiebaForumHeaderMetrics.cardRadius
+    layer.cornerRadius = radius
+    layer.cornerCurve = .continuous
+    layer.shadowColor = UIColor.black.cgColor
+    layer.shadowRadius = 10
+    layer.shadowOffset = CGSize(width: 0, height: 3)
+    glowLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+    glowLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+    // 氛围光只铺卡面上沿：自己按卡面的上两个圆角裁，不让它从圆角外漏出去。
+    glowLayer.cornerRadius = radius
+    glowLayer.cornerCurve = .continuous
+    glowLayer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+    glowLayer.masksToBounds = true
+    layer.insertSublayer(glowLayer, at: 0)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    glowLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: min(96, bounds.height))
+    // 显式阴影轮廓：不给的话系统每帧按图层内容离屏算阴影，滚动时白白耗电。
+    layer.shadowPath = UIBezierPath(
+      roundedRect: bounds, cornerRadius: TiebaForumHeaderMetrics.cardRadius
+    ).cgPath
+    CATransaction.commit()
+  }
+
+  /// 颜色随主题 / 深浅色刷新。浅色靠投影把卡面托起来；深色下投影看不见，
+  /// 卡面本身比页面底亮一档，再加一圈发丝描边把轮廓交代清楚。
+  func applyChrome(primary: UIColor) {
+    let dark = traitCollection.userInterfaceStyle == .dark
+    backgroundColor = TiebaAccessibleColors.elevatedSurface
+    layer.shadowOpacity = dark ? 0 : 0.10
+    layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
+    layer.borderColor = (dark
+      ? UIColor.white.withAlphaComponent(0.10)
+      : UIColor.black.withAlphaComponent(0.05)).cgColor
+    let glowAlpha: CGFloat = dark ? 0.09 : 0.055
+    glowLayer.colors = [
+      primary.withAlphaComponent(glowAlpha).cgColor,
+      primary.withAlphaComponent(0.0).cgColor,
+    ]
+  }
+}
+
+/// 单行说明标签：按可用宽度从候选文案里挑第一条放得下的；都放不下用最后一条，
+/// 交给系统截断。吧名片的「会员 · 帖子」一行被右侧按钮挤窄时（用户截图：
+/// 「帖子 25....」）先缩字号、再退到只显示会员数，不再出现半截数字。
+/// 标签宽度由所在列决定、与文案无关，所以在布局趟里换文案不会来回触发布局。
+private final class TiebaForumHeaderFittingLabel: UILabel {
+  var candidates: [String] = [] {
+    didSet {
+      guard candidates != oldValue else { return }
+      text = candidates.first
+      accessibilityLabel = candidates.first
+      setNeedsLayout()
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard let full = candidates.first else { return }
+    var pick = full
+    if numberOfLines == 1, candidates.count > 1, bounds.width > 0 {
+      let font = self.font ?? UIFont.systemFont(ofSize: 13)
+      let scale = adjustsFontSizeToFitWidth && minimumScaleFactor > 0 ? minimumScaleFactor : 1
+      let limit = bounds.width / scale + 0.5
+      pick = candidates.first {
+        ceil(($0 as NSString).size(withAttributes: [.font: font]).width) <= limit
+      } ?? candidates[candidates.count - 1]
+    }
+    if text != pick { text = pick }
+  }
 }
 
 /// 页头动作按钮：视觉 30pt、命中区外扩到 44pt（style.txt：视觉高 30、hitTest 44）。
@@ -44,9 +136,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   // 吧名片（头像 + 标题列 + 关注/签到按钮行 = 与用户主页共用的行几何）
   private let root = UIStackView()
-  private let card = UIView()
-  /// 吧头顶部极克制漫射氛围光（单层静态 CAGradientLayer，零实时模糊耗电）。
-  private let ambientGlowLayer = CAGradientLayer()
+  /// 卡面外的留白容器：左右 / 顶部空出来，卡面才"浮"在页面底色上。
+  private let cardHolder = UIView()
+  private let card = TiebaForumHeaderCardView()
   private let cardStack = UIStackView()
   private let headerRow = TiebaAvatarHeaderRow(
     avatarSize: TiebaForumHeaderMetrics.avatarSize,
@@ -58,8 +150,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let hairline = UIView()
   private let nameLabel = UILabel()
   private let levelBadge = TiebaMemberBadgeLabel()
-  private let metaLabel = UILabel()
-  private let metaRow = UIStackView()
+  private let metaLabel = TiebaForumHeaderFittingLabel()
+  /// 吧名 + 等级徽标一行（徽标挪到吧名后面，把第二行整行让给「会员 · 帖子」）。
+  private let nameRow = UIStackView()
+  private let nameSpacer = UIView()
   private let followButton = TiebaForumHeaderActionButton(type: .system)
   private let followedChip = TiebaForumHeaderActionButton(type: .system)
   private let signButton = TiebaForumHeaderActionButton(type: .system)
@@ -87,7 +181,6 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let classifySpacer = UIView()
   /// 进度条填充宽约束（按比例；数据变化时重建）。
   private var levelFillWidth: NSLayoutConstraint?
-  private var axMetaWidthConstraint: NSLayoutConstraint?
 
   private var avatar: TiebaForumAvatarView { headerRow.avatarView }
   private var titleColumn: UIStackView { headerRow.titleColumn }
@@ -118,9 +211,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
-  /// 卡片内文本可用宽 = 页头宽 − 通栏左右 16pt 栅格 → 卡片内 16pt 内边距。
+  /// 卡片内文本可用宽 = 页头宽 − 卡面左右留白 − 卡片内 16pt 内边距。
   private static func textWidth(forHeaderWidth width: CGFloat) -> CGFloat {
-    max(width - TiebaForumHeaderMetrics.horizontalInset * 2 - 32, 1)
+    let side = TiebaForumHeaderMetrics.cardOuterInset + TiebaForumHeaderMetrics.horizontalInset
+    return max(width - side * 2, 1)
   }
 
   /// 页头高 = 该宽度下的自适应内容高（缓存；宽度变化即失效）。
@@ -148,8 +242,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     root.axis = .vertical
     root.spacing = 0
     root.isLayoutMarginsRelativeArrangement = true
-    // 通栏：左右不留白，内容按 16pt 栅格由 cardStack 对齐（style.txt：撤掉浮动卡片
-    // 的 10pt 错位外框，页头与列表同一列）。
+    // 栈本身通栏；吧名片的左右 / 顶部留白由 cardHolder 给（分段、排序这些行仍按
+    // 16pt 栅格贴边，不跟着卡面缩进）。
     root.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
     // 关键：页头挂在全屏列表顶部，"安全区顶部"那段空白由页头外面提供（分页模式：
     // TiebaForumPagingHeaderHost 的顶部空白；空态：宿主直接贴安全区）。
@@ -166,16 +260,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       root.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
-    // ── 吧名片：通栏平面、无阴影（style.txt：撤掉 shadowRadius=20 的大阴影浮层） ──
-    card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = 0
-    card.layer.borderWidth = 0
-    card.layer.shadowOpacity = 0
-    card.layer.shadowRadius = 0
-    card.layer.shadowOffset = .zero
-    ambientGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-    ambientGlowLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-    card.layer.insertSublayer(ambientGlowLayer, at: 0)
+    // ── 吧名片：悬浮卡（圆角 + 柔和投影，两侧留白；样式在 TiebaForumHeaderCardView） ──
+    card.applyChrome(primary: palette.base.primary)
     cardStack.axis = .vertical
     cardStack.spacing = 0
     cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -192,8 +278,27 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
       cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
     ])
-    root.addArrangedSubview(card)
-    root.setCustomSpacing(8, after: card)
+    card.translatesAutoresizingMaskIntoConstraints = false
+    cardHolder.backgroundColor = .clear
+    cardHolder.addSubview(card)
+    NSLayoutConstraint.activate([
+      card.leadingAnchor.constraint(
+        equalTo: cardHolder.leadingAnchor,
+        constant: TiebaForumHeaderMetrics.cardOuterInset
+      ),
+      card.trailingAnchor.constraint(
+        equalTo: cardHolder.trailingAnchor,
+        constant: -TiebaForumHeaderMetrics.cardOuterInset
+      ),
+      card.topAnchor.constraint(
+        equalTo: cardHolder.topAnchor,
+        constant: TiebaForumHeaderMetrics.cardTopInset
+      ),
+      card.bottomAnchor.constraint(equalTo: cardHolder.bottomAnchor),
+    ])
+    root.addArrangedSubview(cardHolder)
+    // 卡面下方留 8 + 栈底 8 = 16pt：投影（半径 10、下移 3）落在这段留白里，不被板块栏压住。
+    root.setCustomSpacing(8, after: cardHolder)
 
     // 页头底签名发际线（通栏 1px，flat 档把头部与帖子列表分开）。
     hairline.isUserInteractionEnabled = false
@@ -213,6 +318,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     metaLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
     metaLabel.numberOfLines = 1
     metaLabel.lineBreakMode = .byTruncatingTail
+    // 先缩到 85% 字号再换短文案（见 TiebaForumHeaderFittingLabel）。
+    metaLabel.adjustsFontSizeToFitWidth = true
+    metaLabel.minimumScaleFactor = 0.85
     levelBadge.font = TiebaSimpleText.font(size: 11, weight: .heavy)
     levelBadge.contentInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
     levelBadge.layer.cornerRadius = 5
@@ -220,13 +328,20 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     levelBadge.clipsToBounds = true
     levelBadge.setContentHuggingPriority(.required, for: .horizontal)
     levelBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-    metaRow.addArrangedSubview(levelBadge)
-    metaRow.addArrangedSubview(metaLabel)
-    metaRow.axis = .horizontal
-    metaRow.spacing = 6
-    metaRow.alignment = .center
-    titleColumn.addArrangedSubview(nameLabel)
-    titleColumn.addArrangedSubview(metaRow)
+    // 吧名贴着徽标：吧名先让宽（放不下就截断），徽标不压缩；尾部空视图吃掉富余宽度。
+    nameLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    nameSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    nameSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    nameRow.addArrangedSubview(nameLabel)
+    nameRow.addArrangedSubview(levelBadge)
+    nameRow.addArrangedSubview(nameSpacer)
+    nameRow.axis = .horizontal
+    nameRow.spacing = 6
+    nameRow.alignment = .center
+    nameRow.setCustomSpacing(0, after: levelBadge)
+    titleColumn.addArrangedSubview(nameRow)
+    titleColumn.addArrangedSubview(metaLabel)
 
     configureCapsuleButton(followButton, style: .prominent)
     configureCapsuleButton(followedChip, style: .quiet)
@@ -454,21 +569,11 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 页头只留吧名片（JXPagingView 的 pin section header 承载板块胶囊）。
     let hidesBoardRows = TiebaSimpleRowParser.bool(spec["hideBoardRows"]) ?? false
 
-    // 通栏平面：不再随更新重新铺阴影（style.txt：撤掉大阴影浮层）。
-    card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = 0
-    card.layer.borderWidth = 0
-    card.layer.borderColor = UIColor.clear.cgColor
-    card.layer.shadowOpacity = 0
-    card.layer.shadowRadius = 0
-    card.layer.shadowOffset = .zero
-    let glowAlpha: CGFloat = traitCollection.userInterfaceStyle == .dark ? 0.09 : 0.055
-    ambientGlowLayer.colors = [
-      palette.base.primary.withAlphaComponent(glowAlpha).cgColor,
-      palette.base.primary.withAlphaComponent(0.0).cgColor,
-    ]
-    ambientGlowLayer.frame = CGRect(x: 0, y: 0, width: max(card.bounds.width, bounds.width), height: 96)
+    card.applyChrome(primary: palette.base.primary)
     hairline.backgroundColor = palette.base.separator
+    // 只剩悬浮吧名片时（板块栏接管分段行）不画通栏发际线：卡面自己有轮廓，
+    // 底下再压一条线就又成了"贴边的平板"。
+    hairline.isHidden = hidesBoardRows
     let forumName = TiebaSimpleRowParser.nonEmpty(cardSpec["name"])
       ?? TiebaSimpleRowParser.string(spec["forumName"])
       ?? ""
@@ -478,7 +583,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 分段 = 原生 UISegmentedControl：外观/选中态交给系统（跟随 tint 与深浅色），
     // 不再清背景图、不再自绘 tint 胶囊或指示器。
     metaLabel.textColor = TiebaAccessibleColors.metadata
-    metaLabel.text = "会员 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["memberCount"]) ?? 0))) · 帖子 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["threadCount"]) ?? 0)))"
+    let memberText = "会员 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["memberCount"]) ?? 0)))"
+    let threadText = "帖子 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["threadCount"]) ?? 0)))"
+    metaLabel.candidates = ["\(memberText) · \(threadText)", memberText]
     avatar.configure(url: TiebaSimpleRowParser.string(cardSpec["avatar"]) ?? "", initial: forumName)
 
     // 等级徽标：登录 + 已关注 + 有等级才显示（旧页 showLevel 判据）
@@ -628,13 +735,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     metaLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     introLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
-    metaRow.axis = ax ? .vertical : .horizontal
-    metaRow.alignment = ax ? .leading : .center
-    metaRow.spacing = ax ? 4 : 6
-    if axMetaWidthConstraint == nil {
-      axMetaWidthConstraint = metaLabel.widthAnchor.constraint(equalTo: titleColumn.widthAnchor)
-    }
-    axMetaWidthConstraint?.isActive = ax
+    metaLabel.adjustsFontSizeToFitWidth = !ax
+    metaLabel.setNeedsLayout()
+    nameRow.axis = ax ? .vertical : .horizontal
+    nameRow.alignment = ax ? .leading : .center
+    nameRow.spacing = ax ? 4 : 6
+    nameSpacer.isHidden = ax
     levelRow.axis = ax ? .vertical : .horizontal
     levelRow.alignment = ax ? .fill : .center
     levelRow.spacing = ax ? 4 : 10
@@ -675,6 +781,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       || previousTraitCollection?.preferredContentSizeCategory
         != traitCollection.preferredContentSizeCategory {
       applyAccessibleLayout()
+    }
+    // 深浅色切换：投影 / 描边 / 氛围光是 CGColor，不会自己跟着变。
+    if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) ?? true {
+      card.applyChrome(primary: palette.base.primary)
     }
   }
 

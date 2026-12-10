@@ -72,7 +72,14 @@ public enum TiebaRouteTable {
     entry("forum/[name]/rules", title: "吧规"),
     entry("forum/[name]/search", title: "吧内搜索"),
     entry("thread/[id]", title: ""),
-    entry("thread/[id]/subposts", title: "楼中楼"),
+    // 楼中楼 = 从当前页底部升起的近全屏表单（用户 2026-12-10：照 cilicili 的「评论回复」
+    // 弹窗）。自带导航栏：左关闭、中标题、右刷新；下拉把手或点关闭收起，底下的帖子页
+    // 原地不动（原来是压栈整页，返回后帖子页要重新找回阅读位置）。
+    entry(
+      "thread/[id]/subposts",
+      title: "楼中楼",
+      presentation: .sheet(detents: [1.0], grabber: true, cornerRadius: 28)
+    ),
     entry("search/index", title: "搜索"),
     entry("user/[uid]", title: ""),
     entry("history", title: "浏览记录"),

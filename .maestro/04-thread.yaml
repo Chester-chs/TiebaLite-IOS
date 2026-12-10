@@ -36,3 +36,23 @@ name: 04-thread
     end: "50%, 25%"
     duration: 400
 - takeScreenshot: 04-3-thread-scrolled
+# 楼中楼 = 底部弹窗（2.3.0）：找一层带「查看…条回复」的楼点开 → 截图 → 点「关闭」。
+# 热帖基本都有楼中楼，但不保证这几屏里就有：找不到就跳过（optional），以截图为准。
+- scrollUntilVisible:
+    element:
+      text: "查看.*条回复"
+    direction: DOWN
+    timeout: 20000
+    optional: true
+- tapOn:
+    text: "查看.*条回复"
+    optional: true
+- extendedWaitUntil:
+    visible: "全部回复.*"
+    timeout: 20000
+    optional: true
+- takeScreenshot: 04-4-subposts-sheet
+- tapOn:
+    text: "关闭"
+    optional: true
+- takeScreenshot: 04-5-after-close

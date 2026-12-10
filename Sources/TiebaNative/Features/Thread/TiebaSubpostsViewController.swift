@@ -8,7 +8,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   var screenTitle: String? {
     displayFloor.isEmpty ? "楼中楼" : "第\(displayFloor)楼"
   }
-  var screenRightBarItems: [UIBarButtonItem]? { openThreadBarItem() }
+  /// 表单顶栏（照 cilicili「评论回复」弹窗）：左关闭、右刷新；「打开原帖」排在刷新左边。
+  var screenLeftBarItems: [UIBarButtonItem]? { [closeBarItem()] }
+  var screenRightBarItems: [UIBarButtonItem]? { [refreshBarItem()] + (openThreadBarItem() ?? []) }
 
   private let threadId: String
   private let postId: String
@@ -315,7 +317,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     parentRow.apply(model: model)
     // E6 32pt 吸顶计数条：条数优先取服务端的楼中楼总数，首包未回时退回已加载条数。
     let total = model.post.subPostNum > 0 ? model.post.subPostNum : subPosts.count
-    parentSectionLabel.text = total > 0 ? "全部 \(total) 条回复" : "全部回复"
+    parentSectionLabel.text = total > 0 ? "全部回复 · \(total)" : "全部回复"
     parentHeightConstraint?.constant = model.measuredHeight + parentChromeHeight
     // 高度变了要按新高度重新钳一次上移量：点赞/换字号/展开全文会让父楼长高，
     // 此时如果已经滚走，直接 isHidden=false 会把父楼"弹"回屏幕。
@@ -959,6 +961,49 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   // MARK: - 顶栏
+
+  /// 关闭：本页现在是底部升起的表单。万一哪条路径仍把它压进栈里，退回普通返回。
+  private func closeBarItem() -> UIBarButtonItem {
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "xmark"),
+      style: .plain,
+      target: nil,
+      action: nil
+    )
+    item.accessibilityLabel = "关闭"
+    item.primaryAction = UIAction { [weak self] _ in
+      guard let self else { return }
+      TiebaSceneHaptics.fire("press")
+      if self.presentingViewController != nil {
+        self.dismiss(animated: true)
+      } else {
+        TiebaNavigator.shared.goBack()
+      }
+    }
+    item.tintColor = TiebaChromeTheme.current.navTint
+    return item
+  }
+
+  /// 刷新：表单里下拉容易和"下拉收起表单"打架，给一个明确的按钮（列表的下拉刷新仍在）。
+  private func refreshBarItem() -> UIBarButtonItem {
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "arrow.clockwise"),
+      style: .plain,
+      target: nil,
+      action: nil
+    )
+    item.accessibilityLabel = "刷新回复"
+    item.primaryAction = UIAction { [weak self] _ in
+      guard let self, self.isLoading == false else { return }
+      TiebaSceneHaptics.fire("press")
+      // 与下拉刷新同一条路径：转圈露出来、成功后给一次触感，用户看得见"刷新了"。
+      self.isUserRefresh = true
+      self.list.beginRefreshing()
+      self.reload()
+    }
+    item.tintColor = TiebaChromeTheme.current.navTint
+    return item
+  }
 
   private func openThreadBarItem() -> [UIBarButtonItem]? {
     guard !threadId.isEmpty else { return nil }

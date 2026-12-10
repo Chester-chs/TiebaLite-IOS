@@ -422,10 +422,30 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 手机压根容器栈，二级页整页盖住 tab 控制器，底栏从结构上就不可能残留。
     let targetNav: UINavigationController = isPad ? nav : (shellNav ?? nav)
 
-    let host = makeHost(route: route, eager: true)
     let entry = TiebaRouteTable.entry(named: route.name)
+    let presentation = entry?.presentation ?? .push
 
-    switch entry?.presentation ?? .push {
+    // 路由表单（楼中楼 / 更多）开着时再压栈：新页是压在表单**底下**那条栈里的，
+    // 用户看不见。先把表单收掉——楼中楼里点头像、点链接、「打开原帖」都走这里。
+    if presentation == .push,
+      let sheet = targetNav.presentedViewController,
+      sheet.isBeingDismissed == false,
+      sheet is TiebaRootNavigationController || sheet is TiebaRouteHostViewController
+    {
+      sheet.dismiss(animated: true)
+      // 表单底下本来就是这张帖子（从帖子页点开的楼中楼再点「打开原帖」）：
+      // 收掉表单就已经回到原帖，不再叠一张一模一样的帖子页（也不白建一个宿主）。
+      if case .thread(let id, let postId, _, _) = route, postId == nil,
+        let under = targetNav.topViewController as? TiebaRouteHostViewController,
+        case .thread(let underId, _, _, _) = under.route, underId == id
+      {
+        return
+      }
+    }
+
+    let host = makeHost(route: route, eager: true)
+
+    switch presentation {
     case .push:
       // 降级：iOS 17 没有 setTabBarHidden(_:animated:)（18 起）。那一档用经典的
       // hidesBottomBarWhenPushed：压栈页自带"藏底栏"标记，UIKit 负责布局与安全区，
@@ -460,7 +480,13 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       }
       // 从"当前这一屏"推表单：手机上二级页正压在根容器栈上（见 activeNav），
       // 从被盖住的 tab 根屏推会被压在二级页下面（管理/排序这类页内表单）。
-      let presenter = activeNav?.topViewController ?? activeNav ?? nav.topViewController ?? nav
+      var presenter: UIViewController =
+        activeNav?.topViewController ?? activeNav ?? nav.topViewController ?? nav
+      // 已经有表单开着（楼中楼里点赞 → 要登录）：从最上面那张再往上推。从底下那一屏
+      // 推的话 UIKit 以"已在呈现"为由直接丢掉这次 present，用户看到的是点了没反应。
+      while let top = presenter.presentedViewController, top.isBeingDismissed == false {
+        presenter = top
+      }
       // 表单深浅不单独写：presented 不继承 presenter 的 override，但**继承窗口**
       // ——窗口级 override（TiebaChrome.setChromeDarkMode）明确覆盖该窗口内的
       // 所有 presentation（UIView.h: set on UIWindow "also affects presentations
