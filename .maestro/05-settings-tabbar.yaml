@@ -1,27 +1,43 @@
 appId: com.tiebalite.app
 name: 05-settings-tabbar
 ---
-# 我的 → 通用设置 → 「滑动时底栏」切到「隐藏」→ 回首页往下滑（底栏应藏起）→ 往回滑（应出现）
-# → 再切回「收起」（默认档），不影响后面的流程。
+# 我的 → 通用设置 → 首页与导航 → 「滑动时底栏」切到「隐藏」→ 回首页往下滑（底栏应藏起）→ 往回滑（应出现）
+# → 再切回「收起」（默认档），不影响后面的流程。顺带给设置首页拍两张（顶部、底部）。
 - launchApp
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 60000
 - tapOn: "我的"
 - tapOn: "通用设置"
+# 设置首页只有入口行：先等第一组的组名出现，确认页面真的打开了。
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+- takeScreenshot: 05-0-settings-home-top
+- tapOn: "首页与导航"
 - extendedWaitUntil:
     visible: "滑动时底栏"
     timeout: 15000
-- takeScreenshot: 05-1-settings
+- takeScreenshot: 05-1-home-and-nav
 # 选择器是「点右侧当前值弹菜单」：默认档显示「收起」。
 - tapOn: "收起"
 - tapOn: "隐藏"
 - takeScreenshot: 05-2-picked-hide
-# 返回：从左边缘右滑（系统返回手势）。
+# 返回两层（子页 → 设置首页 → 我的）：从左边缘右滑（系统返回手势）。
 - swipe:
     start: "1%, 50%"
     end: "85%, 50%"
     duration: 350
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 10000
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- extendedWaitUntil:
+    visible: "通用设置"
+    timeout: 10000
 - tapOn: "首页"
 - swipe:
     start: "50%, 78%"
@@ -40,6 +56,30 @@ name: 05-settings-tabbar
 # 复原默认档（收起）。
 - tapOn: "我的"
 - tapOn: "通用设置"
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+- tapOn: "首页与导航"
+- extendedWaitUntil:
+    visible: "滑动时底栏"
+    timeout: 15000
 - tapOn: "隐藏"
 - tapOn: "收起"
 - takeScreenshot: 05-5-restored
+# 回到设置首页，滚到底拍一张（存储与高级、关于）。
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 10000
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- takeScreenshot: 05-6-settings-home-bottom

@@ -1,7 +1,7 @@
 appId: com.tiebalite.app
 name: 07-diagnostics
 ---
-# 我的 → 通用设置 → 更多设置 → 闪退与日志 → 最近操作（应有本次运行的足迹）。
+# 我的 → 通用设置 → 闪退与日志 → 最近操作（应有本次运行的足迹）。
 - launchApp
 - extendedWaitUntil:
     visible: "推荐"

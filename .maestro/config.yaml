@@ -16,3 +16,4 @@ executionOrder:
     - 05-settings-tabbar
     - 06-tabs-and-search
     - 07-diagnostics
+    - 09-settings-backup

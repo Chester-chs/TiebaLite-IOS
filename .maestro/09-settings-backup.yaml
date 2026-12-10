@@ -1,0 +1,38 @@
+appId: com.tiebalite.app
+name: 09-settings-backup
+---
+# 我的 → 通用设置 → 设置备份与恢复 → 点「导出设置」（应弹出系统分享面板，文件名 Tieba-settings-….json）。
+# 05 号流程已经改过一次「滑动时底栏」，所以这时一定有可以导出的设置。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- scrollUntilVisible:
+    element:
+      text: "设置备份与恢复"
+    direction: DOWN
+    timeout: 20000
+- tapOn: "设置备份与恢复"
+- extendedWaitUntil:
+    visible: "导出设置"
+    timeout: 15000
+- takeScreenshot: 09-1-backup-page
+- tapOn: "导出设置"
+- extendedWaitUntil:
+    visible: "(?s).*Tieba-settings.*"
+    timeout: 10000
+    optional: true
+- takeScreenshot: 09-2-export-share-sheet

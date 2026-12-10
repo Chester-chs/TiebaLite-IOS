@@ -93,6 +93,9 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
 
   private func refreshDisplayedValues() {
     form.setValue(id: "hapticPreset", value: currentPreset())
+    form.setValue(
+      id: "hapticFeedback",
+      value: TiebaPreferences.bool("hapticFeedback", default: true) ? "1" : "0")
   }
 
   // MARK: - 预设
@@ -169,8 +172,22 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     [
       TiebaFormSection(
+        // [2026-12-10 设置页重排] 总开关原在设置首页，搬到这里：振动的事都在振动页。
+        title: "总开关",
+        rows: [
+          TiebaFormRow(
+            id: "hapticFeedback",
+            kind: .toggle,
+            title: "振动反馈",
+            subtitle: "点击、长按、成功/失败等操作反馈",
+            icon: "hand.tap.fill",
+            value: TiebaPreferences.bool("hapticFeedback", default: true) ? "1" : "0"
+          )
+        ]
+      ),
+      TiebaFormSection(
         title: "预设方案",
-        footer: "「清脆」恢复系统内置触觉；「克制」把所有场景、实时触觉整体调轻一档；「关闭」只静音场景覆盖，总开关「振动反馈」仍在设置首页。选择后立即回放一次以便试听。",
+        footer: "「清脆」恢复系统内置触觉；「克制」把所有场景、实时触觉整体调轻一档；「关闭」只静音场景覆盖，不动上面的总开关。选择后立即回放一次以便试听。",
         rows: [
           pickerRow(
             "hapticPreset", "触觉风格",
@@ -209,6 +226,17 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     switch event {
     case .pick(let id, let value):
       if id == "hapticPreset" { applyPreset(value) }
+    case .toggle(let id, let value):
+      guard id == "hapticFeedback", write(id, bool: value) else { return }
+      TiebaChrome.setHapticChromeHapticsEnabled(value)
+      if value {
+        TiebaHaptics.warmUp()
+        // 这一发必须留在页面层：写盘前触觉是关着的，cell 层那一发会被偏好闸掉，
+        // 写盘后补发才是「开启触觉时立刻能感到一下」。
+        TiebaSceneHaptics.fire("toggle")
+      } else {
+        TiebaHaptics.shutdown()
+      }
     case .press(let id):
       if id == "openSceneDetail" {
         TiebaSceneHaptics.fire("press")

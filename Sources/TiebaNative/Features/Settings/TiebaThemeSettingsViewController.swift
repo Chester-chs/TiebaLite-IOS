@@ -22,6 +22,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   private static let preferenceKeys = [
     "lightTheme", "darkTheme", "customPrimaryColor", "followSystemDarkMode", "darkMode",
     "toolbarPrimaryColor", "statusBarFontDark", "entranceAnimation",
+    "searchCardTwoLine", "cardContentFlush",
     TiebaTypography.bodySizeKey, TiebaTypography.titleSizeKey,
     TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     TiebaListAppearance.key,
@@ -198,6 +199,28 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
         )
       ),
       TiebaFormSection(
+        // 原在「媒体与隐私」页：它们管的是帖子卡片怎么排，属于外观。
+        title: "帖子卡片",
+        rows: [
+          TiebaFormRow(
+            id: "cardContentFlush",
+            kind: .toggle,
+            title: "卡片正文与头像左对齐",
+            subtitle: "动态流、吧页、搜索等所有帖子卡的标题/摘要/图片与头像左边缘对齐，正文不再缩进到名字列",
+            icon: "text.alignleft",
+            value: TiebaPreferences.bool("cardContentFlush", default: true) ? "1" : "0"
+          ),
+          TiebaFormRow(
+            id: "searchCardTwoLine",
+            kind: .toggle,
+            title: "搜索页两行作者信息",
+            subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进",
+            icon: "person.text.rectangle",
+            value: TiebaPreferences.bool("searchCardTwoLine", default: true) ? "1" : "0"
+          ),
+        ]
+      ),
+      TiebaFormSection(
         title: "动效",
         footer: "入场动画：信息流与帖内首屏的级联渐入。系统「减弱动态效果」开启时自动停用。",
         rows: [
@@ -360,6 +383,12 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     form.setValue(
       id: "entranceAnimation",
       value: TiebaPreferences.bool("entranceAnimation", default: true) ? "1" : "0")
+    form.setValue(
+      id: "cardContentFlush",
+      value: TiebaPreferences.bool("cardContentFlush", default: true) ? "1" : "0")
+    form.setValue(
+      id: "searchCardTwoLine",
+      value: TiebaPreferences.bool("searchCardTwoLine", default: true) ? "1" : "0")
   }
 
   // MARK: - 动作
@@ -419,6 +448,9 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       scheduleTypographyRefresh()
     case "entranceAnimation":
       TiebaSceneHaptics.fire("toggle")
+      write(id, bool: value)
+    case "cardContentFlush", "searchCardTwoLine":
+      // 触觉由行内控件层发（与它们原来所在的页一致），这里只落库。
       write(id, bool: value)
     case "toolbarPrimaryColor", "statusBarFontDark":
       TiebaSceneHaptics.fire("toggle")

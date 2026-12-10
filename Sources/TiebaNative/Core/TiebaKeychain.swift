@@ -91,17 +91,46 @@ enum TiebaKeychain {
           state.hits[key] = value
           state.misses.remove(key)
         }
+        // 顺手补登录副本（升级到带副本的版本后第一次读、或副本被关过又打开）：值相同不动盘。
+        if let value { TiebaCredentialMirror.set(value, for: key) }
         return value
       }
+    }
+    // Keychain 里没有：看登录副本（换签名 / 换安装方式后 Keychain 读不到时的后备，
+    // 见 TiebaCredentialMirror）。命中就顺手写回 Keychain；写不回去不影响这次读。
+    if let mirrored = TiebaCredentialMirror.value(for: key) {
+      _ = try? writeKeychain(key: key, value: mirrored)
+      cache.withLock { state in
+        state.hits[key] = mirrored
+        state.misses.remove(key)
+      }
+      return mirrored
     }
     cache.withLock { _ = $0.misses.insert(key) }
     return nil
   }
 
   /// 写一个键（upsert）。失败抛错——写丢的是登录凭据，不能假装成功。
+  ///
+  /// 例外：Keychain 写不进去、但登录副本落盘成功时不抛（个别重签 / 容器环境没有可用的
+  /// Keychain 分组，原来的表现是"登录永远失败"）。凭据没有丢：之后的读由副本兜住。
   static func set(key: String, value: String) throws {
     let trimmed = key.trimmingCharacters(in: .whitespaces)
     guard !trimmed.isEmpty else { throw TiebaKeychainError.invalidKey }
+    do {
+      try writeKeychain(key: key, value: value)
+      TiebaCredentialMirror.set(value, for: key)
+    } catch {
+      guard TiebaCredentialMirror.set(value, for: key) else { throw error }
+    }
+    cache.withLock { state in
+      state.hits[key] = value
+      state.misses.remove(key)
+    }
+  }
+
+  /// 只写 Keychain（不碰缓存、不碰副本）。
+  private static func writeKeychain(key: String, value: String) throws {
     let valueData = Data(value.utf8)
     let query = baseQuery(service: noAuthService, key: key)
     var addQuery = query
@@ -124,10 +153,6 @@ enum TiebaKeychain {
     default:
       throw TiebaKeychainError.writeFailed(status)
     }
-    cache.withLock { state in
-      state.hits[key] = value
-      state.misses.remove(key)
-    }
   }
 
   /// 删一个键（三个 service 变体都删；不存在是 no-op，不抛——与旧实现的删除行为相同）。
@@ -138,6 +163,8 @@ enum TiebaKeychain {
     for service in [baseService, authService, noAuthService] {
       SecItemDelete(baseQuery(service: service, key: key) as CFDictionary)
     }
+    // 登录副本一并删：退出登录后不能还留着一份能恢复登录的凭据。
+    TiebaCredentialMirror.remove(key)
     cache.withLock { state in
       state.hits.removeValue(forKey: key)
       state.misses.insert(key)
@@ -176,7 +203,23 @@ enum TiebaKeychain {
         found.insert(account)
       }
     }
+    // 副本里有、Keychain 里没有的键也要报出来：「清除全部数据」按这份名单逐个删。
+    found.formUnion(TiebaCredentialMirror.keys(prefix: prefix))
     return found.sorted()
+  }
+
+  /// 把 Keychain 里现有的本 App 凭据补进登录副本（用户重新打开副本开关时调用；
+  /// 平时由 get/set 顺手维护，不需要主动调）。
+  ///
+  /// 只抄逐字段的账号凭据。冷启动快照（account = tiebalite.native.background_snapshot）
+  /// 也在 "tiebalite." 前缀下，但它是二进制 payload，由 TiebaBackgroundSnapshot 自己按
+  /// base64 抄，这里不能当字符串再抄一份。
+  static func seedMirror() {
+    for prefix in ["tiebalite.account.", "tiebalite.active."] {
+      for key in keys(prefix: prefix) {
+        if let value = get(key: key) { TiebaCredentialMirror.set(value, for: key) }
+      }
+    }
   }
 
   // MARK: - 原语

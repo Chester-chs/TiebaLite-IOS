@@ -31,7 +31,7 @@ final class TiebaAboutViewController: UIViewController {
   private static let repoAiotieba = "https://github.com/Starry-OvO/aiotieba"
   private static let repoTbclient = "https://github.com/n0099/tbclient.protobuf"
 
-  private static let updateFooter = "更新源为 GitHub 仓库（Chester-chs/TiebaLite-IOS，fork 自 toamdou/TiebaLite-IOS）的 Releases。可在「设置 → 通用 → 自动检测更新」开启启动时自动检查。"
+  private static let updateFooter = "更新源为 GitHub 仓库（Chester-chs/TiebaLite-IOS，fork 自 toamdou/TiebaLite-IOS）的 Releases。可在「设置 → 关于 → 启动时自动检查更新」里开关。"
   private static let reposFooter = "本应用为纯原生（Swift / UIKit）实现；Kotlin 版（zcc10086/TiebaLite）fork 自 Kotlin 原版（HuanCheng65/TiebaLite），API 协议与交互均以其为参照；协议字段定义参考 aiotieba 项目与 n0099/tbclient.protobuf（贴吧客户端 protobuf 定义合集）。"
 
   private let service = TiebaUpdateService.shared

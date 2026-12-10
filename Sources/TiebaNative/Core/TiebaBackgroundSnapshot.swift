@@ -303,6 +303,9 @@ final class TiebaBackgroundSnapshot: Sendable {
     if status != errSecSuccess {
       Self.log.error("background snapshot keychain write failed: OSStatus \(status, privacy: .public)")
     }
+    // 登录副本（Keychain 读不到时的后备，见 TiebaCredentialMirror）：payload 可能是
+    // gzip 二进制，按 base64 存。
+    TiebaCredentialMirror.set(value.base64EncodedString(), for: TiebaCredentialMirror.snapshotKey)
   }
 
   /// 返回 Data 而不是 String：payload 可能是 gzip 二进制（解出来才是 JSON 文本）。
@@ -316,7 +319,18 @@ final class TiebaBackgroundSnapshot: Sendable {
     ]
     var item: CFTypeRef?
     let status = SecItemCopyMatching(query as CFDictionary, &item)
-    guard status == errSecSuccess, let data = item as? Data else { return nil }
+    if status == errSecSuccess, let data = item as? Data {
+      // 顺手补登录副本（升级后第一次冷启动时副本还是空的）：值相同不动盘。
+      TiebaCredentialMirror.set(
+        data.base64EncodedString(), for: TiebaCredentialMirror.snapshotKey)
+      return data
+    }
+    // Keychain 读不到（换签名 / 换安装方式后条目失联）：用登录副本恢复，并写回 Keychain。
+    guard let mirrored = TiebaCredentialMirror.value(for: TiebaCredentialMirror.snapshotKey),
+      let data = Data(base64Encoded: mirrored)
+    else { return nil }
+    // 写 Keychain 的约定是持 persistLock；本方法只被 load() 在取锁之前调用，这里取不会重入。
+    persistLock.withLock { _ in writeKeychain(data) }
     return data
   }
 
@@ -327,5 +341,7 @@ final class TiebaBackgroundSnapshot: Sendable {
       kSecAttrAccount as String: keychainAccount
     ]
     SecItemDelete(query as CFDictionary)
+    // 退出登录 / 清除全部数据：副本一并删，不留一份还能恢复登录的凭据。
+    TiebaCredentialMirror.remove(TiebaCredentialMirror.snapshotKey)
   }
 }

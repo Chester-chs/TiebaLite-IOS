@@ -298,6 +298,9 @@ public final class TiebaAppBootstrap {
     TiebaForumAvatarCache.shared.warmUp()
     // 僵尸会话清理（Keychain 读 + 可能整份删除）：首帧前不做。
     TiebaSession.purgeOrphanedSession()
+    // 登录副本补齐（见 TiebaCredentialMirror）：把 Keychain 里现有的凭据抄一份到 App 自己的
+    // 目录，下次 Keychain 读不到时用它恢复。值没变不动盘；必须排在孤儿清理之后。
+    if TiebaCredentialMirror.isEnabled { TiebaKeychain.seedMirror() }
     maybeAutoCleanCache()
     scheduleAutoSign()
     await recoverLiveActivities()

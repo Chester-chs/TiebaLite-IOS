@@ -32,12 +32,56 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   private var prefToken: TiebaPreferenceObservation?
 
 
+  /// [2026-12-10 设置页重排] 设置首页把这一页拆成两个入口直接压栈；
+  /// 路由 settings/more 仍然给整页（.all），行为与原来一致。
+  enum Page {
+    case all
+    case storage
+    case notifications
+  }
+
+  private let page: Page
+
+  init(page: Page = .all) {
+    self.page = page
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
+    switch page {
+    case .all:
+      break  // 标题由路由表给
+    case .storage:
+      title = "缓存与数据"
+      navigationItem.largeTitleDisplayMode = .never
+    case .notifications:
+      title = "消息通知"
+      navigationItem.largeTitleDisplayMode = .never
+    }
     // 在屏时被别处改写就就地回推行值（本页三个选择器数值都过白名单/数字字面量）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
     }
+  }
+
+  // MARK: - 摘要（设置首页入口行的第二行）
+
+  static func notificationSummary() -> String {
+    let poll = TiebaPreferences.string(
+      "notificationPollMinutes", allowed: pollOptions.map(\.value), default: "30")
+    return "每 \(poll) 分钟检查一次新消息"
+  }
+
+  static func storageSummary() -> String {
+    let maxSize = Int(TiebaPreferences.number("cacheMaxSizeMb", default: 400))
+    let days = Int(TiebaPreferences.number("cacheAutoCleanDays", default: 0))
+    let autoClean = days > 0 ? "每 \(days) 天自动清理" : "不自动清理"
+    return "缓存上限 \(maxSize.formatted()) MB · \(autoClean)"
   }
 
   /// 行 id 与偏好键同名，就地回推即可；本页行结构固定（confirm 行不随偏好增删）。
@@ -62,102 +106,117 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     let autoClean = TiebaPreferences.number("cacheAutoCleanDays", default: 0)
     let maxSize = TiebaPreferences.number("cacheMaxSizeMb", default: 400)
 
-    return [
-      TiebaFormSection(
-        title: "问题反馈",
-        footer: "闪退记录和最近操作只保存在这台手机上，你主动分享才会离开手机。",
-        rows: [
-          TiebaFormRow(
-            id: "diagnostics",
-            kind: .link,
-            title: "闪退与日志",
-            subtitle: "查看、复制闪退记录与最近操作",
-            icon: "stethoscope"
-          )
-        ]
+    let diagnostics = TiebaFormSection(
+      title: "问题反馈",
+      footer: "闪退记录和最近操作只保存在这台手机上，你主动分享才会离开手机。",
+      rows: [
+        TiebaFormRow(
+          id: "diagnostics",
+          kind: .link,
+          title: "闪退与日志",
+          subtitle: "查看、复制闪退记录与最近操作",
+          icon: "stethoscope"
+        )
+      ]
+    )
+    let notifications = TiebaFormSection(
+      title: "通知",
+      footer: "前台消息检查频率；低电量模式自动加倍，后台任务由系统统一调度。",
+      rows: [
+        TiebaFormRow(
+          id: "notificationPollMinutes",
+          kind: .picker,
+          title: "消息检查频率",
+          subtitle: "前台轮询未读消息的间隔；低电量模式自动加倍",
+          icon: "bell.badge",
+          value: poll,
+          options: options(Self.pollOptions)
+        )
+      ]
+    )
+    let cacheRows = [
+      TiebaFormRow(
+        id: "cacheAutoCleanDays",
+        kind: .picker,
+        title: "自动清理缓存",
+        subtitle: "超过设定天数未使用的图片缓存自动清理",
+        icon: "clock.arrow.circlepath",
+        value: TiebaPreferences.numberLiteral(autoClean),
+        options: options(Self.autoCleanOptions)
       ),
-      TiebaFormSection(
-        title: "通知",
-        footer: "前台消息检查频率；低电量模式自动加倍，后台任务由系统统一调度。",
-        rows: [
-          TiebaFormRow(
-            id: "notificationPollMinutes",
-            kind: .picker,
-            title: "消息检查频率",
-            subtitle: "前台轮询未读消息的间隔；低电量模式自动加倍",
-            icon: "bell.badge",
-            value: poll,
-            options: options(Self.pollOptions)
-          )
-        ]
+      TiebaFormRow(
+        id: "cacheMaxSizeMb",
+        kind: .picker,
+        title: "最大缓存大小",
+        subtitle: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
+        icon: "externaldrive",
+        value: TiebaPreferences.numberLiteral(maxSize),
+        options: options(Self.maxSizeOptions)
       ),
-      TiebaFormSection(
-        title: "数据",
-        rows: [
-          TiebaFormRow(
-            id: "cacheAutoCleanDays",
-            kind: .picker,
-            title: "自动清理缓存",
-            subtitle: "超过设定天数未使用的图片缓存自动清理",
-            icon: "clock.arrow.circlepath",
-            value: TiebaPreferences.numberLiteral(autoClean),
-            options: options(Self.autoCleanOptions)
-          ),
-          TiebaFormRow(
-            id: "cacheMaxSizeMb",
-            kind: .picker,
-            title: "最大缓存大小",
-            subtitle: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
-            icon: "externaldrive",
-            value: TiebaPreferences.numberLiteral(maxSize),
-            options: options(Self.maxSizeOptions)
-          ),
-          TiebaFormRow(
-            id: "clearCache",
-            kind: .confirm,
-            title: "清除图片缓存",
-            icon: "trash.fill",
-            destructive: true,
-            confirmTitle: "清除图片缓存",
-            confirmMessage: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
-            confirmLabel: "确定清除"
-          ),
-          TiebaFormRow(
-            id: "resetAll",
-            kind: .confirm,
-            title: "重置所有设置",
-            icon: "arrow.counterclockwise",
-            destructive: true,
-            confirmTitle: "重置所有设置",
-            confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
-            confirmLabel: "确定重置"
-          ),
-          TiebaFormRow(
-            id: "clearAll",
-            kind: .confirm,
-            title: "清除全部数据",
-            icon: "trash.slash",
-            destructive: true,
-            confirmTitle: "清除全部数据",
-            confirmMessage: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
-            confirmLabel: "确定清除"
-          ),
-        ]
-      ),
-      TiebaFormSection(
-        title: "更多",
-        footer: "系统应用设置可管理通知、权限与后台任务。",
-        rows: [
-          TiebaFormRow(
-            id: "systemSettings",
-            kind: .button,
-            title: "系统应用设置",
-            icon: "gear",
-            override: TiebaFormColor.resolve("#007AFF")
-          )
-        ]
+      TiebaFormRow(
+        id: "clearCache",
+        kind: .confirm,
+        title: "清除图片缓存",
+        icon: "trash.fill",
+        destructive: true,
+        confirmTitle: "清除图片缓存",
+        confirmMessage: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
+        confirmLabel: "确定清除"
       ),
     ]
+    let resetRows = [
+      TiebaFormRow(
+        id: "resetAll",
+        kind: .confirm,
+        title: "重置所有设置",
+        icon: "arrow.counterclockwise",
+        destructive: true,
+        confirmTitle: "重置所有设置",
+        confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
+        confirmLabel: "确定重置"
+      ),
+      TiebaFormRow(
+        id: "clearAll",
+        kind: .confirm,
+        title: "清除全部数据",
+        icon: "trash.slash",
+        destructive: true,
+        confirmTitle: "清除全部数据",
+        confirmMessage: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
+        confirmLabel: "确定清除"
+      ),
+    ]
+    let system = TiebaFormSection(
+      title: "更多",
+      footer: "系统应用设置可管理通知、权限与后台任务。",
+      rows: [
+        TiebaFormRow(
+          id: "systemSettings",
+          kind: .button,
+          title: "系统应用设置",
+          icon: "gear",
+          override: TiebaFormColor.resolve("#007AFF")
+        )
+      ]
+    )
+
+    switch page {
+    case .all:
+      return [
+        diagnostics, notifications,
+        TiebaFormSection(title: "数据", rows: cacheRows + resetRows), system,
+      ]
+    case .storage:
+      return [
+        TiebaFormSection(title: "缓存", rows: cacheRows),
+        TiebaFormSection(
+          title: "重置",
+          footer: "重置之前可以先到「设置 → 设置备份与恢复」导出一份。",
+          rows: resetRows),
+      ]
+    case .notifications:
+      return [notifications, system]
+    }
   }
 
   // MARK: - 动作

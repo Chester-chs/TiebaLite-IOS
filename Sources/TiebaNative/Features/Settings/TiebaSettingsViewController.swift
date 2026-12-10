@@ -1,62 +1,75 @@
 // TiebaSettingsViewController —— 设置首页
 //
-// 分组参照 cilicili（扁平两层：首页直达常用项，细项进子页）：
-// 外观与主题 / 导航与刷新 / 内容过滤 / 浏览 / 振动与签到 / 账号与安全 / 通用。
-// 「浏览」三行直接进 TiebaHabitSettingsDetailViewController 的三个子页（原「使用习惯」中间页不再从这里进）。
+// 用户 2026-12-10：「设置页面很清晰，外观就是外观，内容就是内容，现在的设置页面很杂，
+// 多个改动放到一起了」。版式参照 Rone89/cilicili（GPL-3.0）的设置首页，按本仓表单组件重写：
+// 首页只放入口行（彩色图标 + 标题 + 一行当前值摘要），开关和选择器都在各自的子页里。
+//
+// 分组：体验与浏览 / 内容与隐私 / 账号与签到 / 存储与高级 / 关于 / 退出登录。
+//
+// 原首页上那些开关和选择器的去向（只搬位置，键名、默认值、生效逻辑都没改）：
+//   滑动时底栏、启动默认页、双击顶栏回顶、首页内容、首页显示「关注的人」/「广场」→ 首页与导航；
+//   振动反馈（总开关）→ 振动反馈页；
+//   自动检测更新 → 本页「关于」分组（全页唯一的开关，和「检查更新」放在一起）。
+// 原「更多设置」拆成：消息通知 / 缓存与数据 / 闪退与日志（直达）；原「媒体与隐私」拆进
+// 图片与流量、外观与显示（帖子卡片）和隐私设置。
 import UIKit
 
 final class TiebaSettingsViewController: TiebaFormPageController {
-  /// 本页开关/选择器的偏好键（行 id 是 /pref/<键>，回推要显式给行 id）。
-  private static let preferenceKeys = [
-    "hapticFeedback", "autoCheckUpdate", "navBarDoubleTapToTop", "exploreShowConcern",
-    "exploreShowSquare", "startTab", TiebaTabBarScrollBehavior.preferenceKey,
-    TiebaFollowedFeed.modeKey,
-  ]
-  /// 本页开关的默认档（与各自消费方的默认值一致）。
-  private static let toggleDefaults: [(key: String, fallback: Bool)] = [
-    ("hapticFeedback", true), ("autoCheckUpdate", true), ("navBarDoubleTapToTop", true),
-    ("exploreShowConcern", false), ("exploreShowSquare", false),
-  ]
+  private enum Row {
+    static let theme = "home.theme"
+    static let homeAndNav = "home.homeAndNav"
+    static let reading = "home.reading"
+    static let image = "home.image"
+    static let contentFilter = "home.contentFilter"
+    static let block = "home.block"
+    static let privacy = "home.privacy"
+    static let account = "home.account"
+    static let okSign = "home.okSign"
+    static let notifications = "home.notifications"
+    static let haptics = "home.haptics"
+    static let storage = "home.storage"
+    static let backup = "home.backup"
+    static let diagnostics = "home.diagnostics"
+    static let about = "home.about"
+    static let checkUpdate = "home.checkUpdate"
+    static let autoCheckUpdate = "home.autoCheckUpdate"
+    static let project = "home.project"
+    static let logout = "home.logout"
+  }
 
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII）。
-  private var prefToken: TiebaPreferenceObservation?
+  private static let projectURL = "https://github.com/Chester-chs/TiebaLite-IOS"
 
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
-      self?.refreshDisplayedValues()
+  private let updateService = TiebaUpdateService.shared
+  /// 更新检查状态的订阅（「检查更新」行的副标题跟着变）；离开页面就摘掉。
+  private var updateObserver: UUID?
+
+  // 各行摘要都是进页面时现读（基类 viewWillAppear 会 reload），从子页返回即是最新值，
+  // 所以本页不需要再订阅偏好变化。
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    if updateObserver == nil {
+      updateObserver = updateService.addObserver { [weak self] in self?.reload() }
     }
   }
 
-  /// 行 id 是 /pref/<键>，与偏好键不同名：回推必须显式给行 id。
-  private func refreshDisplayedValues() {
-    for item in Self.toggleDefaults {
-      form.setValue(
-        id: "/pref/" + item.key,
-        value: TiebaPreferences.bool(item.key, default: item.fallback) ? "1" : "0")
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if let updateObserver {
+      updateService.removeObserver(updateObserver)
+      self.updateObserver = nil
     }
-    form.setValue(
-      id: "/pref/" + TiebaTabBarScrollBehavior.preferenceKey,
-      value: TiebaTabBarScrollBehavior.current.rawValue)
-    form.setValue(id: "/pref/startTab", value: Self.currentStartTab())
-    form.setValue(id: "/pref/" + TiebaFollowedFeed.modeKey, value: TiebaFollowedFeed.mode)
   }
 
-  private static func currentStartTab() -> String {
-    TiebaPreferences.string(
-      "startTab", allowed: TiebaHabitSettingsDetailViewController.startTabs.map(\.value),
-      default: "explore")
+  // MARK: - 行
+
+  /// 「默认」主题下行图标各用各的颜色；选了具体主题后统一跟主色（与原首页同一条规则）。
+  private func tint(_ color: String, dark: Bool) -> UIColor? {
+    let isDefaultTheme = TiebaThemePalette.themeName(dark: dark) == "default"
+    return TiebaFormColor.resolve(
+      isDefaultTheme ? color : TiebaSettingsForm.tintHex(dark: dark) ?? color)
   }
 
-  private func isDefaultTheme(dark: Bool) -> Bool {
-    TiebaThemePalette.themeName(dark: dark) == "default"
-  }
-
-  private func rowTint(_ color: String, dark: Bool) -> String {
-    isDefaultTheme(dark: dark) ? color : TiebaSettingsForm.tintHex(dark: dark) ?? color
-  }
-
-  private func iconRow(
+  private func link(
     _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String, dark: Bool
   ) -> TiebaFormRow {
     TiebaFormRow(
@@ -65,129 +78,159 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       title: title,
       subtitle: subtitle,
       icon: icon,
-      iconTint: TiebaFormColor.resolve(rowTint(color, dark: dark))
-    )
-  }
-
-  private func toggleRow(
-    _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String,
-    on: Bool, dark: Bool
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id,
-      kind: .toggle,
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      iconTint: TiebaFormColor.resolve(rowTint(color, dark: dark)),
-      value: on ? "1" : "0",
-      switchRowTap: false
-    )
-  }
-
-  private func pickerRow(
-    _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String,
-    table: [(value: String, label: String)], value: String, dark: Bool
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id,
-      kind: .picker,
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      iconTint: TiebaFormColor.resolve(rowTint(color, dark: dark)),
-      value: value,
-      options: options(table)
+      iconTint: tint(color, dark: dark)
     )
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    let hapticFeedback = TiebaPreferences.bool("hapticFeedback", default: true)
-    let autoCheckUpdate = TiebaPreferences.bool("autoCheckUpdate", default: true)
-    let doubleTapToTop = TiebaPreferences.bool("navBarDoubleTapToTop", default: true)
-    let showConcern = TiebaPreferences.bool("exploreShowConcern", default: false)
-    let showSquare = TiebaPreferences.bool("exploreShowSquare", default: false)
-
-    return [
+    typealias Habit = TiebaHabitSettingsDetailViewController
+    var sections = [
       TiebaFormSection(
-        title: "外观与主题",
+        title: "体验与浏览",
         rows: [
-          iconRow("/settings/theme", "个性化", "深浅色外观、字号、导航栏样式", "paintpalette.fill", "#AF52DE", dark: dark)
+          link(
+            Row.theme, "外观与显示", Self.themeSummary(), "paintpalette.fill", "#AF52DE",
+            dark: dark),
+          link(
+            Row.homeAndNav, "首页与导航", Habit.summary(for: .homeAndNav), "house.fill", "#007AFF",
+            dark: dark),
+          link(
+            Row.reading, "看帖与回复", Habit.summary(for: .reading), "text.book.closed.fill",
+            "#FF9500", dark: dark),
+          link(
+            Row.image, "图片与流量", TiebaImageSettingsViewController.summary(),
+            "photo.on.rectangle", "#30B0C7", dark: dark),
         ]
       ),
       TiebaFormSection(
-        title: "导航与刷新",
-        footer: "「收起」是 iOS 26 自带效果，底栏缩成小胶囊；「隐藏」会把整条底栏藏起来，往回滑或回到顶部时出现。首页内容「关注的吧为主」是每 3 条关注的吧帖子夹 1 条推荐；选「系统推荐」时首页先打开「推荐」。首页分段改完重新打开 App 生效。",
+        title: "内容与隐私",
         rows: [
-          pickerRow(
-            "/pref/" + TiebaTabBarScrollBehavior.preferenceKey, "滑动时底栏", "往下浏览时底栏怎么处理",
-            "menubar.rectangle", "#007AFF", table: TiebaTabBarScrollBehavior.options,
-            value: TiebaTabBarScrollBehavior.current.rawValue, dark: dark),
-          pickerRow(
-            "/pref/startTab", "启动默认页", "冷启动后直接落在的底栏页面", "square.grid.2x2.fill",
-            "#5856D6", table: TiebaHabitSettingsDetailViewController.startTabs,
-            value: Self.currentStartTab(), dark: dark),
-          toggleRow(
-            "/pref/navBarDoubleTapToTop", "双击顶栏回顶", "双击页面顶部回到列表开头", "arrow.up.circle",
-            "#34C759", on: doubleTapToTop, dark: dark),
-          pickerRow(
-            "/pref/" + TiebaFollowedFeed.modeKey, "首页内容", "首页「关注」里的帖子从哪来",
-            "house.fill", "#FF2D55", table: TiebaFollowedFeed.modeOptions,
-            value: TiebaFollowedFeed.mode, dark: dark),
-          toggleRow(
-            "/pref/exploreShowConcern", "首页显示「关注的人」", "你关注的人发的帖，不套质量门槛", "person.2",
-            "#FF9500", on: showConcern, dark: dark),
-          toggleRow(
-            "/pref/exploreShowSquare", "首页显示「广场」", "推荐、热榜之外的广场分段", "square.grid.3x3",
-            "#FF9500", on: showSquare, dark: dark),
-        ]
-      ),
-      TiebaFormSection(
-        title: "内容过滤",
-        rows: [
-          iconRow(
-            "/settings/content-filter", "内容过滤", "只看好帖的门槛、屏蔽的吧",
+          link(
+            Row.contentFilter, "内容过滤", Self.filterSummary(),
             "line.3.horizontal.decrease.circle", "#FF2D55", dark: dark),
-          iconRow("/settings/block", "屏蔽设置", "屏蔽词、屏蔽用户、云端黑名单", "hand.raised", "#FF9500", dark: dark),
+          link(Row.block, "屏蔽名单", Self.blockSummary(), "hand.raised", "#FF9500", dark: dark),
+          link(
+            Row.privacy, "隐私设置", Habit.summary(for: .privacy), "lock.fill", "#34C759",
+            dark: dark),
         ]
       ),
       TiebaFormSection(
-        title: "浏览",
+        title: "账号与签到",
         rows: [
-          iconRow("/settings/habit/homeAndList", "首页与列表", "历史吧、关注吧列表、吧默认排序与收藏", "house.fill", "#007AFF", dark: dark),
-          iconRow("/settings/habit/reading", "看帖", "无痕浏览、内置浏览器、贴内展示项与排序", "text.book.closed.fill", "#FF9500", dark: dark),
-          iconRow("/settings/habit/mediaPrivacy", "媒体与隐私", "图片布局与渐显、搜索卡样式、账号同步", "photo.on.rectangle.angled", "#34C759", dark: dark),
-          iconRow("/settings/image", "图片与流量", "图片加载策略、水印、清晰度与流量", "photo.on.rectangle", "#30B0C7", dark: dark),
+          link(
+            Row.account, "账号管理", Self.accountSummary(), "person.circle", "#4477E0", dark: dark),
+          link(Row.okSign, "一键签到", "自动签到关注的贴吧", "checkmark.circle", "#34C759", dark: dark),
+          link(
+            Row.notifications, "消息通知",
+            TiebaMoreSettingsViewController.notificationSummary(), "bell.badge", "#FF3B30",
+            dark: dark),
+          link(
+            Row.haptics, "振动反馈",
+            TiebaPreferences.bool("hapticFeedback", default: true) ? "已开启" : "已关闭",
+            "iphone.radiowaves.left.and.right", "#8E8E93", dark: dark),
         ]
       ),
       TiebaFormSection(
-        title: "振动与签到",
+        title: "存储与高级",
         rows: [
-          toggleRow(
-            "/pref/hapticFeedback", "振动反馈", "点击、长按、成功/失败等操作反馈",
-            "iphone.radiowaves.left.and.right", "#8E8E93", on: hapticFeedback, dark: dark
+          link(
+            Row.storage, "缓存与数据", TiebaMoreSettingsViewController.storageSummary(),
+            "externaldrive", "#5856D6", dark: dark),
+          link(
+            Row.backup, "设置备份与恢复", "导出、导入设置；更新后保持登录",
+            "tray.and.arrow.down.fill", "#30B0C7", dark: dark),
+          link(
+            Row.diagnostics, "闪退与日志", "查看、复制闪退记录与最近操作", "stethoscope", "#FF9500",
+            dark: dark),
+        ]
+      ),
+      TiebaFormSection(
+        title: "关于",
+        rows: [
+          link(
+            Row.about, "关于 Tieba", "版本 \(TiebaReleaseAPI.currentVersion())", "info.circle",
+            "#007AFF", dark: dark),
+          link(
+            Row.checkUpdate, "检查更新", updateSummary(), "arrow.triangle.2.circlepath", "#34C759",
+            dark: dark),
+          TiebaFormRow(
+            id: Row.autoCheckUpdate,
+            kind: .toggle,
+            title: "启动时自动检查更新",
+            subtitle: "打开 App 时看一眼 GitHub 上有没有新版本",
+            icon: "clock.arrow.circlepath",
+            iconTint: tint("#4477E0", dark: dark),
+            value: TiebaPreferences.bool("autoCheckUpdate", default: true) ? "1" : "0",
+            switchRowTap: false
           ),
-          iconRow("/settings/haptics", "振动设置", "预设方案（清脆/克制/关闭）与按场景微调", "waveform", "#FF9500", dark: dark),
-          iconRow("/settings/oksign", "一键签到", "自动签到关注的贴吧", "checkmark.circle", "#34C759", dark: dark),
-        ]
-      ),
-      TiebaFormSection(
-        title: "账号与安全",
-        rows: [
-          iconRow("/settings/account", "账号管理", "登录账号、退出登录", "person.circle", "#4477E0", dark: dark)
-        ]
-      ),
-      TiebaFormSection(
-        title: "通用",
-        rows: [
-          toggleRow(
-            "/pref/autoCheckUpdate", "自动检测更新", "启动时检查 GitHub 最新 Release（关于页可手动检查）",
-            "arrow.triangle.2.circlepath", "#4477E0", on: autoCheckUpdate, dark: dark
-          ),
-          iconRow("/settings/more", "更多设置", "缓存与数据、外部链接、日志与关于", "ellipsis.circle", "#8E8E93", dark: dark),
+          link(
+            Row.project, "项目地址", "github.com/Chester-chs/TiebaLite-IOS",
+            "chevron.left.forwardslash.chevron.right", "#8E8E93", dark: dark),
         ]
       ),
     ]
+    if TiebaSession.isLoggedIn {
+      sections.append(
+        TiebaFormSection(
+          rows: [
+            TiebaFormRow(
+              id: Row.logout,
+              kind: .confirm,
+              title: "退出登录",
+              icon: "rectangle.portrait.and.arrow.right",
+              destructive: true,
+              confirmTitle: "退出登录",
+              confirmMessage: "退出当前账号。如果还登录了其他账号，会自动切换过去。",
+              confirmLabel: "退出登录"
+            )
+          ]
+        ))
+    }
+    return sections
+  }
+
+  // MARK: - 摘要（每行第二行显示的当前值）
+
+  private static func themeSummary() -> String {
+    let appearance: String
+    if TiebaPreferences.bool("followSystemDarkMode", default: true) {
+      appearance = "跟随系统外观"
+    } else {
+      appearance = TiebaPreferences.bool("darkMode", default: false) ? "深色" : "浅色"
+    }
+    let size = Int(TiebaTypography.snapshot().bodySize.rounded())
+    return "\(appearance) · 正文字号 \(size)"
+  }
+
+  private static func filterSummary() -> String {
+    let filter = TiebaQualityFilter.load()
+    let thresholds = filter.hasThresholds ? "已设置只看好帖的门槛" : "没有设置门槛"
+    let forums = filter.blockedForums.count
+    return forums > 0 ? "\(thresholds) · 屏蔽了 \(forums) 个吧" : thresholds
+  }
+
+  private static func blockSummary() -> String {
+    "屏蔽词 \(TiebaBlockStore.words().count) 个 · 屏蔽用户 \(TiebaBlockStore.users().count) 个"
+  }
+
+  private static func accountSummary() -> String {
+    guard TiebaSession.isLoggedIn else { return "还没有登录" }
+    guard let account = TiebaSession.currentAccount() else { return "已登录" }
+    return "已登录：\(account.displayName)"
+  }
+
+  private func updateSummary() -> String {
+    switch updateService.status {
+    case .checking:
+      return "正在检查…"
+    case .done:
+      guard let release = updateService.release else { return "看看有没有新版本" }
+      return updateService.hasUpdate ? "发现新版本 v\(release.version)" : "已是最新版本"
+    case .error:
+      return "上次检查失败，点一下重试"
+    case .idle:
+      return "看看有没有新版本"
+    }
   }
 
   // MARK: - 动作
@@ -195,46 +238,63 @@ final class TiebaSettingsViewController: TiebaFormPageController {
   override func handle(_ event: TiebaFormEvent) {
     switch event {
     case .press(let id):
-      // 行 id 仍是 /settings/… 字符串（它是表格行的身份），在这里换成类型化路由。
-      switch id {
-      case "/settings/theme":
-        TiebaSettingsForm.push(.settingsTheme)
-      case "/settings/habit/homeAndList":
-        pushHabitPage(.homeAndList)
-      case "/settings/habit/reading":
-        pushHabitPage(.reading)
-      case "/settings/habit/mediaPrivacy":
-        pushHabitPage(.mediaPrivacy)
-      case "/settings/haptics":
-        TiebaSettingsForm.push(.settingsHaptics)
-      case "/settings/oksign":
-        TiebaSettingsForm.push(.settingsOKSign)
-      case "/settings/image":
-        TiebaSettingsForm.push(.settingsImage)
-      case "/settings/block":
-        TiebaSettingsForm.push(.blockSettings)
-      case "/settings/content-filter":
-        TiebaSettingsForm.push(.settingsContentFilter)
-      case "/settings/account":
-        TiebaSettingsForm.push(.account)
-      case "/settings/more":
-        TiebaSettingsForm.push(.settingsMore)
-      default:
-        break
-      }
+      handlePress(id)
     case .toggle(let id, let value):
-      handleToggle(id, value)
-    case .pick(let id, let value):
-      handlePick(id, value)
+      guard id == Row.autoCheckUpdate else { return }
+      // 行 id 与偏好键不同名：显式给 row，写失败时才能把开关拨回去。
+      write("autoCheckUpdate", bool: value, row: id)
+    case .confirm(let id):
+      if id == Row.logout { logout() }
     default:
       break
     }
   }
 
-  /// 「浏览」三行直达子页（与原「使用习惯」中间页的压栈方式一致）。
-  private func pushHabitPage(_ page: TiebaHabitSettingsDetailViewController.Page) {
+  private func handlePress(_ id: String) {
+    switch id {
+    case Row.theme:
+      TiebaSettingsForm.push(.settingsTheme)
+    case Row.homeAndNav:
+      push(TiebaHabitSettingsDetailViewController(page: .homeAndNav))
+    case Row.reading:
+      push(TiebaHabitSettingsDetailViewController(page: .reading))
+    case Row.image:
+      TiebaSettingsForm.push(.settingsImage)
+    case Row.contentFilter:
+      TiebaSettingsForm.push(.settingsContentFilter)
+    case Row.block:
+      TiebaSettingsForm.push(.blockSettings)
+    case Row.privacy:
+      push(TiebaHabitSettingsDetailViewController(page: .privacy))
+    case Row.account:
+      TiebaSettingsForm.push(.account)
+    case Row.okSign:
+      TiebaSettingsForm.push(.settingsOKSign)
+    case Row.notifications:
+      push(TiebaMoreSettingsViewController(page: .notifications))
+    case Row.haptics:
+      TiebaSettingsForm.push(.settingsHaptics)
+    case Row.storage:
+      push(TiebaMoreSettingsViewController(page: .storage))
+    case Row.backup:
+      push(TiebaBackupSettingsViewController())
+    case Row.diagnostics:
+      push(TiebaDiagnosticsViewController())
+    case Row.about:
+      TiebaSettingsForm.push(.settingsAbout)
+    case Row.checkUpdate:
+      checkUpdate()
+    case Row.project:
+      TiebaSceneHaptics.fire("press")
+      TiebaLinkOpener.open(Self.projectURL)
+    default:
+      break
+    }
+  }
+
+  /// 没有登记成路由的子页直接压栈（与原首页「浏览」三行的做法一致）。
+  private func push(_ detail: UIViewController) {
     TiebaSceneHaptics.fire("press")
-    let detail = TiebaHabitSettingsDetailViewController(page: page)
     if let nav = navigationController {
       nav.pushViewController(detail, animated: true)
     } else {
@@ -242,50 +302,28 @@ final class TiebaSettingsViewController: TiebaFormPageController {
     }
   }
 
-  /// ⚠️ 行 id 是 /pref/… 路径，偏好键在斜杠后：写入时显式给 row（不能按 id 同名落库）。
-  private func handleToggle(_ id: String, _ value: Bool) {
-    switch id {
-    case "/pref/hapticFeedback":
-      guard write("hapticFeedback", bool: value, row: id) else { return }
-      TiebaChrome.setHapticChromeHapticsEnabled(value)
-      if value {
-        TiebaHaptics.warmUp()
-        // 这一发必须留在页面层：写盘前触觉是关着的，cell 层那一发会被偏好闸掉，
-        // 写盘后补发才是「开启触觉时立刻能感到一下」。
-        TiebaSceneHaptics.fire("toggle")
-      } else {
-        TiebaHaptics.shutdown()
-      }
-    case "/pref/autoCheckUpdate":
-      guard write("autoCheckUpdate", bool: value, row: id) else { return }
-      // 触觉由行内控件层统一发，页面层不补发（同帧双发手感发糊）。
-      TiebaStatusPill.shared.show(message: value ? "已开启自动检测更新" : "已关闭自动检测更新", style: .success)
-    case "/pref/navBarDoubleTapToTop", "/pref/exploreShowConcern", "/pref/exploreShowSquare":
-      write(String(id.dropFirst("/pref/".count)), bool: value, row: id)
-    default:
-      break
+  /// 与「关于」页的「检查更新」同一套：拉一次最新 Release，然后弹结果窗。
+  private func checkUpdate() {
+    TiebaSceneHaptics.fire("press")
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.updateService.check()
+      guard self.presentedViewController == nil, self.view.window != nil else { return }
+      self.present(TiebaUpdateDialogViewController(), animated: true)
     }
   }
 
-  private func handlePick(_ id: String, _ value: String) {
-    switch id {
-    case "/pref/" + TiebaTabBarScrollBehavior.preferenceKey:
-      guard let behavior = TiebaTabBarScrollBehavior(rawValue: value) else { return }
-      TiebaSceneHaptics.fire("toggle")
-      guard write(TiebaTabBarScrollBehavior.preferenceKey, string: value, row: id) else { return }
-      TiebaNavigator.shared.applyTabBarScrollBehavior(behavior)
-    case "/pref/startTab":
-      guard TiebaHabitSettingsDetailViewController.startTabs.contains(where: { $0.value == value })
-      else { return }
-      TiebaSceneHaptics.fire("toggle")
-      write("startTab", string: value, row: id)
-    case "/pref/" + TiebaFollowedFeed.modeKey:
-      guard TiebaFollowedFeed.modeOptions.contains(where: { $0.value == value }) else { return }
-      TiebaSceneHaptics.fire("toggle")
-      guard write(TiebaFollowedFeed.modeKey, string: value, row: id) else { return }
-      TiebaStatusPill.shared.show(message: "下拉刷新「关注」即生效；默认分段重新打开 App 后生效", style: .info)
-    default:
-      break
+  private func logout() {
+    TiebaSceneHaptics.fire("destructive")
+    Task { @MainActor [weak self] in
+      do {
+        _ = try await TiebaSession.logout()
+        TiebaSceneHaptics.fire("action-success")
+      } catch {
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+      }
+      self?.reload()
     }
   }
 }
