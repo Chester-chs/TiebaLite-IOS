@@ -25,11 +25,16 @@ name: 02-forum-drag-before-load
     end: "50%, 30%"
     duration: 120
 - takeScreenshot: 02-1-forum-dragged-early
-# 吧头出现（网络相关，可选）后再滑一次。
+# 吧头出现（网络相关，可选：列表被拖过之后吧头可能已经收到导航栏后面去了）。
 - extendedWaitUntil:
     visible: "(?i)iphone吧"
     timeout: 30000
     optional: true
+# 板块栏出现 = 板块表已到、默认板块的首屏请求已经发出（同一拍里挂上「正在加载」）。板块栏吸顶，
+# 不受上面拖动影响。必须等到它：否则下面几条「不可见」检查会在请求还没发出时空过。
+- extendedWaitUntil:
+    visible: "最新|热门"
+    timeout: 60000
 # 帖子必须真的出来：2.2.3 之前「最新」「热门」这类标准板块被送进了 generalTabList，进吧永远是空的
 # （贴吧接口从 GitHub 机房能正常返回帖子，实测过；所以这里是硬门槛，不是可选等待）。
 - extendedWaitUntil:
@@ -37,6 +42,11 @@ name: 02-forum-drag-before-load
     timeout: 30000
 - assertNotVisible: "这个板块暂时没有帖子"
 - assertNotVisible: "加载失败"
+# 正面信号（可选，先收集证据再决定要不要升成硬门槛）：帖子行上的相对时间。
+- extendedWaitUntil:
+    visible: "(?s).*(刚刚|分钟前|小时前).*"
+    timeout: 10000
+    optional: true
 - takeScreenshot: 02-2-forum-loaded
 - swipe:
     start: "50%, 80%"

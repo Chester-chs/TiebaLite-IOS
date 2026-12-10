@@ -99,6 +99,11 @@ enum TiebaForumBoards {
     var boards: [TiebaForumBoard] = []
     for tab in seeds {
       guard let board = makeBoard(from: tab) else { continue }
+      // 两个非通用板块映射到同一份标准列表（比如同时有「吧主推荐」和「精品」）只留先出现的：
+      // 请求完全相同，留两个只是多一个内容一样的板块。通用板块各有各的 tab_id，不受影响。
+      if case .frsPage = board.endpoint, boards.contains(where: { $0.endpoint == board.endpoint }) {
+        continue
+      }
       if seen.insert(board.id).inserted { boards.append(board) }
     }
     // 只认出一两个板块时也不丢：服务端说了算。
@@ -121,7 +126,8 @@ enum TiebaForumBoards {
     if !tab.tabCode.isEmpty {
       id = "code:\(tab.tabCode)"
     } else if tabID != 0 {
-      id = "tab:\(tabID)"
+      // 带上 tab_type：id 只用于下面的去重，万一两个板块 tab_id 相同也不会被合并掉一个。
+      id = "tab:\(tabID):\(tab.tabType)"
     } else {
       id = "name:\(title)"
     }

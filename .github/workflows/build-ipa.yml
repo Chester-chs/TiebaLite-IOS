@@ -174,6 +174,7 @@ jobs:
           #    再建 App，后面的 Package IPA 就在 bazel-bin 里找不到 AppStripped.ipa 了（实测）。
           bazel build //:App --config=ci --config="$mode" --output_groups=+dsyms
           mkdir -p build
+          rm -f build/dSYM.zip
           # 主 App 与灵动岛扩展各一份 .dSYM，打进同一个 zip（.dSYM 本身是目录，不往里找）。
           find -L bazel-bin -maxdepth 4 -type d -name '*.dSYM' -prune 2>/dev/null > build/dsym-list.txt || true
           while IFS= read -r dsym; do
