@@ -22,12 +22,12 @@ appId: com.tiebalite.app
     start: "50%, 80%"
     end: "50%, 20%"
     duration: 400
+# 不能加 centerElement：「更多设置」是列表最后一行，滚不到屏幕中间，Maestro 会判「找不到」（实测）。
 - scrollUntilVisible:
     element:
       text: "更多设置"
     direction: DOWN
     timeout: 20000
-    centerElement: true
 - tapOn: "更多设置"
 # 「问题反馈」是「更多设置」页的第一组：页面打开后「闪退与日志」就在顶部。
 - extendedWaitUntil:

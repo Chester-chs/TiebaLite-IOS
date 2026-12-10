@@ -170,6 +170,10 @@ jobs:
           # //:AppStripped = //:App 的 IPA 再剥一遍符号表（体积约 -12%，见 BUILD.bazel 该目标的注释）；
           # dSYM 由 //:App 生成，剥离不改 UUID，崩溃符号化不受影响。
           bazel build //:AppStripped --config=ci --config="$mode"
+          # dSYM 在 //:App 的 dsyms 输出组里：只开 --apple_generate_dsym（--config=ci 已开）而不点名
+          # 这个输出组，Bazel 根本不会生成它（2.2.3 测试包实测 bazel-bin 下没有任何 .dSYM）。
+          # 同一套配置再点一次 //:App，编译与链接全部命中缓存，只多跑 dsymutil。
+          bazel build //:App --config=ci --config="$mode" --output_groups=+dsyms
 
       - name: Package IPA
         run: |
@@ -202,13 +206,21 @@ jobs:
       # 配这份 dSYM 才能还原成函数名（剥离不改 UUID）。找不到就跳过，不影响出包。
       - name: Package dSYM
         run: |
-          dsym="$(find -L bazel-bin -maxdepth 2 -type d -name '*.dSYM' 2>/dev/null | head -1)"
-          if [ -z "$dsym" ]; then
-            echo "no dSYM found, skip"
+          # 主 App 与灵动岛扩展各一份 .dSYM，全部打进同一个 zip（.dSYM 本身是目录，不往里找）。
+          found="$(find -L bazel-bin -maxdepth 4 -type d -name '*.dSYM' -prune 2>/dev/null)"
+          if [ -z "$found" ]; then
+            echo "::warning::没找到 dSYM：这一版的闪退地址无法还原成函数名"
             exit 0
           fi
-          ( cd "$(dirname "$dsym")" && zip -qry "$GITHUB_WORKSPACE/build/dSYM.zip" "$(basename "$dsym")" )
-          ls -la build/dSYM.zip
+          echo "$found"
+          printf '%s\n' "$found" | while IFS= read -r dsym; do
+            ( cd "$(dirname "$dsym")" && zip -qry "$GITHUB_WORKSPACE/build/dSYM.zip" "$(basename "$dsym")" )
+          done
+          unzip -l build/dSYM.zip | tail -1
+          # 记下主二进制 UUID，方便和 App 内闪退记录头里的 UUID 对上。
+          for dsym in $found; do
+            xcrun dwarfdump --uuid "$dsym" 2>/dev/null || true
+          done
 
       - name: Upload dSYM
         if: hashFiles('build/dSYM.zip') != ''
