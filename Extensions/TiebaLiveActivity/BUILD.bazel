@@ -22,7 +22,7 @@ expand_template(
     substitutions = {
         "$(CURRENT_PROJECT_VERSION)": "9",
         "$(EXECUTABLE_NAME)": "TiebaLiveActivity",
-        "$(MARKETING_VERSION)": "2.2.3",
+        "$(MARKETING_VERSION)": "2.3.0",
     },
     template = "Info.plist",
 )
