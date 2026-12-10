@@ -1,0 +1,21 @@
+name: Probe forum API from CI network
+# 一次性诊断：从 GitHub 机房匿名请求吧页帖子接口，看自测里吧页没帖子是不是机房网络的原因。
+on:
+  push:
+    branches: ['probe/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Where is this runner
+        run: curl -s --max-time 10 https://ipinfo.io/country || true
+      - name: Probe
+        run: node tools/frs-probe.mjs
