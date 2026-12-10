@@ -30,6 +30,13 @@ name: 02-forum-drag-before-load
     visible: "(?i)iphone吧"
     timeout: 30000
     optional: true
+# 帖子必须真的出来：2.2.3 之前「最新」「热门」这类标准板块被送进了 generalTabList，进吧永远是空的
+# （贴吧接口从 GitHub 机房能正常返回帖子，实测过；所以这里是硬门槛，不是可选等待）。
+- extendedWaitUntil:
+    notVisible: "正在加载"
+    timeout: 30000
+- assertNotVisible: "这个板块暂时没有帖子"
+- assertNotVisible: "加载失败"
 - takeScreenshot: 02-2-forum-loaded
 - swipe:
     start: "50%, 80%"

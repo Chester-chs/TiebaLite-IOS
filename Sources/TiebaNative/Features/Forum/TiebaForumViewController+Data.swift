@@ -13,7 +13,10 @@ extension TiebaForumViewController {
     switch boards[tab].endpoint {
     case .frsPage(let sort, let isGood):
       let timeType = boards[tab].kind == .hot ? "last" : (sortType == 1 ? "create" : "last")
-      return (Int(sort), isGood, timeType)
+      // 「最新」跟随用户排序（0 = 按回复、1 = 按发帖，与 nav_tab_info 的 sort_menu 同值）。
+      // 原先这里恒返回板块自带的 0：选了「按发帖时间」只换了显示的时间，请求和顺序都没变。
+      let effective = boards[tab].kind == .latest && sortType == 1 ? 1 : Int(sort)
+      return (effective, isGood, timeType)
     case .generalTab(_, _, _, _, let sort):
       let effective = sortType == 1 ? 1 : Int(sort)
       return (effective, false, effective == 1 ? "create" : "last")
@@ -82,7 +85,9 @@ extension TiebaForumViewController {
           board: self.boards[tab],
           forumName: self.forumName,
           forumId: self.card?.forumId ?? self.routeForumId,
-          page: page
+          page: page,
+          sortType: semantics.sort,
+          classifyId: classify
         )
         guard seq == self.loadSeq else {
           droppedEmptyFirstPage = page == 1 && self.buckets[tab].isEmpty
@@ -245,6 +250,8 @@ extension TiebaForumViewController {
     // 旧实现响应必须整份作废 —— 否则会 append 进已重置的新列表，还会用旧值回写 pages/hasMores。
     let seq = loadSeq
     let pageSemantics = self.semantics(tab)
+    // 翻页沿用发起时的排序与精品分类（与首屏同一份语义，中途改了也不会把两种结果拼在一起）。
+    let pageClassify = boards[tab].supportsClassify ? classifyId : nil
     Task { @MainActor in
       // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸 —— 触底即自动加载就够了。
       // 只有**这次翻页失败**才把页脚置成 .retry（那颗药丸现在只在失败态出现），
@@ -263,7 +270,9 @@ extension TiebaForumViewController {
           board: self.boards[tab],
           forumName: self.forumName,
           forumId: self.card?.forumId ?? self.routeForumId,
-          page: next
+          page: next,
+          sortType: pageSemantics.sort,
+          classifyId: pageClassify
         )
         guard tab == self.currentTab, seq == self.loadSeq else { return }
         self.apply(result, tab: tab, page: next, timeType: pageSemantics.timeType)

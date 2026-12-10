@@ -126,10 +126,22 @@ enum TiebaForumBoards {
       id = "name:\(title)"
     }
 
-    // tabID == 0 且不是通用板块：服务端没有给专用通道，按标题映射回标准三档语义
-    // （frs/page 请求体没有 tab_id 字段，只能靠 sortType/isGood 表达，报告已注明降级）。
-    if tabID == 0 && !isGeneral {
-      let endpoint = standardEndpoint(for: title, sortMenu: tab.sortMenu)
+    // 非通用板块（is_general_tab = 0）只能走 frs/page，按标题 / tab_type 映射回标准三档语义
+    // （frs/page 请求体没有 tab_id 字段，只能靠 sortType/isGood 表达）。
+    //
+    // 这里原先还要求 tab_id == 0，是进吧看不到帖子的根因：服务端给标准板块发的 tab_id 并不是 0，
+    // 默认板块于是被送进 generalTabList，而那个接口对非通用板块一律回空列表。
+    // 2026-12-10 实测（匿名、12.64.1.1，iphone 吧与显卡吧）：
+    //   generalTabList：「最新」(tab_id 1, type 14)、「热门」(1, type 13)、「吧主推荐」(301, type 12)、
+    //                  「话题」(401, type 12) 都是 12 字节的空响应；通用板块（讨论综合、视频…）43~45 条。
+    //   frs/page：按回复 / 按发帖 / 精品各 13~18 条。
+    if !isGeneral {
+      // 认不出语义、又带专用 tab_id 的非通用板块（如「话题」）没有可用的取数通道：不展示，
+      // 免得多出一个永远是空的板块；tab_id == 0 的沿用旧口径回退到吧默认列表。
+      guard
+        let endpoint = standardEndpoint(
+          for: title, tabType: tab.tabType, sortMenu: tab.sortMenu, allowDefault: tabID == 0)
+      else { return nil }
       return TiebaForumBoard(
         id: id,
         title: title,
@@ -159,20 +171,26 @@ enum TiebaForumBoards {
     )
   }
 
-  /// 服务端板块标题 → 标准列表语义（热门/最新/精品）。未知标题按默认列表处理。
+  /// 非通用板块 → 标准列表语义（热门/最新/精品）。先看标题，再看 tab_type（实测 13 = 热门、
+  /// 14 = 最新）；都认不出时由 `allowDefault` 决定回退吧默认列表还是放弃（nil）。
   private static func standardEndpoint(
     for title: String,
-    sortMenu: [Tieba_SortButton]
-  ) -> TiebaForumBoardEndpoint {
-    if title.contains("精品") || title.contains("精华") {
+    tabType: Int32,
+    sortMenu: [Tieba_SortButton],
+    allowDefault: Bool
+  ) -> TiebaForumBoardEndpoint? {
+    // 「吧主推荐」就是精品区：它的子类表与 forum.good_classify 逐项相同（实测），
+    // 必须排在下面「推荐 → 热门」之前。
+    if title.contains("精品") || title.contains("精华") || title.contains("吧主推荐") {
       return .frsPage(sortType: -1, isGood: true)
     }
-    if title.contains("最新") || title.contains("发帖") {
+    if title.contains("最新") || title.contains("发帖") || tabType == 14 {
       return .frsPage(sortType: 0, isGood: false)
     }
-    if title.contains("热门") || title.contains("推荐") || title.contains("默认") {
+    if title.contains("热门") || title.contains("推荐") || title.contains("默认") || tabType == 13 {
       return .frsPage(sortType: -1, isGood: false)
     }
+    guard allowDefault else { return nil }
     if let sourceID = sortMenu.first?.sourceID {
       return .frsPage(sortType: sourceID, isGood: false)
     }
@@ -246,22 +264,29 @@ enum TiebaForumBoardAPI {
 
   /// 单板块分页请求。标准档复用 `TiebaForumFeedAPI.page`（含 SWR 缓存）；
   /// 服务端板块走 generalTabList。
+  ///
+  /// `sortType` 是调用方算好的**生效**排序（`TiebaForumViewController.semantics`：最新板块与通用
+  /// 板块跟随用户的「按发帖时间」），`classifyId` 是精品分类。原先这里只用板块自带的排序、分类
+  /// 恒传 nil：用户选了「按发帖时间」或某个精品分类，请求却原样不变，列表不会跟着变。
+  /// 两个参数的取值与服务端一致（实测 2026-12-10）：sort 0 = 按回复、1 = 按发帖；cid = 分类 id。
   static func page(
     board: TiebaForumBoard,
     forumName: String,
     forumId: String,
-    page: Int
+    page: Int,
+    sortType: Int,
+    classifyId: String?
   ) async throws -> TiebaForumFeedPage {
     switch board.endpoint {
-    case .frsPage(let sortType, let isGood):
+    case .frsPage(_, let isGood):
       return try await TiebaForumFeedAPI.page(
         forumName: forumName,
         page: page,
-        sortType: Int(sortType),
+        sortType: sortType,
         isGood: isGood,
-        classifyId: nil
+        classifyId: isGood ? classifyId : nil
       )
-    case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, let sortType):
+    case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, _):
       return try await generalTabPage(
         forumName: forumName,
         forumId: forumId,
@@ -269,7 +294,7 @@ enum TiebaForumBoardAPI {
         tabType: tabType,
         isGeneralTab: isGeneralTab,
         tabName: tabName,
-        sortType: sortType,
+        sortType: Int32(clamping: sortType),
         page: page
       )
     }
