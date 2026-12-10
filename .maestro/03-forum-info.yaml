@@ -15,13 +15,30 @@ name: 03-forum-info
     visible: "(?i)iphone吧"
     timeout: 30000
     optional: true
+# 吧页静止态（未滑动）：吧名片整块在玻璃导航栏下沿之下，板块栏紧贴名片；状态栏/导航栏那条带里只有系统按钮。
+- extendedWaitUntil:
+    visible: "最新|热门"
+    timeout: 60000
+    optional: true
+- extendedWaitUntil:
+    notVisible: "正在加载"
+    timeout: 30000
+    optional: true
+- takeScreenshot: 03-0-forum-at-rest
+# 位置证据（可选，先看 Maestro 的相对选择器在这里好不好使）：吧名在右上角「吧内搜索」按钮的下方。
+# 旧排版里吧名在 y≈25，比按钮（y≈72）还高。
+- assertVisible:
+    text: "(?i)iphone吧"
+    below:
+      text: "吧内搜索"
+    optional: true
+# 硬门槛：点吧名必须进得了「吧信息」。旧排版里吧名压在状态栏后面，这一下点在状态栏上，
+# 根本进不去（以前这两步都是可选，排版坏着也照样通过）。
 - tapOn:
     text: "(?i)iphone吧"
-    optional: true
 - extendedWaitUntil:
     visible: "吧信息"
     timeout: 20000
-    optional: true
 - takeScreenshot: 03-1-forum-info
 - swipe:
     start: "50%, 80%"

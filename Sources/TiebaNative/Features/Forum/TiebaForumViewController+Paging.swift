@@ -125,6 +125,19 @@ extension TiebaForumViewController {
       pagingView.topAnchor.constraint(equalTo: view.topAnchor),
       pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    // iOS 26/27 的导航栏是透明玻璃。JX 收拢页头时板块栏吸在 y = 吸顶偏移，吧名片紧贴在它上面，
+    // 整张名片都落进状态栏/导航栏那条带里，系统的软边缘效果只会把它淡化（2026-12-09 截图：
+    // 吧名压在时钟上、简介压在返回键上、关注钮在状态图标下面）。
+    // 做法与楼中楼 topBackdrop（8ab572a）同口径：在 [0, 吸顶偏移) 铺一层页面底色，位于 pagingView
+    // 之上、FAB 之下。静止态那条带里只有页头透明的顶部空白，这层看不出来；收拢过程中名片在栏的
+    // 下沿被干净地切掉。帖子列表永远从吸顶栏下面开始，不会进这条带。
+    // 保持可交互：被盖住的关注/签到不能被「隐形地」点到。
+    // 以后谁把 pagingView 提到最前，或让列表内容通栏穿到栏下面，必须同时拿掉这一层。
+    let backdrop = UIView()
+    backdrop.backgroundColor = TiebaListAppearance.pageBackground
+    backdrop.isUserInteractionEnabled = true
+    view.insertSubview(backdrop, aboveSubview: pagingView)
+    pagingBandBackdrop = backdrop
     pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
     pagingView.backgroundColor = TiebaListAppearance.pageBackground
     pagingView.mainTableView.showsVerticalScrollIndicator = false
@@ -138,10 +151,15 @@ extension TiebaForumViewController {
     }
     header.applyPalette(currentPalette)
     pagingHeader = header
+    pagingHeaderHost = TiebaForumPagingHeaderHost(header: header)
+    // 先定吸顶偏移 / 顶部空白 / 底色层高度，再让 JX 建页头容器（reloadData 里取页头高）。
+    applyInsets()
     let width = max(view.bounds.width, 1)
-    lastPagingHeaderHeight = Int(ceil(header.headerHeight(forWidth: width)))
+    lastPagingHeaderHeight = pagingHeaderHeight(forWidth: width)
+    lastPagingCardHeight = pagingCardHeight(forWidth: width)
     pagingView.defaultSelectedIndex = currentTab
     pagingView.reloadData()
+    // reloadData 新建的板块列表也要补上内边距。
     applyInsets()
     applyPalette()
     stateView.isHidden = true
@@ -151,9 +169,25 @@ extension TiebaForumViewController {
     view.setNeedsLayout()
   }
 
-  func pagingHeaderHeight(forWidth width: CGFloat) -> Int {
+  /// 吧名片高（不含顶部空白）。
+  func pagingCardHeight(forWidth width: CGFloat) -> Int {
     guard let pagingHeader else { return 0 }
     return Int(ceil(pagingHeader.headerHeight(forWidth: width)))
+  }
+
+  /// 页头总高含顶部空白：JX 的收拢上限 = 总高 − 吸顶偏移 = 吧名片高，恒为正。
+  func pagingHeaderHeight(forWidth width: CGFloat) -> Int {
+    guard pagingHeader != nil else { return 0 }
+    return pagingCardHeight(forWidth: width) + pagingTopInset
+  }
+
+  /// 完全收拢时整张名片都在底色层后面：对 VoiceOver / UI 测试也一并隐藏，
+  /// 否则焦点会落到看不见的关注钮/简介上。
+  func updatePagingHeaderAccessibility() {
+    guard pagingBuilt, let host = pagingHeaderHost else { return }
+    let maxTravel = CGFloat(lastPagingCardHeight)
+    let collapsed = maxTravel > 0 && pagingView.mainTableView.contentOffset.y >= maxTravel - 1
+    if host.accessibilityElementsHidden != collapsed { host.accessibilityElementsHidden = collapsed }
   }
 
   /// 切板块：同步吸顶栏/页头，程序化横滑到目标子页；已加载过的板块保留数据与滚动位置。
@@ -212,11 +246,15 @@ extension TiebaForumViewController {
     load(tab: index, page: 1)
   }
 
-  /// 页头已收拢时，列表顶部继续下拉 → 把 mainTableView 同步回拉，恢复吧头。
-  /// JXPagingView 原生只处理「列表向下滚到页头收拢」，不处理反向展开。
+  /// 页头已收拢时，列表顶部继续下拉 → 把 mainTableView 同步回拉，恢复吧头（下限 0 即展开静止态）。
+  /// 只是兜底：正常的回拉展开由 JXPagingListRefreshView + 主表同时识别的拖动手势原生完成。
   func pullBackPagingHeader(from scrollView: UIScrollView, boardIndex: Int) {
     guard boardIndex == currentTab else { return }
     let main = pagingView.mainTableView
+    // 主表的拖动手势与列表的同时识别（JXPagingMainTableView）：主表正在被拖时它自己就在原生
+    // 展开页头，这里再搬一次就是双倍位移。只在主表没被拖的时候兜底（例如横滑分页期间
+    // JX 关掉了主表滚动）。
+    guard !main.isDragging else { return }
     let pull = -scrollView.contentOffset.y - scrollView.adjustedContentInset.top
     guard pull > 1, main.contentOffset.y > 0 else { return }
     let restored = max(0, main.contentOffset.y - pull)
@@ -233,7 +271,8 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func tableHeaderView(in pagingView: JXPagingView) -> UIView {
-    pagingHeader ?? UIView()
+    // JX init 时那一次调用拿到的仍是占位视图：外壳还没建、高度为 0。
+    pagingHeaderHost ?? UIView()
   }
 
   func heightForPinSectionHeader(in pagingView: JXPagingView) -> Int {
@@ -256,6 +295,8 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func pagingView(_ pagingView: JXPagingView, mainTableViewDidScroll scrollView: UIScrollView) {
-    // 页头收拢后主表停在 maxContentOffsetY，FAB 显隐/触顶回弹统一由子列表滚动驱动。
+    // 主表偏移 = 吧名片滑进栏下的距离（静止 0，收拢 = 名片高）。这里只用它同步名片的无障碍
+    // 可见性；遮挡由静态的 pagingBandBackdrop 负责，FAB 仍由子列表滚动驱动。
+    updatePagingHeaderAccessibility()
   }
 }

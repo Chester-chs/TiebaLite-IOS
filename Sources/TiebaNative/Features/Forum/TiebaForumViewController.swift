@@ -41,12 +41,26 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 吸顶板块胶囊栏（JXPagingView 的 pin section header）。
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
   /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
+  /// 交给 JX 之前先包进 TiebaForumPagingHeaderHost（顶部留出安全区那段空白）。
   var pagingHeader: TiebaForumHeaderView?
+  /// 真正交给 JX 的 tableHeaderView（顶部空白 + 吧名片）。
+  var pagingHeaderHost: TiebaForumPagingHeaderHost?
   var pagingBuilt = false
   var lastPagingHeaderHeight = 0
+  /// 顶部空白 = pinSectionHeaderVerticalOffset，整数 pt；只由 applyInsets 写。
+  var pagingTopInset = 0
+  /// 吧名片高 = JX 的收拢上限 mainTableViewMaxContentOffsetY。
+  var lastPagingCardHeight = 0
+  /// 盖住状态栏 + 导航栏那条带的页面底色层（见 installPaging）。
+  var pagingBandBackdrop: UIView?
   var boardLists: [Int: TiebaForumBoardListView] = [:]
   var currentPalette = TiebaChromePalette.listPalette()
-  lazy var pagingView = JXPagingView(delegate: self, listContainerType: .scrollView)
+  /// mainTableView.contentInset 只归 JX 写（它按吸顶状态在 0 / pinSectionHeaderVerticalOffset
+  /// 之间切换），本页任何地方都不要再写它。
+  /// 用上游的「列表下拉刷新」子类：吧头真正静止在展开态之后，基类 JX 在主表偏移小于上限时
+  /// 会一直把板块列表重置回最小偏移，列表自己的 UIRefreshControl 永远拉不出来。子类在
+  /// main == 0 时放开列表，并让主表在顶部不回弹。类型标注仍是 JXPagingView，调用点不用改。
+  lazy var pagingView: JXPagingView = JXPagingListRefreshView(delegate: self, listContainerType: .scrollView)
   var sortType = 0
   var classifyId: String?
   var classifies: [TiebaForumClassify] = []
@@ -211,8 +225,20 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     if pagingBuilt, columnWidth > 0 {
       let height = pagingHeaderHeight(forWidth: columnWidth)
       if lastPagingHeaderHeight != height {
+        // 收拢态下页头高度变了（关注后多出等级行、动态字体、界面字号）：把主表重新钉到新上限。
+        // 不钉的话，JX 下一趟列表回调看到 main < max 会把列表甩回顶部；吧名片变矮时则是
+        // 板块栏往上漂进导航栏下面。
+        let main = pagingView.mainTableView
+        let oldMax = CGFloat(lastPagingCardHeight)
+        let wasCollapsed = oldMax > 0 && main.contentOffset.y >= oldMax - 0.5
         lastPagingHeaderHeight = height
+        lastPagingCardHeight = pagingCardHeight(forWidth: columnWidth)
         pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
+        let newMax = CGFloat(lastPagingCardHeight)
+        if wasCollapsed || main.contentOffset.y > newMax, main.contentOffset.y != newMax {
+          main.contentOffset.y = newMax
+        }
+        updatePagingHeaderAccessibility()
       }
     }
     if let stateHeader, columnWidth > 0 {

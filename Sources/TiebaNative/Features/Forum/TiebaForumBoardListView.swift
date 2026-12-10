@@ -10,7 +10,8 @@ import UIKit
 ///    collection view 交给 JXPagingView 做纵向手势联动；
 /// 2. 把列表事件/滚动回调按板块下标转发给吧页 VC；
 /// 3. 横滑落位（`listDidAppear`）时通知 VC 同步吸顶栏选中态与顶部页头；
-/// 4. 触顶继续下拉的手势（JXPagingView 原生只处理列表向下滚，不处理列表回拉）交给 VC。
+/// 4. 触顶继续下拉的兜底回调交给 VC（列表顶部下拉展开吧头现由 JXPagingListRefreshView
+///    配合主表同时识别的拖动手势原生完成；吧头完全展开（main == 0）后才轮到列表自己的下拉刷新）。
 ///
 /// 列表渲染、行测量、分页页键全部复用 `TiebaKindListContentView`，本文件不允许
 /// 出现任何行构造/布局逻辑（避免与吧页主列表出现两份实现）。
@@ -28,8 +29,9 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   var onScroll: ((Int, UIScrollView) -> Void)?
   /// 板块已经出现在可视区（横滑落位/程序化切换时触发）：VC 用来同步吸顶栏与首次加载。
   var onDidAppear: ((Int) -> Void)?
-  /// 列表在顶部继续下拉（JXPagingView 收拢页头后，列表自身仍会回弹）：
-  /// 交给 VC 把 mainTableView 往 0 搬，恢复吧头。
+  /// 列表在顶部继续下拉：只是兜底，交给 VC 在主表没被拖时把 mainTableView 往 0 搬、恢复吧头。
+  /// 正常路径由 JXPagingListRefreshView + 主表同时识别的拖动手势原生展开；吧头完全展开
+  /// （main == 0）后，列表自己的下拉刷新才开始起作用。
   var onOverscrollTop: ((Int, UIScrollView) -> Void)?
 
   /// JXPagingView 在 `pagingView(_:initListAtIndex:)` 里注入的滚动回调。

@@ -222,7 +222,12 @@ final class TiebaForumBoardsBarView: UIView {
       activeLens.isHidden = true
       return
     }
-    let y = (scrollView.bounds.height - Self.pillHeight) / 2
+    // 内层 scrollView 的 frame 要等 glassContainer 自己的布局趟才定：本视图 layoutSubviews 第一次跑到这里时
+    // 它还是 0 高，按钮于是被排在 y = 0（贴着胶囊上沿、下面空 12pt；2026-12-10 的截图与 hierarchy 里
+    // 按钮是 [122,156]、胶囊是 [122,168]），之后也没人再触发重排。scrollView 四边贴 glassContainer，
+    // 两者等高，没定下来时用后者的。
+    let containerHeight = max(scrollView.bounds.height, glassContainer.bounds.height)
+    let y = (containerHeight - Self.pillHeight) / 2
     var x = Self.horizontalPadding
     let font = Self.measureFont(selected: true)
     for (index, button) in buttons.enumerated() {
@@ -232,7 +237,7 @@ final class TiebaForumBoardsBarView: UIView {
       x += width + Self.itemSpacing
     }
     let contentWidth = max(x - Self.itemSpacing + Self.horizontalPadding, scrollView.bounds.width)
-    scrollView.contentSize = CGSize(width: contentWidth, height: scrollView.bounds.height)
+    scrollView.contentSize = CGSize(width: contentWidth, height: containerHeight)
     activeLens.isHidden = false
     moveLens(to: selectedIndex, animated: animatedLens)
   }

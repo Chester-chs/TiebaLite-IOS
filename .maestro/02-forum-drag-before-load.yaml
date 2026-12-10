@@ -28,7 +28,7 @@ name: 02-forum-drag-before-load
 # 吧头出现（网络相关，可选：列表被拖过之后吧头可能已经收到导航栏后面去了）。
 - extendedWaitUntil:
     visible: "(?i)iphone吧"
-    timeout: 30000
+    timeout: 5000
     optional: true
 # 板块栏出现 = 板块表已到、默认板块的首屏请求已经发出（同一拍里挂上「正在加载」）。板块栏吸顶，
 # 不受上面拖动影响。必须等到它：否则下面几条「不可见」检查会在请求还没发出时空过。
@@ -53,3 +53,16 @@ name: 02-forum-drag-before-load
     end: "50%, 30%"
     duration: 300
 - takeScreenshot: 02-3-forum-scrolled
+# 收拢态：吧名片整块在栏下底色层后面并对无障碍隐藏（证据项，先 optional）。
+- assertNotVisible:
+    text: "(?s).*会员.*"
+    optional: true
+# 回拉：一直往下拉到吧名重新出现（收拢时它对无障碍隐藏，展开后才可见）。固定拉两下碰运气：
+# 列表滑得远就回不到顶，截图拍到的还是收拢态。证据项，先 optional。
+- scrollUntilVisible:
+    element:
+      text: "(?i)iphone吧"
+    direction: UP
+    timeout: 30000
+    optional: true
+- takeScreenshot: 02-4-forum-reexpanded

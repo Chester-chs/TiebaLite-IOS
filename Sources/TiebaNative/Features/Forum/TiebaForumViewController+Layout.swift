@@ -180,11 +180,25 @@ extension TiebaForumViewController {
 
   func applyInsets() {
     guard pagingBuilt else { return }
-    // 吧页通栏：pagingView 四边贴 view，安全区靠 mainTableView.contentInset 让出；
+    // 吧页通栏：pagingView 四边贴 view。安全区那段空白现在是分页页头的顶部空白
+    // （TiebaForumPagingHeaderHost），mainTableView.contentInset 完全交给 JX。
     // 吸顶栏用 pinSectionHeaderVerticalOffset 钉在安全区下沿（玻璃导航栏之下）。
-    let top = max(0, view.safeAreaInsets.top)
-    pagingView.mainTableView.contentInset.top = top
-    pagingView.pinSectionHeaderVerticalOffset = Int(top.rounded())
+    // 向上取整：名片顶边绝不能有零点几 pt 藏在栏下面。
+    let top = Int(max(0, (view.safeAreaInsets.top - 0.01).rounded(.up)))
+    if pagingTopInset != top {
+      pagingTopInset = top
+      pagingView.pinSectionHeaderVerticalOffset = top
+      pagingHeaderHost?.setTopPad(CGFloat(top))
+      // 行高 = bounds − 板块栏 − 吸顶偏移，而 JX 只在 frame 变化时 reload：吸顶偏移变了自己 reload 一次。
+      pagingView.mainTableView.reloadData()
+      // 让 viewDidLayoutSubviews 发现新的页头高（含顶部空白）并改 tableHeaderView 的高。
+      view.setNeedsLayout()
+    }
+    // 底色层高度恰好等于吸顶偏移：它的下沿就是板块栏吸住的那条线，也是收拢后名片底部细线所在。
+    if let backdrop = pagingBandBackdrop {
+      let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: CGFloat(top))
+      if backdrop.frame != frame { backdrop.frame = frame }
+    }
     for board in boardLists.values {
       board.content.contentInsetTop = 0
       board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
@@ -213,6 +227,7 @@ extension TiebaForumViewController {
     if pagingBuilt {
       pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
       pagingView.backgroundColor = TiebaListAppearance.pageBackground
+      pagingBandBackdrop?.backgroundColor = TiebaListAppearance.pageBackground
     }
     stateHeader?.applyPalette(palette)
   }

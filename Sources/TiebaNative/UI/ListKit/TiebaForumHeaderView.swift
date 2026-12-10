@@ -151,7 +151,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 通栏：左右不留白，内容按 16pt 栅格由 cardStack 对齐（style.txt：撤掉浮动卡片
     // 的 10pt 错位外框，页头与列表同一列）。
     root.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
-    // 关键：页头挂在全屏列表顶部，"安全区顶部"那段空白由 contentInset.top 承担。
+    // 关键：页头挂在全屏列表顶部，"安全区顶部"那段空白由页头外面提供（分页模式：
+    // TiebaForumPagingHeaderHost 的顶部空白；空态：宿主直接贴安全区）。
     // 不关这个开关，栈的 layoutMargins.top(0) 会被自动抬进安全区（实测 +59pt），
     // 测量趟与布局趟拿到的安全区不同就出现幻影高度差——差额被 .fill 栈分给某一行，
     // 表现成"排序按钮/等级进度条上下多出一片空白"（用户 2026-09-18 报）。

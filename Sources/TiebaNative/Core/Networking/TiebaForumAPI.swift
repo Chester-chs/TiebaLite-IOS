@@ -801,7 +801,17 @@ extension TiebaForumAPI {
     } else {
       authorId = ""
     }
-    let author: Tieba_User? = thread.hasAuthor ? thread.author : userMap[authorId]
+    // 服务端现在给每条帖子都带一个 author 壳（只有扩展字段，没有 id / 昵称 / 头像；2026-12-10 实测
+    // iphone 吧 15 条全是这样），真正的作者资料在 user_list 里，按 author_id 对。原先「帖子带 author
+    // 就用它」拿到的是空昵称，吧内列表的发帖人于是全显示成「吧友」+ 占位头像。
+    // 内嵌的那份没有内容时改用 user_list 的。
+    let embedded: Tieba_User? = thread.hasAuthor ? thread.author : nil
+    let author: Tieba_User? = {
+      if let embedded, embedded.id != 0 || !embedded.name.isEmpty || !embedded.nameShow.isEmpty {
+        return embedded
+      }
+      return userMap[authorId] ?? embedded
+    }()
     let authorName = author?.name ?? ""
     let authorNameShow: String = {
       if let show = author?.nameShow, !show.isEmpty { return show }

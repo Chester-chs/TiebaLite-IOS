@@ -37,6 +37,12 @@
 | 自测 | `.github/workflows/selftest.yml` + `.maestro/`：推送到 quality-filter（App 代码或自测脚本有变化）即在模拟器上跑 7 条主流程并逐步截图；之后单独跑 `.maestro/crash/08-crash-recorder.yaml` 故意闪退一次验证记录链路。意外闪退或流程失败 → 判失败，不发版 |
 | 自测不再卡死 | Maestro 2.13 每条流程收尾都 `simctl spawn … log show` 扫一遍模拟器日志找闪退，自带的 30 秒超时在 `readText()` 之后才生效（上游 main 仍如此）；CI 上推送服务 apsd 每秒刷上千行日志，扫一次几分钟、越来越久，曾卡满整步超时。工作流里放了一个 `xcrun` 垫片只给这一种调用加 60 秒上限，并尽量停掉模拟器的 apsd。第 4 条流程改为从热榜进帖 |
 | 吧页不再一片空白 | 分页就绪后吧页不用全屏状态页，而列表一条没有时页脚（转圈 / 重试）不显示 → 首屏加载中、没帖子、加载失败都是同一片空白。`TiebaForumBoardListView` 加贴顶提示层：首屏加载转圈、「这个板块暂时没有帖子 + 刷新」、「帖子都被过滤掉了」、「加载失败 + 原因 + 重试」；没帖子 / 失败各记一条足迹（板块名 + 条数或错误码，不记吧名与错误文案）。`handleListEvent(_:boardIndex:)` 换板块时补上行缓存作废（上游遗漏：版本串里没有板块下标，事件早于落位回调时会拿到上一个板块的行） |
+| 进吧看不到帖子（根因） | 服务端 `nav_tab_info` 给「最新」「热门」「吧主推荐」这些非通用板块（`is_general_tab = 0`）发的 `tab_id` 不是 0，上游 `TiebaForumBoards.makeBoard` 只在 `tab_id == 0` 时走 `frs/page`，其余都走 `generalTabList`；后者对非通用板块恒回 12 字节的空列表，默认板块永远没帖子。现在非通用板块一律走 `frs/page`（标题 / `tab_type` 13 热门、14 最新；「吧主推荐」= 精品区），认不出的（如「话题」）不展示；`TiebaForumBoardAPI.page` 真正带上生效排序与精品分类。用与 App 相同的匿名请求在英国家宽和 GitHub 机房都验证过 |
+| 吧内发帖人全是「吧友」 | `frs/page` 每条帖子带一个只有扩展字段的 `author` 壳，真正的昵称 / 头像在 `user_list`（按 `author_id` 对）。`TiebaForumAPI.typedThread` 原先「有 author 就用它」，现在内嵌的没内容时改用 `user_list` |
+| 吧头压在状态栏 / 导航栏后面 | 原先把安全区顶写进 `mainTableView.contentInset`，而 JXPagingView 的收拢上限 = 页头高 − 吸顶偏移（110 − 122 = −12，为负），且 JX 自己也改写 contentInset ⇒ 一进吧吧名片就被钉在栏后面。现在安全区那段空白算进页头（`TiebaForumPagingHeaderHost` 的顶部空白），本页不再写 contentInset；分页器换成上游的 `JXPagingListRefreshView`（吧头展开后列表才能下拉刷新）；`[0, 吸顶偏移)` 铺一层页面底色，收拢时吧名片在栏下沿被切掉；完全收拢时对无障碍隐藏 |
+| 板块栏按钮贴顶 | `TiebaForumBoardsBarView.layoutButtons` 在内层 scrollView 还没布局（0 高）时算纵向位置，按钮被排到 y = 0；改用 glassContainer 的高 |
+| 图标 | 换成贴吧气泡样式（紫色气泡 + 粉 / 青错位描边 + 白色「贴」），浅色 / 深色 / 着色各一张，关于页与灵动岛同步 |
+| dSYM 真正产出 | `--apple_generate_dsym` 只是开关，要 `--output_groups=+dsyms` 才生成；必须先建 `//:App` 再建 `//:AppStripped`（`bazel-bin` 跟最后一次顶层目标走）；zip 不能带 `-y`（Bazel 输出里是符号链接） |
 
 ## 2.2.2 修复
 
