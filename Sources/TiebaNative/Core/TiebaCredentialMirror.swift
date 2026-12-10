@@ -59,7 +59,9 @@ enum TiebaCredentialMirror {
     state.withLock { state -> Bool in resolveEnabled(&state) }
   }
 
-  /// 用户拨开关。关 = 立刻删除副本。返回开关有没有改成。
+  /// 用户拨开关。关 = 立刻删除副本。
+  /// 返回 false：开关没改成；或者关是关了（之后不再读写副本），但副本文件这次没删干净——
+  /// 标记已经留下，下次启动会再删一次。实际状态以 isEnabled 为准。
   @discardableResult
   static func setEnabled(_ enabled: Bool) -> Bool {
     state.withLock { state -> Bool in
@@ -80,14 +82,13 @@ enum TiebaCredentialMirror {
         return false
       }
       state.enabled = enabled
-      if !enabled {
-        state.deletionGeneration &+= 1
-        _ = wipeFile()
-        state.entries = [:]
-        state.pendingRemovals = []
-        state.loaded = true
-      }
-      return true
+      guard !enabled else { return true }
+      state.deletionGeneration &+= 1
+      let wiped = wipeFile()
+      state.entries = [:]
+      state.pendingRemovals = []
+      state.loaded = true
+      return wiped
     }
   }
 

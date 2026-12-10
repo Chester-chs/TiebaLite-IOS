@@ -305,17 +305,25 @@ enum TiebaSettingsBackup {
     return pattern.range(of: nestedQuantifier, options: .regularExpression) == nil
   }
 
+  private struct ParsedPreference {
+    let kind: ValueKind
+    /// 只有数字才有。
+    var number: Double? = nil
+  }
+
   /// 偏好值的 JSON 类型（数字顺带给出数值）；不是合法 JSON（或是 null）→ nil。
-  private static func preferenceValue(of data: Data) -> (kind: ValueKind, number: Double?)? {
+  private static func preferenceValue(of data: Data) -> ParsedPreference? {
     guard
       let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     else { return nil }
     if let number = object as? NSNumber {
-      if CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() { return (ValueKind.bool, nil) }
-      return (ValueKind.number, number.doubleValue)
+      if CFGetTypeID(number as CFTypeRef) == CFBooleanGetTypeID() {
+        return ParsedPreference(kind: .bool)
+      }
+      return ParsedPreference(kind: .number, number: number.doubleValue)
     }
-    if object is NSString { return (ValueKind.string, nil) }
-    if object is [String: Any] || object is [Any] { return (ValueKind.container, nil) }
+    if object is NSString { return ParsedPreference(kind: .string) }
+    if object is [String: Any] || object is [Any] { return ParsedPreference(kind: .container) }
     return nil
   }
 

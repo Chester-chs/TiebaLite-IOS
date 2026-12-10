@@ -141,9 +141,12 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
 
   /// 文件选择器选完后是自己收起的：等它收完再弹确认框，
   /// 否则 UIKit 会以"这一页已经在展示别的页面"拒绝，确认框就不出现了。
-  private func afterDismissal(of picker: UIViewController, _ work: @escaping () -> Void) {
+  private func afterDismissal(
+    of picker: UIViewController, _ work: @escaping @MainActor @Sendable () -> Void
+  ) {
     if let coordinator = picker.transitionCoordinator {
-      _ = coordinator.animate(alongsideTransition: nil) { _ in work() }
+      // 返回 false = 这次转场不带动画、回调不会排进去：直接做。
+      if !coordinator.animate(alongsideTransition: nil, completion: { _ in work() }) { work() }
     } else if presentedViewController === picker {
       picker.dismiss(animated: true) { work() }
     } else {
@@ -195,16 +198,17 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
   /// 关：标记 + 立刻删除副本文件（TiebaCredentialMirror.setEnabled 里做）；
   /// 开：把现有登录状态补进副本。
   private func setMirror(enabled: Bool) {
-    guard TiebaCredentialMirror.setEnabled(enabled) else {
-      // 没改成：把开关拨回原位。
-      form.setValue(id: Self.mirrorRow, value: enabled ? "0" : "1")
+    if TiebaCredentialMirror.setEnabled(enabled) {
+      if enabled {
+        TiebaKeychain.seedMirror()
+        if TiebaSession.isLoggedIn { TiebaBackgroundSnapshot.shared.persist() }
+      }
+    } else {
+      // 没改成，或者关了但副本文件没删干净（下次启动会再删一次）。
       reportWriteFailure()
-      return
     }
-    if enabled {
-      TiebaKeychain.seedMirror()
-      if TiebaSession.isLoggedIn { TiebaBackgroundSnapshot.shared.persist() }
-    }
+    // 开关按实际状态重读，不按用户拨的方向猜。
+    form.setValue(id: Self.mirrorRow, value: TiebaCredentialMirror.isEnabled ? "1" : "0")
     reload()
   }
 

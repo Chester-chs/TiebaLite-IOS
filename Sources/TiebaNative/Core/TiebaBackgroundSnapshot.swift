@@ -335,14 +335,20 @@ final class TiebaBackgroundSnapshot: Sendable {
     // 只有 Keychain 明确说"没有这一项"才写回去：暂时读不了时那一项可能还在，不能拿副本盖它。
     guard status == errSecItemNotFound else { return data }
     // 写 Keychain 的约定是持 persistLock；本方法只被 load() 在取锁之前调用，这里取不会重入。
-    // 等锁期间别处（登录、刷新 tbs）可能已经写进了更新的快照：拿到锁后再看一眼，
-    // 有新的就用新的，仍然没有才把副本写回去。
-    return persistLock.withLock { _ -> Data in
+    // 等锁期间别处可能已经动过快照，拿到锁后两边都重看一眼：
+    //   - Keychain 里有了更新的（登录、刷新 tbs）→ 用新的；
+    //   - 副本里那一项没了（退出登录）→ 按"没有"返回，不把旧凭据写回去；
+    //   - 都没变 → 把副本写回 Keychain。
+    return persistLock.withLock { _ -> Data? in
       var again: CFTypeRef?
       let recheck = SecItemCopyMatching(query as CFDictionary, &again)
       if recheck == errSecSuccess, let fresh = again as? Data { return fresh }
-      if recheck == errSecItemNotFound { writeKeychain(data) }
-      return data
+      guard
+        let current = TiebaCredentialMirror.value(for: TiebaCredentialMirror.snapshotKey),
+        let currentData = Data(base64Encoded: current)
+      else { return nil }
+      if recheck == errSecItemNotFound { writeKeychain(currentData) }
+      return currentData
     }
   }
 
