@@ -31,6 +31,9 @@
 | 设置备份与恢复 | `Core/TiebaSettingsBackup.swift` + `Features/Settings/TiebaBackupSettingsViewController.swift`：导出 / 导入 JSON（偏好、屏蔽词、屏蔽用户、反感吧）；不含登录凭据；导入逐项校验 |
 | 更新后保持登录 | `Core/TiebaCredentialMirror.swift`：登录凭据在 App 自己的目录里再存一份（系统文件保护、不进备份），Keychain 读不到时用它恢复；可关闭（开关是副本旁的标记文件，不是偏好，重置设置和导入备份都不改它）。接入点 `Core/TiebaKeychain.swift`、`Core/TiebaBackgroundSnapshot.swift`、`App/TiebaAppBootstrap.swift` |
 | 自测 | 04 增加楼中楼表单；05 走新的设置路径；新增 09（导出设置） |
+| 设置行说明小字 | `UI/Components/TiebaFormCells.swift`：补回 `config.secondaryText = row.subtitle`。上游 3aea0dc 调副标题字号时把这行赋值一并删了（字体 / 颜色 / 行数都还在），所有设置行的副标题都不显示；设置首页的摘要、备份页的状态都靠它 |
+| 备份导入的校验 | 键名前缀白名单 + 偏好键名敏感词黑名单；值必须是合法 JSON 且类型与本机同名键一致；数字有范围（`cacheMaxSizeMb` 等单独登记，其余 ±1e12）；屏蔽词 / 屏蔽用户 / 反感吧要能解成各自结构且 id 与键名逐字节一致；导入的正则屏蔽词要能编译且不是嵌套量词；文件最多读 4 MB |
+| CI 装 bazelisk | `selftest.yml`、`build-ipa.yml`：运行机已有 `bazel` 就不再 `brew install bazelisk`。Homebrew 不再给 Intel 机器提供预编译包，无条件安装 = 现场从源码编 go 再联网拉依赖，网络一抖整步失败（2026-12-11 实际发生） |
 
 ## 2.2.3 闪退记录 + 自测
 
