@@ -94,12 +94,9 @@ final class TiebaThreadFloatingBar: UIView {
 
   var onAction: ((Action) -> Void)?
 
-  /// 浮动栏是 chrome：iOS 26 直接走系统 `.regular` 液态玻璃（材质自带自适应底色与
-  /// 边缘高光，`isInteractive` 由 makeEffect 打开），**不再叠卡片色 tint、不再画
-  /// 手写黑投影**（style.txt:161-182 / 232-248：悬浮件零手工白边与黑投影）。
-  /// 材质只在 init 建一次，滚动路径绝不新建 UIVisualEffectView / mask / shadow。
-  /// iOS 27 白底立体悬浮胶囊：纯白底 + 0.5pt 高光边 + shadowPath 柔和阴影（零 120Hz 实时模糊耗电）。
-  private let glass = UIView()
+  /// 四个按钮共用一层常规玻璃。按压反馈留给各自的按钮，避免整条胶囊一起形变。
+  /// 工厂负责旧系统和降低透明度的回退，滚动和更新计数时复用同一个视图。
+  private let glass = TiebaGlassContainerView.makeEffect()
   private static let cornerRadius: CGFloat = 27
   private static let agreeSymbolConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
   private static let heartFillIcon = UIImage(systemName: "heart.fill", withConfiguration: agreeSymbolConfig)
@@ -116,7 +113,6 @@ final class TiebaThreadFloatingBar: UIView {
   private let agreeHighlight = UIView()
   private let collectHighlight = UIView()
   private let buttonStack = UIStackView()
-  private var palette: TiebaFeedRowPalette = .default
   /// 只在真正变化时播选中弹簧；每次数据落地/主题重配不重复起动画。
   private var observedHasAgree: Bool?
   private var observedIsCollected: Bool?
@@ -130,7 +126,6 @@ final class TiebaThreadFloatingBar: UIView {
     super.init(frame: frame)
     // 玻璃自裁圆角（子视图都在界内）；没有投影，宿主层不需要 shadowPath。
     clipsToBounds = false
-    glass.isUserInteractionEnabled = false
     glass.clipsToBounds = true
     glass.layer.cornerRadius = TiebaThreadFloatingBar.cornerRadius
     glass.layer.cornerCurve = .continuous
@@ -139,7 +134,7 @@ final class TiebaThreadFloatingBar: UIView {
       highlight.isUserInteractionEnabled = false
       highlight.isHidden = true
       highlight.layer.cornerCurve = .continuous
-      addSubview(highlight)
+      glass.contentView.addSubview(highlight)
     }
     // 四个按钮等宽排布（原手摆 frame 的等价）：fillEqually 的槽心 = 原 itemWidth 槽心，
     // 高度锁 44 后垂直居中，图标位置与手摆完全一致。
@@ -150,16 +145,18 @@ final class TiebaThreadFloatingBar: UIView {
       button.heightAnchor.constraint(equalToConstant: 44).isActive = true
       buttonStack.addArrangedSubview(button)
     }
-    addSubview(buttonStack)
+    glass.contentView.addSubview(buttonStack)
     agreeIcon.contentMode = .scaleAspectFit
     agreeIcon.isUserInteractionEnabled = false
-    addSubview(agreeIcon)
+    glass.contentView.addSubview(agreeIcon)
     // 帖子详情的点赞数（正文级）：固定 12pt 等宽数字，与心形图标水平并排（♡ 128）。
     // 固定字号是刻意的：计数只是数量级提示，不随 Dynamic Type 放大去挤占 54pt 胶囊。
     agreeCount.font = TiebaFont.with(size: 12, weight: .semibold, traits: .monospacedNumbers)
     agreeCount.textAlignment = .center
     agreeCount.isUserInteractionEnabled = false
-    addSubview(agreeCount)
+    // 点赞按钮会朗读完整数字，避免读屏再单独朗读一次缩略计数。
+    agreeCount.isAccessibilityElement = false
+    glass.contentView.addSubview(agreeCount)
     copyButton.addTarget(self, action: #selector(handleCopy), for: .touchUpInside)
     agreeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
     collectButton.addTarget(self, action: #selector(handleCollect), for: .touchUpInside)
@@ -183,18 +180,11 @@ final class TiebaThreadFloatingBar: UIView {
     observedHasAgree = hasAgree
     observedIsCollected = isCollected
     observedZanNum = zanNum
-    self.palette = palette
-    let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
-    let surfaceTraits = UITraitCollection(traitsFrom: [
-      traitCollection,
-      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
-    ])
-    TiebaGlassContainerView.applyTactileSurface(
-      to: glass,
-      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
-      elevation: .floatingBar,
-      traits: surfaceTraits
-    )
+    // 手动夜间主题优先，退出时恢复跟随窗口，连同玻璃内的图标和计数一起更新。
+    let style: UIUserInterfaceStyle = palette.isNight ? .dark : .unspecified
+    if glass.overrideUserInterfaceStyle != style {
+      glass.overrideUserInterfaceStyle = style
+    }
     agreeIcon.image = hasAgree ? Self.heartFillIcon : Self.heartIcon
     agreeIcon.tintColor = hasAgree ? palette.liked : palette.text
     agreeHighlight.backgroundColor = palette.liked.withAlphaComponent(0.12)
@@ -207,7 +197,8 @@ final class TiebaThreadFloatingBar: UIView {
     moreButton.tintColor = palette.text
     agreeCount.font = TiebaFont.tabular(agreeCount.font)
     agreeCount.text = zanNum > 0 ? TiebaForumFormat.count(zanNum) : ""
-    agreeCount.textColor = TiebaAccessibleColors.metadata
+    // 玻璃下可能滚过深浅混杂的图片，小字号计数和图标保持同等可读性。
+    agreeCount.textColor = palette.text
     // 四颗主操作键此前都没有名字：读屏只能念出无名「按钮」，点赞态又画在非交互的图标/计数上。
     // 标题随状态走，点赞/收藏另加 .selected 与计数值，读屏才拿得到当前态。
     copyButton.accessibilityLabel = "复制链接"
@@ -300,8 +291,9 @@ final class TiebaThreadFloatingBar: UIView {
   /// 浮条只让四颗按钮吃触摸，圆角/空白区域穿透给列表滚动；避免 chrome 边缘
   /// 形成一条看不见的 54pt 死带。
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    let hit = super.hitTest(point, with: event)
-    if hit === self || hit === buttonStack || hit === glass {
+    guard let hit = super.hitTest(point, with: event),
+      hit !== buttonStack, hit.isDescendant(of: buttonStack)
+    else {
       return nil
     }
     return hit
@@ -310,19 +302,8 @@ final class TiebaThreadFloatingBar: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds
-    let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
-    let surfaceTraits = UITraitCollection(traitsFrom: [
-      traitCollection,
-      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
-    ])
-    TiebaGlassContainerView.applyTactileSurface(
-      to: glass,
-      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
-      elevation: .floatingBar,
-      traits: surfaceTraits
-    )
     // 先让 stack 落位：下面 layoutAgreeContent 读的是 agreeButton.frame（箭头/计数）。
-    buttonStack.frame = bounds
+    buttonStack.frame = glass.bounds
     buttonStack.layoutIfNeeded()
     layoutSelectionHighlights()
     layoutAgreeContent()

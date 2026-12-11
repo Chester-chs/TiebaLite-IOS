@@ -104,19 +104,20 @@ extension TiebaForumViewController {
   }
 
   func applyFabConfiguration() {
-    // style.txt：iOS 26 起原生 prominentGlass 圆钮（50×50，不再手写缩放/阴影）；
-    // 17 上退回既有玻璃档，无材质差异。
-    var config: UIButton.Configuration = if #available(iOS 26.0, *) {
-      .prominentGlass()
+    // 强调玻璃用 tint 作底色，让系统配前景。两者都用正文色会出现黑底黑箭头。
+    var config: UIButton.Configuration
+    if #available(iOS 26.0, *) {
+      fab.tintColor = TiebaChromeTheme.current.tint
+      config = .prominentGlass()
     } else {
-      .gray()
+      fab.tintColor = .label
+      config = .gray()
     }
     config.cornerStyle = .capsule
     config.image = UIImage(
       systemName: fabFunction == "back_to_top" ? "arrow.up" : "arrow.clockwise",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
     )
-    config.baseForegroundColor = TiebaSimpleRowPalette.default.base.text
     fab.configuration = config
     fab.accessibilityLabel = fabFunction == "back_to_top" ? "回到顶部" : "刷新"
     fab.accessibilityHint = fabFunction == "back_to_top" ? "双击回到列表顶部" : "双击刷新当前分段"

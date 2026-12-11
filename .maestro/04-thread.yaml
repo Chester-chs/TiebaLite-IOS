@@ -23,10 +23,25 @@ name: 04-thread
 - tapOn:
     text: "只看楼主"
     optional: true
+# 标题不变，且短暂提示也叫「只看楼主」。等按钮选中后再拍，不能只等同名文字。
+# 网络慢或系统只暴露标题子节点时不阻断流程，以截图和命令记录共同判断。
+- extendedWaitUntil:
+    visible:
+      text: "只看楼主.*|已开启"
+      selected: true
+    timeout: 5000
+    optional: true
 - takeScreenshot: 04-2-thread-only-lz
 - tapOn:
     text: "只看楼主"
     optional: true
+- extendedWaitUntil:
+    notVisible:
+      text: "只看楼主.*|已开启"
+      selected: true
+    timeout: 5000
+    optional: true
+- takeScreenshot: 04-2b-thread-all-replies
 - swipe:
     start: "50%, 80%"
     end: "50%, 25%"
@@ -40,12 +55,17 @@ name: 04-thread
 # 热帖基本都有楼中楼，但不保证这几屏里就有：找不到就跳过（optional），以截图为准。
 - scrollUntilVisible:
     element:
-      text: "查看.*条回复"
+      text: "查看.*条回复|查看楼中楼，共[0-9]+条"
     direction: DOWN
     timeout: 20000
     optional: true
 - tapOn:
-    text: "查看.*条回复"
+    text: "查看.*条回复|查看楼中楼，共[0-9]+条"
+    optional: true
+# 原帖也有「全部回复」，额外核对楼中楼专属导航按钮。
+- extendedWaitUntil:
+    visible: "刷新回复"
+    timeout: 5000
     optional: true
 - extendedWaitUntil:
     visible: "全部回复.*"
@@ -54,5 +74,13 @@ name: 04-thread
 - takeScreenshot: 04-4-subposts-sheet
 - tapOn:
     text: "关闭"
+    optional: true
+- extendedWaitUntil:
+    notVisible: "刷新回复"
+    timeout: 5000
+    optional: true
+- extendedWaitUntil:
+    visible: "查看.*条回复|查看楼中楼，共[0-9]+条"
+    timeout: 5000
     optional: true
 - takeScreenshot: 04-5-after-close

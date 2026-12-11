@@ -171,7 +171,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 改后行为：骨架顶部留 8pt（左右 0，行卡自带 marginH），与 ExploreFeed 同口径。
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateHeaderHost.isHidden = true
-    fab.tintColor = TiebaSimpleRowPalette.default.base.text
     for subview in [list, stateHeaderHost, stateView, fab] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)

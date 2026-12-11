@@ -24,8 +24,7 @@
 //   1. 上游额外挂了 EffectSettingsContainerView（swizzle 私有 UISDFBackdropView 的
 //      backdropLayer:didChangeLuma: 压玻璃亮度）——**不移植**：报告 37 A8 已把"碰系统件外观就付私有债"
 //      升级为团队规则，替代品是 UIGlassEffect.tintColor + overrideUserInterfaceStyle（本仓已在用）。
-//   2. 上游的 useCustomGlassImpl / legacyView 分支是"iOS 26 以下自绘玻璃"那条路；本仓部署底线
-//      iOS 26 ⇒ 只留系统玻璃一条路（判据③：不留第二实现）。
+//   2. iOS 26 起用系统玻璃，旧系统用系统材质，不引入自绘折射引擎。
 //   3. 上游用 ContainedViewLayoutTransition 摆 frame；本仓这里是普通 UIView，直接设 frame/约束。
 //
 // 并发：UIView 子类天然 @MainActor。
@@ -120,7 +119,7 @@ extension TiebaGlassContainerView {
   /// 装配一块系统玻璃。
   /// - Parameters:
   ///   - tint: 染色（`.regular` 材质上的淡染）。
-  ///   - clear: true = `.clear` 材质（白底玻璃/浮层按钮），false = `.regular`。
+  ///   - clear: 照片等媒体上可选清透样式，文字背景上保留常规样式。
   ///   - interactive: **只有"可点击的玻璃面"才传 true**（分段控件背景、药丸按钮的玻璃面、
   ///     导航浮层等）：iOS 26 会给它挂系统级的触摸光学响应（与手指位置相关）。
   ///     列表行、纯背景背板、遮罩、toast 一律保持 false —— 它们本身不接收触摸，
@@ -131,33 +130,62 @@ extension TiebaGlassContainerView {
     clear: Bool = false,
     interactive: Bool = false
   ) -> UIVisualEffectView {
-    // 降级：UIGlassEffect 是 iOS 26 起。17/18 上用经典超薄材质模糊顶上（最接近的
-    // 旧观感，同 TiebaUpdateDialogViewController/TiebaSignService 的 17 配方）；
-    // 旧系统的 effect 没有 tintColor 入口，tint 改落在 contentView 底色上——
-    // 调用点拿到的仍是"带色的一层材质"，子视图挂载点（contentView）也不变。
-    // 降低透明度开启时不再走玻璃：系统会替我们降级，但叠了 tint 的玻璃降级后
-    // 仍可能半透（文字对比度不够）。直接给一层实心底色才是 W3C/Apple HIG 的正确回退。
-    if UIAccessibility.isReduceTransparencyEnabled {
-      let view = UIVisualEffectView(effect: nil)
-      view.contentView.backgroundColor = tint ?? .secondarySystemBackground
-      return view
+    TiebaGlassSurfaceView(tint: tint, clear: clear, interactive: interactive)
+  }
+}
+
+/// 只切换材质，保留 contentView、约束和正在操作的控件。滚动和布局不重建效果。
+private final class TiebaGlassSurfaceView: UIVisualEffectView {
+  private let glassTint: UIColor?
+  private let prefersClearGlass: Bool
+  private let respondsToTouch: Bool
+  private var usesSolidBackground: Bool?
+
+  init(tint: UIColor?, clear: Bool, interactive: Bool) {
+    glassTint = tint
+    prefersClearGlass = clear
+    respondsToTouch = interactive
+    super.init(effect: nil)
+    refreshMaterial()
+    for name in [
+      UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      UIApplication.didBecomeActiveNotification,
+    ] {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(accessibilityDidChange(_:)), name: name, object: nil
+      )
     }
-    if #available(iOS 26.0, *) {
-      // 原生液态玻璃：材质(.regular/.clear) + tintColor 染色就够了。
-      // 旧实现另叠 0.5pt 白描边 + 乳白 tint 两层「手绘高光」——和系统玻璃自带的
-      // 边缘折射/内阴影三重叠加，观感变成「磨砂塑料卡片」，正是报告里被点名的
-      // "双层叠加"。现在只保留系统这一层；阴影由调用方按需 applySoftShadow 给一层。
-      let effect = UIGlassEffect(style: clear ? .clear : .regular)
-      if let tint { effect.tintColor = tint }
-      // 系统交互反馈：只有可点击的玻璃面才打开（见 interactive 参数文档）。
-      // 打开后系统会随触摸做与手指位置相关的光学响应，不再需要
-      // TiebaGlassTouchEffect 那套 20pt 橡胶拉伸模拟（iOS 26+ 已整体下线）。
-      effect.isInteractive = interactive
-      return UIVisualEffectView(effect: effect)
+    registerForTraitChanges([UITraitAccessibilityContrast.self]) {
+      (surface: TiebaGlassSurfaceView, _: UITraitCollection) in
+      surface.refreshMaterial()
     }
-    let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    if let tint { view.contentView.backgroundColor = tint }
-    return view
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  @objc private func accessibilityDidChange(_ notification: Notification) {
+    refreshMaterial()
+  }
+
+  private func refreshMaterial() {
+    let solid = UIAccessibility.isReduceTransparencyEnabled || traitCollection.accessibilityContrast == .high
+    guard solid != usesSolidBackground else { return }
+    usesSolidBackground = solid
+    if solid {
+      // 照片上的白字需要深底，不能把原本半透明的染色直接当成实色。
+      effect = nil
+      contentView.backgroundColor = glassTint?.withAlphaComponent(1) ?? .secondarySystemBackground
+    } else if #available(iOS 26.0, *) {
+      let glass = UIGlassEffect(style: prefersClearGlass ? .clear : .regular)
+      glass.tintColor = glassTint
+      glass.isInteractive = respondsToTouch
+      contentView.backgroundColor = .clear
+      effect = glass
+    } else {
+      effect = UIBlurEffect(style: .systemUltraThinMaterial)
+      contentView.backgroundColor = glassTint
+    }
   }
 }
 
