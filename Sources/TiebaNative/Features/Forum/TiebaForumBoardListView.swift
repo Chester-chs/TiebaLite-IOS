@@ -42,9 +42,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 本板块的加载 / 空 / 错提示。分页就绪后吧页不再用全屏状态页（会盖住吧头和板块栏），
   /// 而列表一条都没有时连页脚（转圈、重试）都不显示 —— 不挂这一层，首屏加载中、拿不到帖子、
   /// 加载失败三种情况看上去都是同一片空白，也没有重试入口。贴顶放，不随列表滚动。
-  private let stateOverlay = UIContentUnavailableView(configuration: .empty())
-  /// 当前挂着的是哪种提示（见 showListState）。
-  private var stateKey: String?
+  private var listState: (key: String, overlay: UIContentUnavailableView)?
 
   init(boardIndex: Int) {
     self.boardIndex = boardIndex
@@ -58,9 +56,6 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       content.topAnchor.constraint(equalTo: topAnchor),
       content.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
-    stateOverlay.translatesAutoresizingMaskIntoConstraints = false
-    // 自身高度只装一次，和父视图的约束在提示出现时安装。
-    stateOverlay.heightAnchor.constraint(equalToConstant: 280).isActive = true
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
     content.onListEvent = { [weak self] event in
@@ -96,17 +91,23 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 挂一条提示（空 / 错，见 TiebaContentUnavailable）。`key` 相同且已在显示就不重设：
   /// 每次发布行都会重算提示，重设同一份配置会让转圈重新开始、按钮闪一下。
   func showListState(_ configuration: UIContentUnavailableConfiguration, key: String) {
-    guard stateKey != key else { return }
-    stateKey = key
-    stateOverlay.configuration = configuration
-    if stateOverlay.superview == nil {
-      addSubview(stateOverlay)
-      NSLayoutConstraint.activate([
-        stateOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-        stateOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
-        stateOverlay.topAnchor.constraint(equalTo: topAnchor, constant: 24),
-      ])
+    guard listState?.key != key else { return }
+    removeStateOverlay()
+    let overlay = UIContentUnavailableView(configuration: configuration)
+    if key == "loading" {
+      // 转圈与文字只读一次。空白和错误提示按系统默认逐项读，保留重试按钮。
+      overlay.isAccessibilityElement = true
+      overlay.accessibilityLabel = configuration.text
     }
+    overlay.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(overlay)
+    NSLayoutConstraint.activate([
+      overlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+      overlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+      overlay.topAnchor.constraint(equalTo: topAnchor, constant: 24),
+      overlay.heightAnchor.constraint(equalToConstant: 280),
+    ])
+    listState = (key, overlay)
     if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
   }
 
@@ -118,12 +119,20 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   }
 
   func hideListState() {
-    guard stateKey != nil else { return }
-    stateKey = nil
-    // 吸顶后仅设 isHidden 仍可能让读屏找到旧的「正在加载」。移出层级并释放旧的状态内容。
-    stateOverlay.removeFromSuperview()
-    stateOverlay.configuration = UIContentUnavailableConfiguration.empty()
+    guard listState != nil else { return }
+    removeStateOverlay()
     if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
+  }
+
+  private func removeStateOverlay() {
+    guard let overlay = listState?.overlay else { return }
+    // 分页器的外层单元格可能仍持有旧读屏节点。先撤掉可访问内容，再卸下提示并释放。
+    overlay.accessibilityElementsHidden = true
+    overlay.accessibilityLabel = nil
+    overlay.isAccessibilityElement = false
+    overlay.isHidden = true
+    overlay.removeFromSuperview()
+    listState = nil
   }
 
   /// 内层 collection view（JXPagingView 需要它做纵向滚动接管）。
