@@ -223,7 +223,10 @@ extension TiebaThreadViewController {
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
         let fingerprint = Self.postFingerprint(post)
         fingerprints[post.id] = fingerprint
-        identities.append(TiebaPostRowIdentity.make(post, fingerprint: fingerprint))
+        // 切换只看楼主或排序时，正文没变，主帖上的按钮却要跟着新模型重配。
+        // 页码仍走下方的局部刷新，普通回复的身份也保持不变。
+        let rowFingerprint = isMain ? "\(fingerprint)|toolbar:\(toolbarFingerprint)" : fingerprint
+        identities.append(TiebaPostRowIdentity.make(post, fingerprint: rowFingerprint))
         // 未变行复用：同一 id、行指纹相同、宽度与主贴工具栏未变 → 上一份模型
         // 原样复用（emoji 升级缓存/plan/测量全部继承，零重测）。
         if width == previousWidth,

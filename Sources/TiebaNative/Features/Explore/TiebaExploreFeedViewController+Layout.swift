@@ -56,7 +56,7 @@ extension TiebaExploreFeedViewController {
       return .empty(
         image: "square.grid.2x2",
         text: "关注的吧里暂时没有新帖",
-        secondary: "去「关注的吧」多关注几个吧，或到「推荐」看看",
+        secondary: "去「关注的吧」多关注几个吧，或长按「推荐」切换到系统推荐",
         retryTitle: "刷新"
       )
     }

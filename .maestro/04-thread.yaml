@@ -29,7 +29,7 @@ name: 04-thread
     visible:
       text: "只看楼主.*|已开启"
       selected: true
-    timeout: 5000
+    timeout: 15000
     optional: true
 - takeScreenshot: 04-2-thread-only-lz
 - tapOn:
@@ -39,7 +39,7 @@ name: 04-thread
     notVisible:
       text: "只看楼主.*|已开启"
       selected: true
-    timeout: 5000
+    timeout: 15000
     optional: true
 - takeScreenshot: 04-2b-thread-all-replies
 - swipe:

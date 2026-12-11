@@ -214,18 +214,22 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func applyAccount(animateStats: Bool) {
     let loggedIn = TiebaUserAPI.isLoggedIn
-    let hasProfile = loggedIn && Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) != nil
+    // 和顶部头像的跳转保持一致。只有当前账号的资料可用时才展示个人入口。
+    let uid = TiebaUserAPI.uid
+    let hasProfile = loggedIn && !uid.isEmpty && account?.uid == uid
     rows = buildRows(hasProfile: hasProfile)
 
-    let nameSource = Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) ?? "吧"
+    let displayName = hasProfile ? Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) : nil
+    let name = displayName ?? "贴吧用户"
+    let intro = hasProfile ? introText() : ""
     let quickActions = buildQuickActions(hasProfile: hasProfile)
 
     headerView.configure(
       loggedIn: loggedIn,
-      name: loggedIn ? (Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) ?? "贴吧用户") : "登录百度账号",
-      intro: loggedIn ? introText() : "同步关注的贴吧、一键签到与收藏夹",
-      avatarURL: loggedIn ? avatarURL() : "",
-      initial: String(nameSource.prefix(1)),
+      name: loggedIn ? name : "登录百度账号",
+      intro: loggedIn ? intro : "同步关注的贴吧、一键签到与收藏夹",
+      avatarURL: hasProfile ? avatarURL() : "",
+      initial: String(name.prefix(1)),
       stats: hasProfile ? statValues() : [],
       quickActions: quickActions,
       tint: TiebaChromeTheme.current.tint,
@@ -352,7 +356,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func handleStatTap(_ index: Int) {
-    guard TiebaUserAPI.isLoggedIn, let uid = Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) else { return }
+    let uid = TiebaUserAPI.uid
+    guard TiebaUserAPI.isLoggedIn, !uid.isEmpty, account?.uid == uid else { return }
     TiebaSceneHaptics.fire("press")
     switch index {
     case 0:
@@ -390,7 +395,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     case "history":
       TiebaNavigator.shared.navigate(.history())
     case "forums":
-      if TiebaUserAPI.isLoggedIn, let uid = Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) {
+      let uid = TiebaUserAPI.uid
+      if TiebaUserAPI.isLoggedIn, !uid.isEmpty, account?.uid == uid {
         TiebaNavigator.shared.navigate(.user(uid: uid, tab: "forums"))
       } else {
         TiebaNavigator.shared.navigate(.index)
@@ -791,7 +797,6 @@ private final class TiebaMyHeaderView: UIView {
     profilePill.layer.cornerRadius = 13
     profilePill.layer.cornerCurve = .continuous
     profilePill.isUserInteractionEnabled = false
-    profilePillLabel.text = "主页"
     profilePillLabel.font = TiebaSimpleText.font(size: 12, weight: .medium)
     profilePillLabel.textColor = .secondaryLabel
     profilePillLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -804,13 +809,16 @@ private final class TiebaMyHeaderView: UIView {
     profilePillChevron.translatesAutoresizingMaskIntoConstraints = false
     profilePill.addSubview(profilePillLabel)
     profilePill.addSubview(profilePillChevron)
+    // 游客状态下水平栈会把整颗胶囊压到零宽，给隐藏约束让位。
+    let pillTrailing = profilePillChevron.trailingAnchor.constraint(equalTo: profilePill.trailingAnchor, constant: -8)
+    pillTrailing.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       profilePill.heightAnchor.constraint(equalToConstant: 26),
       profilePillLabel.leadingAnchor.constraint(equalTo: profilePill.leadingAnchor, constant: 9),
       profilePillLabel.centerYAnchor.constraint(equalTo: profilePill.centerYAnchor),
       profilePillChevron.leadingAnchor.constraint(equalTo: profilePillLabel.trailingAnchor, constant: 2),
       profilePillChevron.widthAnchor.constraint(equalToConstant: 10),
-      profilePillChevron.trailingAnchor.constraint(equalTo: profilePill.trailingAnchor, constant: -8),
+      pillTrailing,
       profilePillChevron.centerYAnchor.constraint(equalTo: profilePill.centerYAnchor),
     ])
     profilePill.setContentHuggingPriority(.required, for: .horizontal)
@@ -862,9 +870,11 @@ private final class TiebaMyHeaderView: UIView {
         let sep = statSeparators[idx]
         sep.translatesAutoresizingMaskIntoConstraints = false
         sep.backgroundColor = UIColor.separator.withAlphaComponent(0.35)
+        let separatorHeight = sep.heightAnchor.constraint(equalToConstant: 20)
+        separatorHeight.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
           sep.widthAnchor.constraint(equalToConstant: 0.5),
-          sep.heightAnchor.constraint(equalToConstant: 20),
+          separatorHeight,
         ])
         statsContainer.addArrangedSubview(sep)
       }
@@ -981,6 +991,7 @@ private final class TiebaMyHeaderView: UIView {
     avatar.isHidden = !loggedIn
     avatarPlaceholder.isHidden = loggedIn
     profilePill.isHidden = !loggedIn
+    profilePillLabel.text = statTexts.isEmpty ? "账号" : "主页"
     profileTouchControl.isEnabled = loggedIn
 
     if loggedIn {
@@ -1054,7 +1065,7 @@ private final class TiebaMyHeaderView: UIView {
     profileTouchControl.isAccessibilityElement = loggedIn
     profileTouchControl.accessibilityTraits = .button
     profileTouchControl.accessibilityLabel = introText.isEmpty ? nameText : "\(nameText)，\(introText)"
-    profileTouchControl.accessibilityHint = loggedIn ? "打开个人主页" : nil
+    profileTouchControl.accessibilityHint = loggedIn ? (statTexts.isEmpty ? "打开账号管理" : "打开个人主页") : nil
   }
 
   @objc private func handleProfileTouchDown() {

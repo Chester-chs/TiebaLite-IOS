@@ -59,14 +59,8 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       content.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
     stateOverlay.translatesAutoresizingMaskIntoConstraints = false
-    stateOverlay.isHidden = true
-    addSubview(stateOverlay)
-    NSLayoutConstraint.activate([
-      stateOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stateOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
-      stateOverlay.topAnchor.constraint(equalTo: topAnchor, constant: 24),
-      stateOverlay.heightAnchor.constraint(equalToConstant: 280),
-    ])
+    // 自身高度只装一次，和父视图的约束在提示出现时安装。
+    stateOverlay.heightAnchor.constraint(equalToConstant: 280).isActive = true
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
     content.onListEvent = { [weak self] event in
@@ -102,10 +96,18 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 挂一条提示（空 / 错，见 TiebaContentUnavailable）。`key` 相同且已在显示就不重设：
   /// 每次发布行都会重算提示，重设同一份配置会让转圈重新开始、按钮闪一下。
   func showListState(_ configuration: UIContentUnavailableConfiguration, key: String) {
-    guard stateKey != key || stateOverlay.isHidden else { return }
+    guard stateKey != key else { return }
     stateKey = key
     stateOverlay.configuration = configuration
-    stateOverlay.isHidden = false
+    if stateOverlay.superview == nil {
+      addSubview(stateOverlay)
+      NSLayoutConstraint.activate([
+        stateOverlay.leadingAnchor.constraint(equalTo: leadingAnchor),
+        stateOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
+        stateOverlay.topAnchor.constraint(equalTo: topAnchor, constant: 24),
+      ])
+    }
+    if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
   }
 
   /// 首屏在拉、列表还一条没有时的转圈。
@@ -116,8 +118,12 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   }
 
   func hideListState() {
+    guard stateKey != nil else { return }
     stateKey = nil
-    stateOverlay.isHidden = true
+    // 吸顶后仅设 isHidden 仍可能让读屏找到旧的「正在加载」。移出层级并释放旧的状态内容。
+    stateOverlay.removeFromSuperview()
+    stateOverlay.configuration = UIContentUnavailableConfiguration.empty()
+    if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
   }
 
   /// 内层 collection view（JXPagingView 需要它做纵向滚动接管）。

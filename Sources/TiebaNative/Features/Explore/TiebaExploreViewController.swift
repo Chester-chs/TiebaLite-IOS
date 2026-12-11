@@ -255,6 +255,9 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     if replacingVisibleSource, let feed = next as? TiebaExploreFeedViewController {
       feed.handleFocus()
     }
+    if let feed = next as? TiebaExploreFeedViewController, feed.segment == .followed, !feed.isLoggedIn {
+      TiebaStatusPill.shared.show(message: "登录后可看关注动态，当前显示系统推荐", style: .info)
+    }
   }
 
   @objc private func handleSegmentChange() {
