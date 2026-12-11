@@ -164,6 +164,10 @@ final class TiebaFormRowCell: UITableViewCell {
     // 副标题：ListItem 的 supportingText / Toggle 的子 Text / Button 的说明。
     if row.kind == .link || row.kind == .toggle || row.kind == .button || row.kind == .confirm
       || row.kind == .menu || row.kind == .picker {
+      // 上游 3aea0dc 改字号时把这一行赋值一起删掉了，下面的字体 / 颜色 / 行数都在，
+      // 文字却没给——所有设置行的说明小字都不显示。.picker 没有副标题时是 .valueCell()，
+      // 给 nil 不影响（它的值文本由覆盖层自己画，见下）。
+      config.secondaryText = row.subtitle
       // 副标题 = footnote(13) + secondaryLabel，**最多 2 行**（iOS 27 高密度目标规范）：
       // 旧实现是 .body(17) —— 与主标题同号，设置页被撑成一面灰黑文字墙，行高也失控。
       config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .footnote)
