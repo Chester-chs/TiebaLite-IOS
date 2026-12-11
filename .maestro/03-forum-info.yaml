@@ -45,3 +45,45 @@ name: 03-forum-info
     end: "50%, 30%"
     duration: 300
 - takeScreenshot: 03-2-forum-info-scrolled
+# 吧信息页的头像只展示，返回吧页后才可点头像看大图。吧头未展开或只拿到占位数据时跳过。
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- runFlow:
+    when:
+      visible:
+        text: "(?i)iphone吧"
+        below:
+          text: "吧内搜索"
+        above:
+          text: "会员 *[1-9].*"
+    commands:
+      # 03-0 基准图中头像中心约在 (12%, 18%)。只点左侧头像，右侧是关注按钮。
+      - tapOn:
+          point: "12%, 18%"
+          optional: true
+      # 头像 URL 缺失时 App 不会打开查看器。用专属关闭钮确认进页，保存和分享只检查不点击。
+      - runFlow:
+          when:
+            visible: "关闭图片查看器"
+          commands:
+            - assertVisible:
+                text: "保存到相册"
+                optional: true
+            - assertVisible:
+                text: "分享图片"
+                optional: true
+            - takeScreenshot: 03-3-photo-browser
+            - tapOn:
+                text: "关闭图片查看器"
+                optional: true
+            - extendedWaitUntil:
+                notVisible: "关闭图片查看器"
+                timeout: 5000
+                optional: true
+            - extendedWaitUntil:
+                visible: "吧内搜索"
+                timeout: 5000
+                optional: true
+            - takeScreenshot: 03-4-after-photo

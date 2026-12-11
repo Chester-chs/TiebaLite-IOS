@@ -158,11 +158,12 @@ enum TiebaSettingsForm {
 enum TiebaToast {
   static func show(_ text: String, success: Bool = true) {
     guard let host = TiebaTopViewController.find() else { return }
-    let pill = TiebaPhotoBrowserPillView()
+    let pill = TiebaPhotoBrowserPillView(removeOnHide: true)
     pill.translatesAutoresizingMaskIntoConstraints = false
     host.view.addSubview(pill)
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: host.view.centerXAnchor),
+      pill.widthAnchor.constraint(lessThanOrEqualTo: host.view.safeAreaLayoutGuide.widthAnchor, constant: -24),
       pill.bottomAnchor.constraint(
         equalTo: host.view.safeAreaLayoutGuide.bottomAnchor,
         constant: -24

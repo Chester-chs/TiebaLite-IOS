@@ -395,11 +395,11 @@ private final class TiebaThreadStoreUndoBar: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 20
-    layer.cornerCurve = .continuous
-    clipsToBounds = true
-    // 液态玻璃底（与同批 FAB 的 .glass() 同材质；部署底线 iOS 26，恒可用）。
-    let glass = TiebaGlassContainerView.makeEffect(clear: true)
+    // 下面是文字列表，常规材质隔开两层文字。
+    let glass = TiebaGlassContainerView.makeEffect()
+    glass.layer.cornerRadius = 20
+    glass.layer.cornerCurve = .continuous
+    glass.clipsToBounds = true
     glass.translatesAutoresizingMaskIntoConstraints = false
     addSubview(glass)
     NSLayoutConstraint.activate([
@@ -419,12 +419,14 @@ private final class TiebaThreadStoreUndoBar: UIView {
     stack.alignment = .center
     stack.distribution = .equalSpacing
     stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
+    glass.contentView.addSubview(stack)
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+      button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
   }
 

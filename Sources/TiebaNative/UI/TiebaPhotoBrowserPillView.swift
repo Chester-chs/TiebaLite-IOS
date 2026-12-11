@@ -13,10 +13,9 @@ final class TiebaPhotoBrowserPillView: UIView {
   private static let progressHeight: CGFloat = 3
   private static let cornerRadius: CGFloat = 18
 
-  /// 玻璃底（部署底线 iOS 26，恒可用）。
-  private let glassBackground: UIVisualEffectView = {
-    return TiebaGlassContainerView.makeEffect(tint: UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 0.55), clear: true)
-  }()
+  private let glassBackground: UIVisualEffectView
+  private let removeOnHide: Bool
+  private var generation = 0
 
   /// 阴影用原生 layer.shadow*：形状在 layoutSubviews 里用 shadowPath 跟随，
   /// 不再烤九宫格图（自绘阴影图已删）。
@@ -28,14 +27,18 @@ final class TiebaPhotoBrowserPillView: UIView {
   /// 3pt 线性条，转圈与结果之间也没有过渡。
   /// 改后合成一个状态指示器：进行中是**确定进度环**（有 fraction 就画弧、没有就不确定转圈），
   /// 结果态是 0→1 的勾选描边（失败走 icon 态）。尺寸槽仍是 18pt，布局不变。
-  private let statusNode = TiebaStatusNode(foregroundColor: .white)
+  private let statusNode = TiebaStatusNode()
   private let label = UILabel()
   private let progressTrack = UIView()
   private let progressFill = UIView()
   private var progressFraction: Double?
   private var hideWorkItem: DispatchWorkItem?
 
-  init() {
+  init(overMedia: Bool = false, removeOnHide: Bool = false) {
+    self.removeOnHide = removeOnHide
+    // 只有看图时才透出照片。设置与列表的提示需要遮住下面的字。
+    let tint = UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 0.62)
+    glassBackground = TiebaGlassContainerView.makeEffect(tint: overMedia ? tint : nil, clear: overMedia)
     super.init(frame: .zero)
     glassBackground.isUserInteractionEnabled = false
     glassBackground.layer.cornerRadius = Self.cornerRadius
@@ -44,20 +47,26 @@ final class TiebaPhotoBrowserPillView: UIView {
     addSubview(glassBackground)
     layer.cornerRadius = Self.cornerRadius
     layer.cornerCurve = .continuous
-    // 阴影沿用旧观感参数：opacity 0.18 / radius 10 / offset (0,4)。shadowPath 在
-    // layoutSubviews 里按当前 bounds 重设，宽度随文案变、高度随进度条变也能跟上形状。
     layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = 0.18
-    layer.shadowRadius = 10
-    layer.shadowOffset = CGSize(width: 0, height: 4)
+    layer.shadowOpacity = 0.10
+    layer.shadowRadius = 6
+    layer.shadowOffset = CGSize(width: 0, height: 2)
     isUserInteractionEnabled = false
     isHidden = true
-    alpha = 0
 
+    let foreground: UIColor = overMedia ? .white : .label
+    statusNode.foregroundColor = foreground.resolvedColor(with: traitCollection)
+    if !overMedia {
+      registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+        (pill: TiebaPhotoBrowserPillView, _: UITraitCollection) in
+        // 进度环用 CGColor 绘制，需要在主题变化时重新解析颜色。
+        pill.statusNode.foregroundColor = UIColor.label.resolvedColor(with: pill.traitCollection)
+      }
+    }
     statusNode.isHidden = true
-    addSubview(statusNode)
+    glassBackground.contentView.addSubview(statusNode)
 
-    label.textColor = .white
+    label.textColor = foreground
     // Dynamic Type：与 TiebaStatusPill 同口径（UIFontMetrics 缩放 + 标签自动跟随字号档）。
     // 等宽数字：胶囊文案含"正在保存… 45%"这类进度读数和页码（"3 / 12"），等宽数字
     // 让逐帧变化的数字不抖动（tabular 会保留 Dynamic Type 的字体度量，不改变字号）。
@@ -66,15 +75,15 @@ final class TiebaPhotoBrowserPillView: UIView {
     label.numberOfLines = 1
     label.textAlignment = .center
     label.lineBreakMode = .byTruncatingTail
-    addSubview(label)
+    glassBackground.contentView.addSubview(label)
 
-    progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+    progressTrack.backgroundColor = foreground.withAlphaComponent(0.18)
     progressTrack.layer.cornerRadius = 1.5
     progressTrack.clipsToBounds = true
     progressTrack.isHidden = true
     progressTrack.addSubview(progressFill)
-    progressFill.backgroundColor = .white
-    addSubview(progressTrack)
+    progressFill.backgroundColor = foreground
+    glassBackground.contentView.addSubview(progressTrack)
   }
 
   required init?(coder: NSCoder) {
@@ -136,13 +145,17 @@ final class TiebaPhotoBrowserPillView: UIView {
     hideWorkItem = nil
     label.text = text
     statusNode.isHidden = false
-    // nil = 不确定进度（准备分享这类拿不到 fraction 的阶段）→ 自己转圈。
-    statusNode.setState(.progress(
-      value: progress.map { CGFloat(min(max($0, 0), 1)) },
-      cancelEnabled: false,
-      appearance: nil,
-      animateRotation: true
-    ))
+    // 进度未知时，关闭自转仍会留下弧长循环。减弱动态时直接显示静态沙漏。
+    if progress == nil && TiebaReduceMotion.isEnabled {
+      statusNode.setState(.icon(.systemImage("hourglass")), animated: false)
+    } else {
+      statusNode.setState(.progress(
+        value: progress.map { CGFloat(min(max($0, 0), 1)) },
+        cancelEnabled: false,
+        appearance: nil,
+        animateRotation: !TiebaReduceMotion.isEnabled
+      ))
+    }
     progressFraction = progress
     progressTrack.isHidden = (progress == nil)
     isHidden = false
@@ -151,24 +164,23 @@ final class TiebaPhotoBrowserPillView: UIView {
     playEntrance()
   }
 
-  /// B1 落地：进场不再是一条 0.18s 的纯淡入（所有属性一根曲线 —— 看起来像"贴纸"），
-  /// 而是**三条属性各走各的节奏**：透明度先到位、位移先快后慢、缩放最后收尾；
-  /// 三者共用同一个 duration，全部 .linear 播放（缓动在生成数组时就烘好了）。
-  /// 模型值保持终态（alpha 1 / identity），动画只作用于 presentation —— 与 TiebaEntrance 同一约定。
+  /// 只移动和缩放整颗胶囊，避免半透明祖先干扰玻璃采样。
   private func playEntrance() {
-    alpha = 1
+    generation &+= 1
+    for view in [label, statusNode, progressTrack] as [UIView] {
+      view.layer.removeAnimation(forKey: "opacity")
+      view.alpha = 1
+    }
     layer.removeAnimation(forKey: Self.entranceKey)
-    guard !UIAccessibility.isReduceMotionEnabled else { return }
+    guard !TiebaReduceMotion.isEnabled else { return }
     let duration = TiebaAnimationDuration.stateChange
     let count = 10
     let group = CAAnimationGroup()
-    let opacity = CAKeyframeAnimation(keyPath: "opacity")
-    opacity.values = TiebaBakedKeyframes.numbers(from: 0.0, to: 1.0, count: count, easing: .easeOutStrong)
     let translation = CAKeyframeAnimation(keyPath: "transform.translation.y")
     translation.values = TiebaBakedKeyframes.numbers(from: 8.0, to: 0.0, count: count, easing: .easeOut)
     let scale = CAKeyframeAnimation(keyPath: "transform.scale")
     scale.values = TiebaBakedKeyframes.numbers(from: 0.94, to: 1.0, count: count, easing: .easeInEaseOut)
-    group.animations = [opacity, translation, scale]
+    group.animations = [translation, scale]
     group.duration = duration
     // 模型值已经是终态，动画起播前用 backwards 填首帧 —— 避免"第一帧闪一下终态"。
     group.fillMode = .backwards
@@ -185,7 +197,7 @@ final class TiebaPhotoBrowserPillView: UIView {
       value: CGFloat(progressFraction ?? 0),
       cancelEnabled: false,
       appearance: nil,
-      animateRotation: true
+      animateRotation: !TiebaReduceMotion.isEnabled
     ))
     setNeedsLayout()
     invalidateIntrinsicContentSize()
@@ -214,10 +226,19 @@ final class TiebaPhotoBrowserPillView: UIView {
   func hide() {
     hideWorkItem?.cancel()
     hideWorkItem = nil
-    // 在途的进场关键帧必须先摘：否则淡出期间它还按自己的曲线写 opacity，会把淡出拉回去。
+    generation &+= 1
+    let hidingGeneration = generation
     layer.removeAnimation(forKey: Self.entranceKey)
-    TiebaAnimation.animate(duration: 0.18, animations: { self.alpha = 0 }) { _ in
+    TiebaAnimation.animate(duration: 0.18, animations: {
+      self.statusNode.alpha = 0
+      self.label.alpha = 0
+      self.progressTrack.alpha = 0
+    }) { _ in
+      guard self.generation == hidingGeneration else { return }
       self.isHidden = true
+      // 可复用胶囊仍在窗口上，单纯隐藏不会停止进度环的图层动画。
+      self.statusNode.setState(.none, animated: false)
+      if self.removeOnHide { self.removeFromSuperview() }
     }
   }
 }

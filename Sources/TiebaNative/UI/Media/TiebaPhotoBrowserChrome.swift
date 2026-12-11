@@ -1,5 +1,4 @@
 // 从 TiebaPhotoBrowser.swift 拆出（H10 千行文件拆分）：动作控制器 + 页码药丸。
-// 纯搬运：整类型逐字搬走。
 
 import JXPhotoBrowser
 import Nuke
@@ -18,9 +17,11 @@ final class TiebaPhotoBrowserActionController {
   /// TiebaNavBarChrome 184 同源问题）。assumeIsolated 成立的依据：本控制器只随
   /// 会话构造，而会话只在主线程建（TiebaPhotoBrowser.present 内部对自己切主，
   /// 见文件头"展示入口全部可从任意线程调用"）——真被后台构造会立刻 trap。
-  private let pill = MainActor.assumeIsolated { TiebaPhotoBrowserPillView() }
+  private let pill = MainActor.assumeIsolated { TiebaPhotoBrowserPillView(overMedia: true) }
   private var isSaving = false
   private var isSharing = false
+  // 保存和分享可以并行。共用的进度条优先展示分享，结束后恢复尚未完成的保存进度。
+  private var saveProgress: Double = 0
   /// 动作进行中自持：查看器被关闭（会话释放）时保存/分享不半路丢失。
   private var selfRetain: TiebaPhotoBrowserActionController?
 
@@ -78,11 +79,14 @@ final class TiebaPhotoBrowserActionController {
     guard !isSaving else { return }
     isSaving = true
     retainWhileBusy()
-    pill.show(text: "正在保存…", progress: 0)
+    saveProgress = 0
+    if !isSharing { pill.show(text: "正在保存…", progress: saveProgress) }
     TiebaPhotoBrowserImageLoader.data(
       url,
       progress: { [weak self] fraction in
-        self?.pill.update(progress: fraction)
+        guard let self, self.isSaving else { return }
+        self.saveProgress = fraction
+        if !self.isSharing { self.pill.update(progress: fraction) }
       },
       completion: { [weak self] result in
         guard let self else { return }
@@ -92,23 +96,22 @@ final class TiebaPhotoBrowserActionController {
             guard let self else { return }
             self.isSaving = false
             self.releaseWhenIdle()
+            if !self.isSharing { self.pill.hide() }
             switch result {
             case .success:
               // 旧查看器 hapticForScene('action-success') → 场景触觉统一入口
               // （档位/波形吃用户的 hapticsSceneStyles 覆盖，与其它页面同一套语义）。
               TiebaSceneHaptics.fire("action-success")
               // 结果提示统一走全局状态胶囊（底部 pill 只负责保存进度）。
-              self.pill.hide()
               TiebaStatusPill.shared.show(message: "保存成功", style: .success)
             case .failure(let error):
-              self.pill.hide()
               self.handleSaveFailure(error)
             }
           }
         case .failure(let error):
           self.isSaving = false
           self.releaseWhenIdle()
-          self.pill.hide()
+          if !self.isSharing { self.pill.hide() }
           self.handleSaveFailure(error)
         }
       }
@@ -146,13 +149,18 @@ final class TiebaPhotoBrowserActionController {
     TiebaPhotoBrowserImageLoader.data(
       item.url,
       progress: { [weak self] fraction in
-        self?.pill.update(progress: fraction)
+        guard let self, self.isSharing else { return }
+        self.pill.update(progress: fraction)
       },
       completion: { [weak self] result in
         guard let self else { return }
         self.isSharing = false
         self.releaseWhenIdle()
-        self.pill.hide()
+        if self.isSaving {
+          self.pill.show(text: "正在保存…", progress: self.saveProgress)
+        } else {
+          self.pill.hide()
+        }
         switch result {
         case .success(let data):
           self.presentShareSheet(data: data, sourceURL: item.url)
@@ -226,10 +234,3 @@ final class TiebaPhotoBrowserActionController {
     selfRetain = nil
   }
 }
-
-// MARK: - 底部胶囊提示（保存进度/结果；样式对齐旧查看器 styles.savePill）
-
-/// 旧查看器底部"保存成功"药丸：rgba(28,28,30,.88) / 圆角 18 / 白 14pt medium /
-/// 阴影 / 2.2s 自动消失。这里加一个 3pt 确定进度条（保存/下载进度），
-/// 并进行中文案（"正在保存…"/"正在准备分享…"）；底走系统液态玻璃
-/// （部署底线 iOS 26，UIGlassEffect 恒可用，不再有低版本分档）。

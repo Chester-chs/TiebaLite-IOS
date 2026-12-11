@@ -16,29 +16,28 @@ private final class TiebaSignToastView: UIView {
 
   init() {
     super.init(frame: .zero)
-    layer.cornerRadius = 18
-    layer.cornerCurve = .continuous
-    clipsToBounds = true
     isUserInteractionEnabled = false
     isHidden = true
-    alpha = 0
 
     let backdrop = TiebaGlassContainerView.makeEffect()
+    backdrop.layer.cornerRadius = 18
+    backdrop.layer.cornerCurve = .continuous
+    backdrop.clipsToBounds = true
     backdrop.translatesAutoresizingMaskIntoConstraints = false
     addSubview(backdrop)
 
     iconView.tintColor = .label
     iconView.contentMode = .scaleAspectFit
     iconView.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(iconView)
+    backdrop.contentView.addSubview(iconView)
 
     label.textColor = .label
-    label.font = .systemFont(ofSize: 14, weight: .medium)
+    label.font = TiebaSimpleText.font(size: 14, weight: .medium)
+    label.adjustsFontForContentSizeCategory = true
     label.textAlignment = .center
     label.lineBreakMode = .byTruncatingTail
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.setContentCompressionResistancePriority(.required, for: .horizontal)
-    addSubview(label)
+    backdrop.contentView.addSubview(label)
 
     NSLayoutConstraint.activate([
       backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -68,7 +67,12 @@ private final class TiebaSignToastView: UIView {
     )
     label.text = text
     isHidden = false
-    TiebaAnimation.animate(duration: 0.18) { self.alpha = 1 }
+    iconView.alpha = 0
+    label.alpha = 0
+    TiebaAnimation.animate(duration: 0.18) {
+      self.iconView.alpha = 1
+      self.label.alpha = 1
+    }
     hideWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in self?.hideToast() }
     hideWorkItem = item
@@ -78,8 +82,12 @@ private final class TiebaSignToastView: UIView {
   private func hideToast() {
     hideWorkItem?.cancel()
     hideWorkItem = nil
-    TiebaAnimation.animate(duration: 0.18, animations: { self.alpha = 0 }) { _ in
-      self.isHidden = true
+    TiebaAnimation.animate(duration: 0.18, animations: {
+      self.iconView.alpha = 0
+      self.label.alpha = 0
+    }) { _ in
+      // 每次签到都创建新视图，结束后连同材质和约束一起释放。
+      self.removeFromSuperview()
     }
   }
 }
@@ -95,6 +103,7 @@ enum TiebaSignToast {
     pill.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: presenter.view.centerXAnchor),
+      pill.widthAnchor.constraint(lessThanOrEqualTo: presenter.view.safeAreaLayoutGuide.widthAnchor, constant: -24),
       pill.bottomAnchor.constraint(equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
     ])
     pill.show(success: true, text: text)
