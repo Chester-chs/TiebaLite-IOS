@@ -11,17 +11,23 @@ name: 11-my-settings
     visible: "体验与浏览"
     timeout: 15000
 - assertVisible: "首页与导航"
-- scrollUntilVisible:
-    element:
-      text: "内容过滤"
-    direction: DOWN
-    timeout: 20000
-- scrollUntilVisible:
-    element:
-      text: "屏蔽名单"
-    direction: DOWN
-    timeout: 20000
+# iOS 会预建离屏行。它的标题可能先出现在读屏树的左上角，单靠
+# scrollUntilVisible 会原地结束。先把每一组真正划入屏幕再核对。
+- swipe:
+    start: "50%, 74%"
+    end: "50%, 36%"
+    duration: 650
+- assertVisible: "内容过滤"
+- assertVisible: "屏蔽名单"
 - takeScreenshot: 11-1-my-content
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
 - scrollUntilVisible:
     element:
       text: "项目地址"
