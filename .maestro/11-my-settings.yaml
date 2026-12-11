@@ -1,0 +1,61 @@
+appId: com.tiebalite.app
+name: 11-my-settings
+---
+# 不点齿轮，从「我的」直接看分组、检查版本和导出设置。09 仍覆盖齿轮页原路径。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+- assertVisible: "首页与导航"
+- scrollUntilVisible:
+    element:
+      text: "内容过滤"
+    direction: DOWN
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      text: "屏蔽名单"
+    direction: DOWN
+    timeout: 20000
+- takeScreenshot: 11-1-my-content
+- scrollUntilVisible:
+    element:
+      text: "项目地址"
+    direction: DOWN
+    timeout: 20000
+- assertVisible: "关于 Tieba"
+- assertVisible: "检查更新"
+- assertNotVisible: "退出登录"
+- takeScreenshot: 11-2-my-version
+- tapOn: "检查更新"
+# 只核对能打开和关闭结果窗，不假设 GitHub 一定有新版本，也不打开浏览器。
+- extendedWaitUntil:
+    visible: "关闭"
+    timeout: 60000
+- takeScreenshot: 11-3-update-dialog
+- tapOn: "关闭"
+- extendedWaitUntil:
+    notVisible: "关闭"
+    timeout: 10000
+- scrollUntilVisible:
+    element:
+      text: "设置备份与恢复"
+    direction: UP
+    timeout: 20000
+- tapOn: "设置备份与恢复"
+- extendedWaitUntil:
+    visible: "导出设置"
+    timeout: 15000
+- assertVisible: "从文件导入"
+- takeScreenshot: 11-4-my-backup
+- tapOn: "导出设置"
+# 仅打开系统分享面板，到此结束。文件名在不同系统语言下可能分段显示。
+- extendedWaitUntil:
+    visible: "(?s).*Tieba-settings.*"
+    timeout: 10000
+    optional: true
+- takeScreenshot: 11-5-my-export

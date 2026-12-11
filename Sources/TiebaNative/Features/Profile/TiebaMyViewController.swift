@@ -7,22 +7,16 @@
 //     · 三列可独立点击的社交统计（关注 / 粉丝 / 帖子），集成 TiebaCountRollLabel 120Hz
 //       数字滚轮与 TiebaLiquidAnimation 弹簧按压，点击直达关注/粉丝列表或我的帖子。
 // - 快捷操作只在有实际数据时显示进度或吧数。游客用底栏进入关注的吧。
-// - 下方保留资料、屏蔽、外观三个常用入口。账号和通用设置使用右上角按钮。
+// - 下方直接显示浏览、内容、备份、版本等设置。账号管理和完整设置使用右上角按钮。
 import Nuke
 import NukeExtensions
 import UIKit
 
-final class TiebaMyViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  private struct Row {
-    let route: TiebaRoute
-    let title: String
-    let icon: String
-    let tintHex: String
-  }
-
-  private let tableView = UITableView(frame: .zero, style: .insetGrouped)
+final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselectable, TiebaNativeScreen {
   private let headerView = TiebaMyHeaderView()
+  private var canEditProfile = false
 
+  override var overview: Overview { .profile(canEdit: canEditProfile) }
   var screenPrefersLargeTitle: Bool { true }
 
   /// 缓存导航栏按钮实例：避免 syncNativeScreenChrome 重复重建导致图标闪烁。
@@ -60,8 +54,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     TiebaUserAPI.isLoggedIn ? [settingsBarItem, accountBarItem] : [settingsBarItem]
   }
 
-  private var rows: [Row] = []
-
   private var account: TiebaAccountProfile?
   private var profile: TiebaUserProfile?
   private var profileUid = ""
@@ -71,9 +63,10 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
-    setupTableView()
+    headerView.onProfileTap = { [weak self] in self?.handleCardTap() }
+    headerView.onStatTap = { [weak self] index in self?.handleStatTap(index) }
+    headerView.onQuickActionTap = { [weak self] id in self?.handleQuickAction(id) }
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (self: Self, _: UITraitCollection) in
       self.applyDynamicType()
@@ -107,48 +100,24 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   func screenThemeDidChange() {
     view.tintColor = TiebaChromeTheme.current.tint
+    reload()
     applyAccount(animateStats: false)
   }
 
   // MARK: - 列表
-
-  private func setupTableView() {
-    tableView.translatesAutoresizingMaskIntoConstraints = false
-    tableView.backgroundColor = .systemGroupedBackground
-    tableView.dataSource = self
-    tableView.delegate = self
-    tableView.rowHeight = UITableView.automaticDimension
-    tableView.estimatedRowHeight = 46
-    tableView.sectionHeaderHeight = TiebaDesignSystem.Space.xs
-    tableView.estimatedSectionHeaderHeight = 0
-    tableView.register(TiebaFormRowCell.self, forCellReuseIdentifier: TiebaFormRowCell.reuseID)
-
-    headerView.onProfileTap = { [weak self] in self?.handleCardTap() }
-    headerView.onStatTap = { [weak self] index in self?.handleStatTap(index) }
-    headerView.onQuickActionTap = { [weak self] id in self?.handleQuickAction(id) }
-
-    view.addSubview(tableView)
-    NSLayoutConstraint.activate([
-      tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      tableView.topAnchor.constraint(equalTo: view.topAnchor),
-      tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-    layoutTableHeaderIfNeeded()
-  }
 
   private func layoutTableHeaderIfNeeded() {
     let width = view.bounds.width
     guard width > 0 else { return }
     let height = headerView.fittingHeight(forWidth: width)
     let current = headerView.frame
-    guard tableView.tableHeaderView !== headerView
+    guard form.tableHeaderView !== headerView
       || measuredHeaderWidth != width
       || abs(current.height - height) > 0.5
     else { return }
     measuredHeaderWidth = width
     headerView.frame = CGRect(x: 0, y: 0, width: width, height: height)
-    tableView.tableHeaderView = headerView
+    form.tableHeaderView = headerView
   }
 
   // MARK: - 数据
@@ -208,7 +177,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func applyDynamicType() {
     headerView.applyDynamicType()
-    tableView.reloadData()
+    form.refreshTypography()
     layoutTableHeaderIfNeeded()
   }
 
@@ -217,7 +186,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     // 和顶部头像的跳转保持一致。只有当前账号的资料可用时才展示个人入口。
     let uid = TiebaUserAPI.uid
     let hasProfile = loggedIn && !uid.isEmpty && account?.uid == uid
-    rows = buildRows(hasProfile: hasProfile)
+    // 资料请求只需更新卡片。只有编辑入口发生变化时才重建下方分组。
+    if canEditProfile != hasProfile {
+      canEditProfile = hasProfile
+      reload()
+    }
 
     let displayName = hasProfile ? Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) : nil
     let name = displayName ?? "贴吧用户"
@@ -235,7 +208,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       tint: TiebaChromeTheme.current.tint,
       animateStats: animateStats
     )
-    tableView.reloadData()
     layoutTableHeaderIfNeeded()
   }
 
@@ -307,46 +279,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     return actions
   }
 
-  private func buildRows(hasProfile: Bool) -> [Row] {
-    var rows: [Row] = []
-    if hasProfile {
-      rows.append(Row(route: .editProfile, title: "编辑资料", icon: "pencil.line", tintHex: "#007AFF"))
-    }
-    rows.append(Row(route: .blockSettings, title: "屏蔽名单", icon: "hand.raised", tintHex: "#FF9500"))
-    rows.append(Row(route: .settingsTheme, title: "外观与显示", icon: "paintpalette.fill", tintHex: "#AF52DE"))
-    return rows
-  }
-
-  // MARK: - 行模型
-
-  private func formRow(for row: Row) -> TiebaFormRow {
-    let themeTintHex = TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark)
-    return TiebaFormRow(
-      id: row.route.name,
-      kind: .link,
-      title: row.title,
-      subtitle: nil,
-      icon: row.icon,
-      iconTint: TiebaFormColor.resolve(themeTintHex ?? row.tintHex)
-    )
-  }
-
-  private var formCellContext: TiebaFormCellContext {
-    TiebaFormCellContext(
-      tint: TiebaChromeTheme.current.tint,
-      explicitTint: TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark) != nil,
-      rowDisabled: false,
-      onToggle: { _ in },
-      onPick: { _ in },
-      onRowPress: {},
-      onMenuPick: { _ in },
-      onTextChange: { _ in },
-      onColorChange: { _ in },
-      onSlide: { _ in },
-      previewFont: { _ in TiebaSimpleText.uiFont(style: .body) }
-    )
-  }
-
   // MARK: - 动作
 
   private func handleCardTap() {
@@ -404,33 +336,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     default:
       break
     }
-  }
-}
-
-// MARK: - UITableViewDataSource / Delegate
-
-extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
-  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    rows.count
-  }
-
-  func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    guard
-      let cell = tableView.dequeueReusableCell(
-        withIdentifier: TiebaFormRowCell.reuseID,
-        for: indexPath
-      ) as? TiebaFormRowCell
-    else { return UITableViewCell() }
-    let row = rows[indexPath.row]
-    cell.apply(formRow(for: row), context: formCellContext)
-    return cell
-  }
-
-  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    tableView.deselectRow(at: indexPath, animated: true)
-    guard rows.indices.contains(indexPath.row) else { return }
-    TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(rows[indexPath.row].route)
   }
 }
 

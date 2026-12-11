@@ -14,8 +14,17 @@
 // 图片与流量、外观与显示（帖子卡片）和隐私设置。
 import UIKit
 
-final class TiebaSettingsViewController: TiebaFormPageController {
+/// 「我的」和齿轮页共用分组、摘要和动作。个人页已有账号卡和快捷操作，不重复列出。
+class TiebaSettingsViewController: TiebaFormPageController {
+  enum Overview: Equatable {
+    case settings
+    case profile(canEdit: Bool)
+  }
+
+  var overview: Overview { .settings }
+
   private enum Row {
+    static let editProfile = "home.editProfile"
     static let theme = "home.theme"
     static let homeAndNav = "home.homeAndNav"
     static let reading = "home.reading"
@@ -84,7 +93,20 @@ final class TiebaSettingsViewController: TiebaFormPageController {
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     typealias Habit = TiebaHabitSettingsDetailViewController
-    var sections: [TiebaFormSection] = [
+    var sections: [TiebaFormSection] = []
+    let notifications = link(
+      Row.notifications, "消息通知", TiebaMoreSettingsViewController.notificationSummary(),
+      "bell.badge", "#FF3B30", dark: dark)
+    if overview == .profile(canEdit: true) {
+      sections.append(TiebaFormSection(
+        title: "账号与通知",
+        rows: [
+          link(Row.editProfile, "编辑资料", "昵称、头像与简介", "pencil.line", "#007AFF", dark: dark),
+          notifications,
+        ]
+      ))
+    }
+    sections += [
       TiebaFormSection(
         title: "体验与浏览",
         rows: [
@@ -114,22 +136,23 @@ final class TiebaSettingsViewController: TiebaFormPageController {
             dark: dark),
         ]
       ),
-      TiebaFormSection(
+    ]
+    if overview == .settings {
+      sections.append(TiebaFormSection(
         title: "账号与签到",
         rows: [
           link(
             Row.account, "账号管理", Self.accountSummary(), "person.circle", "#4477E0", dark: dark),
           link(Row.okSign, "一键签到", "自动签到关注的贴吧", "checkmark.circle", "#34C759", dark: dark),
-          link(
-            Row.notifications, "消息通知",
-            TiebaMoreSettingsViewController.notificationSummary(), "bell.badge", "#FF3B30",
-            dark: dark),
+          notifications,
           link(
             Row.haptics, "振动反馈",
             TiebaPreferences.bool("hapticFeedback", default: true) ? "已开启" : "已关闭",
             "iphone.radiowaves.left.and.right", "#8E8E93", dark: dark),
         ]
-      ),
+      ))
+    }
+    sections += [
       TiebaFormSection(
         title: "存储与高级",
         rows: [
@@ -169,6 +192,8 @@ final class TiebaSettingsViewController: TiebaFormPageController {
         ]
       ),
     ]
+    // 退出登录仅放在完整设置页。
+    guard overview == .settings else { return sections }
     if TiebaSession.isLoggedIn {
       sections.append(
         TiebaFormSection(
@@ -254,6 +279,9 @@ final class TiebaSettingsViewController: TiebaFormPageController {
 
   private func handlePress(_ id: String) {
     switch id {
+    case Row.editProfile:
+      guard overview == .profile(canEdit: true) else { return }
+      TiebaSettingsForm.push(.editProfile)
     case Row.theme:
       TiebaSettingsForm.push(.settingsTheme)
     case Row.homeAndNav:

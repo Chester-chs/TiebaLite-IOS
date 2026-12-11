@@ -309,6 +309,12 @@ extension UIFont {
 final class TiebaFormListView: UIView {
   // MARK: - 数据
 
+  /// 「我的」把资料卡放在表单上方，和下面的分组共用一次滚动。
+  var tableHeaderView: UIView? {
+    get { tableView.tableHeaderView }
+    set { tableView.tableHeaderView = newValue }
+  }
+
   /// 整份替换 → 重解析 + reload。结构性变化（增删行/换分组）才走这里；
   /// 单纯改值走 setValue(id:value:)。
   var sections: [TiebaFormSection] = [] {
