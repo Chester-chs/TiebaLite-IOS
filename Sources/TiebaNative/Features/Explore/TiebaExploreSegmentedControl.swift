@@ -176,6 +176,14 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
 
   // MARK: - 外部入口
 
+  /// 点击仍然切页，长按才展开内容来源。菜单由系统管理，不另加手势。
+  func setRecommendationMenu(_ menu: UIMenu) {
+    guard let button = buttons.first else { return }
+    button.menu = menu
+    button.showsMenuAsPrimaryAction = false
+    button.accessibilityHint = "切换到推荐，长按选择内容来源"
+  }
+
   func setSelectedSegmentIndex(_ index: Int, animated: Bool, notify: Bool) {
     guard buttons.indices.contains(index) else { return }
     let changed = index != selectedSegmentIndex

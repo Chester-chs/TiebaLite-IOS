@@ -6,22 +6,15 @@
 //     · 72pt 头像 + 同心细环 + 昵称/简介 + 右侧「主页 >」胶囊提示；
 //     · 三列可独立点击的社交统计（关注 / 粉丝 / 帖子），集成 TiebaCountRollLabel 120Hz
 //       数字滚轮与 TiebaLiquidAnimation 弹簧按压，点击直达关注/粉丝列表或我的帖子。
-// - 贴吧高频快捷 Bento 舱（4 列等宽卡片，与 .insetGrouped 共享 16pt 栅格）：
-//     · 一键签到（实时读取本地关注吧快照展示今日签到进度，如「12/18」或「已全签」）；
-//     · 我的收藏 / 浏览历史 / 关注的吧（带吧数微标），每格独立 120Hz 弹簧按压反馈。
-// - 下方 .insetGrouped 分组表单复用 TiebaFormRowCell，收拢社交资料与个性化设置。
+// - 快捷操作只在有实际数据时显示进度或吧数。游客用底栏进入关注的吧。
+// - 下方保留资料、屏蔽、外观三个常用入口。账号和通用设置使用右上角按钮。
 import Nuke
 import NukeExtensions
 import UIKit
 
 final class TiebaMyViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  private enum Section: Int, CaseIterable {
-    case social
-    case system
-  }
-
   private struct Row {
-    let id: String
+    let route: TiebaRoute
     let title: String
     let icon: String
     let tintHex: String
@@ -40,11 +33,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       target: nil,
       action: nil
     )
-    item.accessibilityLabel = "设置"
     item.primaryAction = UIAction { _ in
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.settings)
     }
+    item.accessibilityLabel = "通用设置"
     return item
   }()
 
@@ -55,11 +48,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       target: nil,
       action: nil
     )
-    item.accessibilityLabel = "账号管理"
     item.primaryAction = UIAction { _ in
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.account)
     }
+    item.accessibilityLabel = "账号管理"
     return item
   }()
 
@@ -67,8 +60,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     TiebaUserAPI.isLoggedIn ? [settingsBarItem, accountBarItem] : [settingsBarItem]
   }
 
-  private var socialRows: [Row] = []
-  private var systemRows: [Row] = []
+  private var rows: [Row] = []
 
   private var account: TiebaAccountProfile?
   private var profile: TiebaUserProfile?
@@ -127,8 +119,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     tableView.delegate = self
     tableView.rowHeight = UITableView.automaticDimension
     tableView.estimatedRowHeight = 46
-    tableView.sectionHeaderHeight = UITableView.automaticDimension
-    tableView.estimatedSectionHeaderHeight = 28
+    tableView.sectionHeaderHeight = TiebaDesignSystem.Space.xs
+    tableView.estimatedSectionHeaderHeight = 0
     tableView.register(TiebaFormRowCell.self, forCellReuseIdentifier: TiebaFormRowCell.reuseID)
 
     headerView.onProfileTap = { [weak self] in self?.handleCardTap() }
@@ -222,12 +214,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func applyAccount(animateStats: Bool) {
     let loggedIn = TiebaUserAPI.isLoggedIn
-    let uid = account?.uid ?? TiebaUserAPI.uid
-    socialRows = buildSocialRows(loggedIn: loggedIn, uid: uid)
-    systemRows = buildSystemRows(loggedIn: loggedIn)
+    let hasProfile = loggedIn && Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) != nil
+    rows = buildRows(hasProfile: hasProfile)
 
     let nameSource = Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) ?? "吧"
-    let quickActions = buildQuickActions(loggedIn: loggedIn)
+    let quickActions = buildQuickActions(hasProfile: hasProfile)
 
     headerView.configure(
       loggedIn: loggedIn,
@@ -235,7 +226,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       intro: loggedIn ? introText() : "同步关注的贴吧、一键签到与收藏夹",
       avatarURL: loggedIn ? avatarURL() : "",
       initial: String(nameSource.prefix(1)),
-      stats: loggedIn ? statValues() : [],
+      stats: hasProfile ? statValues() : [],
       quickActions: quickActions,
       tint: TiebaChromeTheme.current.tint,
       animateStats: animateStats
@@ -262,24 +253,21 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     ].map { TiebaForumFormat.count(max($0, 0)) }
   }
 
-  private func buildQuickActions(loggedIn: Bool) -> [TiebaMyQuickAction] {
+  private func buildQuickActions(hasProfile: Bool) -> [TiebaMyQuickAction] {
     let themeTintHex = TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark)
     func resolveColor(_ defaultHex: String) -> UIColor {
       TiebaFormColor.resolve(themeTintHex ?? defaultHex) ?? .systemBlue
     }
 
-    let signSubtitle: String
-    let forumSubtitle: String
-    if loggedIn, let forums = TiebaFollowedForums.currentSnapshot(), !forums.isEmpty {
+    var signSubtitle: String?
+    var forumSubtitle: String?
+    if hasProfile, let forums = TiebaFollowedForums.currentSnapshot(), !forums.isEmpty {
       let signed = forums.filter(\.isSign).count
       signSubtitle = signed >= forums.count ? "今日已全签" : "\(signed)/\(forums.count)"
       forumSubtitle = "\(forums.count) 个吧"
-    } else {
-      signSubtitle = loggedIn ? "每日签到" : "登录后签到"
-      forumSubtitle = loggedIn ? "已关注" : "去逛贴吧"
     }
 
-    return [
+    var actions = [
       TiebaMyQuickAction(
         id: "oksign",
         title: "一键签到",
@@ -290,60 +278,39 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       TiebaMyQuickAction(
         id: "threadstore",
         title: "我的收藏",
-        subtitle: "帖子书签",
+        subtitle: nil,
         icon: "bookmark.fill",
         tint: resolveColor("#FF3B30")
       ),
       TiebaMyQuickAction(
         id: "history",
         title: "浏览历史",
-        subtitle: "最近看过",
+        subtitle: nil,
         icon: "clock.fill",
         tint: resolveColor("#FF9500")
       ),
-      TiebaMyQuickAction(
+    ]
+    // 有个人主页时直达主页的吧列表。游客原先与底栏完全相同，不再重复显示。
+    if hasProfile {
+      actions.append(TiebaMyQuickAction(
         id: "forums",
         title: "关注的吧",
         subtitle: forumSubtitle,
         icon: "square.grid.2x2.fill",
         tint: resolveColor("#007AFF")
-      ),
-    ]
+      ))
+    }
+    return actions
   }
 
-  private func buildSocialRows(loggedIn: Bool, uid: String) -> [Row] {
+  private func buildRows(hasProfile: Bool) -> [Row] {
     var rows: [Row] = []
-    if loggedIn, !uid.isEmpty {
-      rows += [
-        Row(id: "profile", title: "个人主页", icon: "person.crop.circle", tintHex: "#5856D6"),
-        Row(id: "threads", title: "我的帖子", icon: "doc.text", tintHex: "#FF9500"),
-        Row(id: "editProfile", title: "编辑资料", icon: "pencil.line", tintHex: "#007AFF"),
-      ]
+    if hasProfile {
+      rows.append(Row(route: .editProfile, title: "编辑资料", icon: "pencil.line", tintHex: "#007AFF"))
     }
-    rows.append(Row(id: "blockSettings", title: "屏蔽管理", icon: "hand.raised", tintHex: "#FF3B30"))
+    rows.append(Row(route: .blockSettings, title: "屏蔽名单", icon: "hand.raised", tintHex: "#FF9500"))
+    rows.append(Row(route: .settingsTheme, title: "外观与显示", icon: "paintpalette.fill", tintHex: "#AF52DE"))
     return rows
-  }
-
-  private func buildSystemRows(loggedIn: Bool) -> [Row] {
-    var rows: [Row] = [
-      Row(id: "theme", title: "外观与主题", icon: "paintbrush", tintHex: "#AF52DE"),
-    ]
-    if loggedIn {
-      rows.append(Row(id: "account", title: "账号管理", icon: "person.2", tintHex: "#007AFF"))
-    }
-    rows += [
-      Row(id: "settings", title: "通用设置", icon: "gearshape", tintHex: "#8E8E93"),
-      Row(id: "about", title: "关于 Tieba", icon: "info.circle", tintHex: "#5AC8FA"),
-    ]
-    return rows
-  }
-
-  private func rows(in section: Int) -> [Row] {
-    switch Section(rawValue: section) {
-    case .social: return socialRows
-    case .system: return systemRows
-    case nil: return []
-    }
   }
 
   // MARK: - 行模型
@@ -351,7 +318,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private func formRow(for row: Row) -> TiebaFormRow {
     let themeTintHex = TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark)
     return TiebaFormRow(
-      id: row.id,
+      id: row.route.name,
       kind: .link,
       title: row.title,
       subtitle: nil,
@@ -385,8 +352,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func handleStatTap(_ index: Int) {
-    let uid = account?.uid ?? TiebaUserAPI.uid
-    guard TiebaUserAPI.isLoggedIn, !uid.isEmpty else { return }
+    guard TiebaUserAPI.isLoggedIn, let uid = Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) else { return }
     TiebaSceneHaptics.fire("press")
     switch index {
     case 0:
@@ -411,7 +377,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func handleQuickAction(_ id: String) {
-    let uid = account?.uid ?? TiebaUserAPI.uid
     TiebaSceneHaptics.fire("press")
     switch id {
     case "oksign":
@@ -425,7 +390,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     case "history":
       TiebaNavigator.shared.navigate(.history())
     case "forums":
-      if TiebaUserAPI.isLoggedIn, !uid.isEmpty {
+      if TiebaUserAPI.isLoggedIn, let uid = Self.firstNonEmpty(account?.uid, TiebaUserAPI.uid) {
         TiebaNavigator.shared.navigate(.user(uid: uid, tab: "forums"))
       } else {
         TiebaNavigator.shared.navigate(.index)
@@ -434,34 +399,13 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       break
     }
   }
-
-  private func handleRowPress(_ id: String) {
-    let uid = account?.uid ?? TiebaUserAPI.uid
-    let routes: [String: TiebaRoute] = [
-      "profile": .user(uid: uid),
-      "threads": .user(uid: uid, tab: "threads"),
-      "editProfile": .editProfile,
-      "blockSettings": .blockSettings,
-      "theme": .settingsTheme,
-      "account": .account,
-      "settings": .settings,
-      "about": .settingsAbout,
-    ]
-    guard let route = routes[id] else { return }
-    TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(route)
-  }
 }
 
 // MARK: - UITableViewDataSource / Delegate
 
 extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
-  func numberOfSections(in tableView: UITableView) -> Int {
-    Section.allCases.count
-  }
-
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    rows(in: section).count
+    rows.count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
@@ -471,38 +415,16 @@ extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
         for: indexPath
       ) as? TiebaFormRowCell
     else { return UITableViewCell() }
-    let row = rows(in: indexPath.section)[indexPath.row]
+    let row = rows[indexPath.row]
     cell.apply(formRow(for: row), context: formCellContext)
     return cell
   }
 
-  func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-    let title: String
-    switch Section(rawValue: section) {
-    case .social: title = "社交与内容"
-    case .system: title = "偏好与系统"
-    case nil: return nil
-    }
-    let view = tableView.dequeueReusableHeaderFooterView(withIdentifier: "TiebaMySectionHeaderFooter")
-      ?? UITableViewHeaderFooterView(reuseIdentifier: "TiebaMySectionHeaderFooter")
-    var config = UIListContentConfiguration.groupedHeader()
-    config.text = title
-    config.textProperties.font = TiebaSimpleText.uiFont(style: .footnote)
-    view.contentConfiguration = config
-    return view
-  }
-
-  func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-    UITableView.automaticDimension
-  }
-
-  func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
-    28
-  }
-
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
-    handleRowPress(rows(in: indexPath.section)[indexPath.row].id)
+    guard rows.indices.contains(indexPath.row) else { return }
+    TiebaSceneHaptics.fire("press")
+    TiebaNavigator.shared.navigate(rows[indexPath.row].route)
   }
 }
 
@@ -511,7 +433,7 @@ extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
 private struct TiebaMyQuickAction {
   let id: String
   let title: String
-  let subtitle: String
+  let subtitle: String?
   let icon: String
   let tint: UIColor
 }
@@ -604,7 +526,7 @@ private final class TiebaMyQuickActionTile: UIControl {
     }
   }
 
-  func configure(_ action: TiebaMyQuickAction) {
+  func configure(_ action: TiebaMyQuickAction, showsDetails: Bool) {
     actionID = action.id
     iconWell.backgroundColor = action.tint.withAlphaComponent(0.13)
     iconView.image = UIImage(
@@ -613,8 +535,11 @@ private final class TiebaMyQuickActionTile: UIControl {
     )
     iconView.tintColor = action.tint
     titleLabel.text = action.title
-    subtitleLabel.text = action.subtitle
-    accessibilityLabel = "\(action.title)，\(action.subtitle)"
+    // 同一排标题对齐。无进度和吧数时整排都收掉副标题。
+    subtitleLabel.isHidden = !showsDetails
+    subtitleLabel.text = action.subtitle ?? " "
+    accessibilityLabel = action.title
+    accessibilityValue = action.subtitle
   }
 
   func applyDynamicType() {
@@ -875,6 +800,7 @@ private final class TiebaMyHeaderView: UIView {
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     )
     profilePillChevron.tintColor = .tertiaryLabel
+    profilePillChevron.contentMode = .scaleAspectFit
     profilePillChevron.translatesAutoresizingMaskIntoConstraints = false
     profilePill.addSubview(profilePillLabel)
     profilePill.addSubview(profilePillChevron)
@@ -883,6 +809,7 @@ private final class TiebaMyHeaderView: UIView {
       profilePillLabel.leadingAnchor.constraint(equalTo: profilePill.leadingAnchor, constant: 9),
       profilePillLabel.centerYAnchor.constraint(equalTo: profilePill.centerYAnchor),
       profilePillChevron.leadingAnchor.constraint(equalTo: profilePillLabel.trailingAnchor, constant: 2),
+      profilePillChevron.widthAnchor.constraint(equalToConstant: 10),
       profilePillChevron.trailingAnchor.constraint(equalTo: profilePill.trailingAnchor, constant: -8),
       profilePillChevron.centerYAnchor.constraint(equalTo: profilePill.centerYAnchor),
     ])
@@ -926,7 +853,9 @@ private final class TiebaMyHeaderView: UIView {
     statsContainer.distribution = .fill
     statsContainer.spacing = 0
     statsContainer.translatesAutoresizingMaskIntoConstraints = false
+    let statHints = ["打开我的关注", "打开我的粉丝", "打开我的帖子"]
     for (idx, button) in statButtons.enumerated() {
+      button.accessibilityHint = statHints[idx]
       button.onTap = { [weak self] in self?.onStatTap?(idx) }
       statsContainer.addArrangedSubview(button)
       if idx < statSeparators.count {
@@ -982,7 +911,7 @@ private final class TiebaMyHeaderView: UIView {
       cardContentStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor, constant: -14),
     ])
 
-    // 4 列快捷 Bento 舱。
+    // 快捷操作按可用入口等分宽度。
     quickGrid.axis = .horizontal
     quickGrid.alignment = .fill
     quickGrid.distribution = .fillEqually
@@ -1106,19 +1035,18 @@ private final class TiebaMyHeaderView: UIView {
   }
 
   private func syncQuickTiles() {
+    while quickTiles.count > quickActions.count {
+      quickTiles.removeLast().removeFromSuperview()
+    }
     while quickTiles.count < quickActions.count {
       let tile = TiebaMyQuickActionTile()
       tile.onTap = { [weak self] id in self?.onQuickActionTap?(id) }
       quickTiles.append(tile)
       quickGrid.addArrangedSubview(tile)
     }
-    for (idx, tile) in quickTiles.enumerated() {
-      if idx < quickActions.count {
-        tile.isHidden = false
-        tile.configure(quickActions[idx])
-      } else {
-        tile.isHidden = true
-      }
+    let showsDetails = quickActions.contains { $0.subtitle != nil }
+    for (tile, action) in zip(quickTiles, quickActions) {
+      tile.configure(action, showsDetails: showsDetails)
     }
   }
 

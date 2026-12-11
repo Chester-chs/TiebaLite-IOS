@@ -11,6 +11,12 @@ name: 06-tabs-and-search
 - tapOn: "消息"
 - takeScreenshot: 06-2-messages
 - tapOn: "我的"
+- extendedWaitUntil:
+    visible: "通用设置"
+    timeout: 15000
+- assertVisible: "屏蔽名单"
+- assertVisible: "外观与显示"
+- assertNotVisible: "个人主页|我的帖子|社交与内容|偏好与系统|关于 Tieba"
 - takeScreenshot: 06-3-my
 - tapOn: "首页"
 - openLink: "tiebalite://search?q=iphone"

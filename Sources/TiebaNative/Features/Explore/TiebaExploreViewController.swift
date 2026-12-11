@@ -2,37 +2,31 @@
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  /// 顶部分段：「关注」（关注的吧里的帖子为主）、推荐、热榜固定显示；第一个即默认打开的 ——
-  /// 首页内容选「系统推荐」时「推荐」排第一。关注的人、广场在设置里打开。都在重新打开 App 后生效。
-  private lazy var visibleSegments: [(title: String, controller: UIViewController)] = {
-    var list: [(title: String, controller: UIViewController)] =
-      TiebaFollowedFeed.prefersRecommendFirst
-      ? [(title: "推荐", controller: self.personalized), (title: "关注", controller: self.followed)]
-      : [(title: "关注", controller: self.followed), (title: "推荐", controller: self.personalized)]
-    list.append((title: "热榜", controller: self.hot))
+  /// 顶部和横滑始终只有两页。旧偏好只决定「推荐」的内容，不再增加分页。
+  private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "热榜"])
+  private lazy var sources: [(title: String, controller: UIViewController)] = {
+    var list: [(title: String, controller: UIViewController)] = [
+      ("系统推荐", TiebaExploreFeedViewController(segment: .personalized)),
+      ("关注的吧动态", TiebaExploreFeedViewController(segment: .followed)),
+    ]
     if TiebaPreferences.bool("exploreShowConcern", default: false) {
-      // 关注的「人」发的帖（userlike）；「关注」这个名字给了关注的吧，这里改叫「关注的人」。
-      list.append((title: "关注的人", controller: self.concern))
+      list.append(("关注的人", TiebaExploreFeedViewController(segment: .concern)))
     }
     if TiebaPreferences.bool("exploreShowSquare", default: false) {
-      list.append((title: "广场", controller: self.square))
+      list.append(("广场", TiebaSquareViewController()))
     }
     return list
   }()
-  private lazy var segmented = TiebaExploreSegmentedControl(
-    titles: self.visibleSegments.map { $0.title })
   /// 顶部静态渐隐面纱：零实时模糊开销，让列表文字平滑溶入悬浮分段胶囊下方。
   private let topFadeVeil = UIView()
   private let topFadeGradient = CAGradientLayer()
   private let pagerScrollView = UIScrollView()
   private var pageSlots: [UIView] = []
 
-  private let followed = TiebaExploreFeedViewController(segment: .followed)
-  private let personalized = TiebaExploreFeedViewController(segment: .personalized)
-  private let concern = TiebaExploreFeedViewController(segment: .concern)
-  private let hot = TiebaHotListViewController()
-  private let square = TiebaSquareViewController()
-  private var segments: [UIViewController] { visibleSegments.map { $0.controller } }
+  private lazy var segments: [UIViewController] = [
+    sources[TiebaFollowedFeed.prefersRecommendFirst ? 0 : 1].controller,
+    TiebaHotListViewController(),
+  ]
 
   private var activeIndex = 0
   private var lastPagerSize: CGSize = .zero
@@ -97,12 +91,10 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.setNeedsLayout()
-    for child in segments where child.parent === self {
-      if let feed = child as? TiebaExploreFeedViewController {
-        feed.screenThemeDidChange()
-      }
+    for source in sources where source.controller.isViewLoaded {
+      (source.controller as? TiebaExploreFeedViewController)?.screenThemeDidChange()
+      (source.controller as? TiebaSquareViewController)?.screenThemeDidChange()
     }
-    square.screenThemeDidChange()
   }
 
   // MARK: - 装配
@@ -148,6 +140,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     }
 
     segmented.accessibilityLabel = "首页内容分区"
+    updateSourceMenu()
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
     view.addSubview(segmented)
 
@@ -234,6 +227,35 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   }
 
   // MARK: - 分段切换与子页懒挂载
+
+  private func updateSourceMenu() {
+    let actions = sources.enumerated().map { index, source in
+      UIAction(title: source.title, state: segments[0] === source.controller ? .on : .off) { [weak self] _ in
+        self?.selectSource(at: index)
+      }
+    }
+    segmented.setRecommendationMenu(UIMenu(title: "推荐内容", children: actions))
+  }
+
+  private func selectSource(at index: Int) {
+    guard sources.indices.contains(index) else { return }
+    let next = sources[index].controller
+    let previous = segments[0]
+    if next !== previous {
+      // 只替换第一页，热榜和各来源的阅读位置都保留。菜单选择不改写启动偏好。
+      previous.willMove(toParent: nil)
+      previous.view.removeFromSuperview()
+      previous.removeFromParent()
+      segments[0] = next
+      updateSourceMenu()
+    }
+    let replacingVisibleSource = activeIndex == 0 && next !== previous
+    scrollToPage(0, animated: false)
+    // 从热榜切过来时 notifyBecameVisible 已处理聚焦。
+    if replacingVisibleSource, let feed = next as? TiebaExploreFeedViewController {
+      feed.handleFocus()
+    }
+  }
 
   @objc private func handleSegmentChange() {
     let index = segmented.selectedSegmentIndex

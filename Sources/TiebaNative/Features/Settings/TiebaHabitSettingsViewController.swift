@@ -285,19 +285,19 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         ]
       ),
       TiebaFormSection(
-        title: "首页分段",
-        footer: "「关注的吧为主」是每 3 条关注的吧帖子夹 1 条推荐；选「系统推荐」时首页先打开「推荐」。首页分段改完重新打开 App 生效。",
+        title: "推荐内容",
+        footer: "长按首页的「推荐」可临时切换内容。选「关注的吧为主」时，每 3 条关注帖穿插 1 条系统推荐。这里的更改在重新打开 App 后生效。",
         rows: [
           picker(
             TiebaFollowedFeed.modeKey, "首页内容", table: TiebaFollowedFeed.modeOptions,
             value: TiebaFollowedFeed.mode,
-            icon: "house.fill", subtitle: "首页「关注」里的帖子从哪来"),
+            icon: "house.fill", subtitle: "打开首页时「推荐」的内容来源"),
           toggle(
-            "exploreShowConcern", "首页显示「关注的人」", "person.2", default: false,
+            "exploreShowConcern", "长按菜单显示「关注的人」", "person.2", default: false,
             subtitle: "你关注的人发的帖，不套质量门槛"),
           toggle(
-            "exploreShowSquare", "首页显示「广场」", "square.grid.3x3", default: false,
-            subtitle: "推荐、热榜之外的广场分段"),
+            "exploreShowSquare", "长按菜单显示「广场」", "square.grid.3x3", default: false,
+            subtitle: "从推荐菜单进入广场"),
         ]
       ),
       TiebaFormSection(
@@ -489,7 +489,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     case TiebaFollowedFeed.modeKey:
       guard TiebaFollowedFeed.modeOptions.contains(where: { $0.value == value }) else { return }
       guard write(id, string: value) else { return }
-      TiebaStatusPill.shared.show(message: "下拉刷新「关注」即生效；默认分段重新打开 App 后生效", style: .info)
+      TiebaStatusPill.shared.show(message: "重新打开 App 后使用新的推荐来源", style: .info)
     case "startTab":
       guard Self.startTabs.contains(where: { $0.value == value }) else { return }
       write(id, string: value)

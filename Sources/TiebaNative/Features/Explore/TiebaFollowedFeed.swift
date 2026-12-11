@@ -21,7 +21,7 @@ enum TiebaFollowedFeed {
   static let recommendationEvery = 3
   private static let maxConcurrentForums = 4
 
-  // MARK: - 首页内容档（设置 → 导航与刷新 → 首页内容）
+  // MARK: - 首页内容档（设置 → 首页与导航 → 首页内容）
 
   static let modeKey = "homeFeedMode"
   static let modeOptions: [(value: String, label: String)] = [
@@ -31,13 +31,13 @@ enum TiebaFollowedFeed {
   ]
 
   static var mode: String {
-    TiebaPreferences.string(modeKey, allowed: modeOptions.map(\.value), default: "mixed")
+    TiebaPreferences.string(modeKey, allowed: modeOptions.map(\.value), default: "recommend")
   }
 
   /// 「关注的吧为主」：关注流里夹少量系统推荐。
   static var mixesRecommendations: Bool { mode == "mixed" }
 
-  /// 「系统推荐」档：首页默认停在「推荐」（「关注」排到第二）。
+  /// 用户明确选择过关注内容时，继续沿用原有来源。首页始终先显示「推荐」。
   static var prefersRecommendFirst: Bool { mode == "recommend" }
 
   // MARK: - 取数

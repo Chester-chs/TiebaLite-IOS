@@ -30,10 +30,17 @@ name: 01-home-feed
 - takeScreenshot: 01-3-hot
 - tapOn: "推荐"
 - takeScreenshot: 01-4-back-to-recommend
-# 2.2.4 起首页默认分段是「关注」（关注的吧为主；未登录时退回系统推荐）。
-- tapOn: "关注"
+# 「关注」已移至推荐的长按菜单，仍要验证原有信息流和滚动。
+- longPressOn: "推荐"
+- assertVisible: "关注的吧动态"
+- takeScreenshot: 01-4b-source-menu
+- tapOn: "关注的吧动态"
 - swipe:
     start: "50%, 78%"
     end: "50%, 28%"
     duration: 400
 - takeScreenshot: 01-5-followed
+- longPressOn: "推荐"
+- tapOn: "系统推荐"
+- assertVisible: "热榜"
+- takeScreenshot: 01-6-recommend-restored
