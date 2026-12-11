@@ -122,7 +122,11 @@ jobs:
 
       - name: Build (bazel, ad-hoc signed device IPA)
         run: |
-          brew install bazelisk
+          # 运行机镜像自带 bazelisk：有就直接用。无条件 brew install 会去升级它，而 Homebrew 已不给
+          # Intel 机器提供预编译包——升级 = 现场从源码编 go（十分钟）再联网拉依赖，网络一抖整步就挂。
+          if ! command -v bazel >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install bazelisk
+          fi
           bazel --version
           # ── 占位描述文件（原先的 Tools/make-unsigned-profile.sh，2026-10-07 内联到这里）──
           # rules_apple 对设备构建强制要求每个 bundle 都有 provisioning_profile 工件

@@ -93,7 +93,11 @@ jobs:
         id: build
         working-directory: app
         run: |
-          brew install bazelisk
+          # 运行机镜像自带 bazelisk：有就直接用。无条件 brew install 会去升级它，而 Homebrew 已不给
+          # Intel 机器提供预编译包——升级 = 现场从源码编 go（十分钟）再联网拉依赖，网络一抖整步就挂。
+          if ! command -v bazel >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install bazelisk
+          fi
           cat > .bazelrc.user <<EOF
           build --disk_cache=$HOME/.bazel_cache/disk
           build --repository_cache=$HOME/.bazel_cache/repository
