@@ -59,12 +59,19 @@ name: 02-forum-drag-before-load
 - assertNotVisible:
     text: "(?s).*会员.*"
     optional: true
-# 回拉：一直往下拉到吧名重新出现（收拢时它对无障碍隐藏，展开后才可见）。固定拉两下碰运气：
-# 列表滑得远就回不到顶，截图拍到的还是收拢态。证据项，先 optional。
+# 名片刚露出时无障碍节点就可能恢复，补一次向下拖动，才能看清展开后的板块栏。
 - scrollUntilVisible:
     element:
       text: "(?i)iphone吧"
     direction: UP
     timeout: 30000
+    optional: true
+- swipe:
+    start: "50%, 34%"
+    end: "50%, 78%"
+    duration: 500
+- extendedWaitUntil:
+    visible: "(?i)iphone吧"
+    timeout: 5000
     optional: true
 - takeScreenshot: 02-4-forum-reexpanded

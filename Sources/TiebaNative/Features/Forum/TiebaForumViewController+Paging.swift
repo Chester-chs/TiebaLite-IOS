@@ -205,7 +205,7 @@ extension TiebaForumViewController {
       if width > 0 {
         container.scrollView.setContentOffset(
           CGPoint(x: CGFloat(index) * width, y: 0),
-          animated: animated
+          animated: animated && !TiebaReduceMotion.isEnabled
         )
       }
       updateHeader()

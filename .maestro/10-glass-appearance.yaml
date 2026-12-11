@@ -1,0 +1,60 @@
+appId: com.tiebalite.app
+name: 10-glass-appearance
+---
+# 默认浅色模拟器上切到深色，回到原来那一个首页，检查仍在屏幕上的材质能否换色。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- tapOn: "外观与显示"
+- extendedWaitUntil:
+    visible: "深色模式"
+    timeout: 15000
+- takeScreenshot: 10-1-appearance
+- tapOn: "深色模式"
+- takeScreenshot: 10-2-appearance-toggled
+- swipe:
+    start: "50%, 77%"
+    end: "50%, 34%"
+    duration: 550
+- takeScreenshot: 10-3-font-controls
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 10000
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- extendedWaitUntil:
+    visible: "通用设置"
+    timeout: 10000
+- tapOn: "首页"
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 15000
+- swipe:
+    start: "50%, 78%"
+    end: "50%, 28%"
+    duration: 400
+- takeScreenshot: 10-4-home-toggled
+- swipe:
+    start: "85%, 50%"
+    end: "15%, 50%"
+    duration: 450
+- takeScreenshot: 10-5-page-swipe
+# 重启后底栏不会停留在收起状态。手动改变深色模式会关闭跟随，复原默认档再结束。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- tapOn: "外观与显示"
+- tapOn: "跟随系统外观"
+- takeScreenshot: 10-6-follow-system

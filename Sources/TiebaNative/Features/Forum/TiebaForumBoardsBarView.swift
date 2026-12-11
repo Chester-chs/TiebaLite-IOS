@@ -1,9 +1,7 @@
 import UIKit
 
-/// 吧页吸顶板块栏（iOS 26 原生 Liquid Glass 旗舰版）：
-/// - 外层采用 `UIGlassContainerEffect` 承载，零手工 0.5pt 硬边；
-/// - 选中态由单颗连续滑动的交互式 `UIGlassEffect` 透镜（activeLens）承载，支持 120Hz 真弹簧滑移，
-///   彻底取代原先每次切板块全量 `collectionView.reloadData()` + 每格新建 `UIGlassEffect` 的重开销写法。
+/// 吧页吸顶板块栏。JXPaging 把帖子列表排在栏下方，背后只有页面底色。
+/// 使用纯色轨道和一个滑动的选中胶囊，保留吸顶高度和横向滚动。
 @MainActor
 final class TiebaForumBoardsBarView: UIView {
   var onSelect: ((Int) -> Void)?
@@ -12,13 +10,8 @@ final class TiebaForumBoardsBarView: UIView {
   private var titles: [String] = []
   private var chipColor: UIColor = .secondarySystemFill
   private var onChipColor: UIColor = .label
-  private var contentSizeRegistration: UITraitChangeRegistration?
-  private var styleRegistration: UITraitChangeRegistration?
-
-  /// iOS 27 白底立体悬浮容器（零 120Hz 实时背景模糊，省电且层次更锐利）
   private let glassContainer = UIView()
   private let scrollView = UIScrollView()
-  /// 单颗 120Hz 弹簧滑移选中胶囊
   private let activeLens = UIView()
   private var buttons: [UIButton] = []
   private var lastLayoutSize: CGSize = .zero
@@ -64,18 +57,21 @@ final class TiebaForumBoardsBarView: UIView {
       scrollView.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
     ])
 
-    configureGlassEffects()
-    contentSizeRegistration = registerForTraitChanges([
+    updateSurfaceAppearance()
+    registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
-    ]) { (bar: TiebaForumBoardsBarView, _: UITraitCollection) in
-      bar.refreshButtonAppearance()
-      bar.setNeedsLayout()
-    }
-    styleRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
     ]) { (bar: TiebaForumBoardsBarView, _: UITraitCollection) in
       bar.updateSurfaceAppearance()
+      bar.refreshButtonAppearance()
+      bar.lastLayoutSize = .zero
+      bar.setNeedsLayout()
     }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(transparencyDidChange(_:)),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil
+    )
   }
 
   @available(*, unavailable)
@@ -89,15 +85,15 @@ final class TiebaForumBoardsBarView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    let radius = glassContainer.bounds.height / 2
-    if glassContainer.layer.cornerRadius != radius {
-      glassContainer.layer.cornerRadius = radius
-    }
-    layoutButtons(animatedLens: false)
-    if bounds.size != lastLayoutSize {
-      lastLayoutSize = bounds.size
-      updateShadow()
-    }
+    let size = glassContainer.bounds.size
+    guard size.width > 0, size.height > 0, size != lastLayoutSize else { return }
+    lastLayoutSize = size
+    glassContainer.layer.cornerRadius = size.height / 2
+    layer.shadowPath = UIBezierPath(roundedRect: glassContainer.frame, cornerRadius: size.height / 2).cgPath
+    // 首次吸顶布局时内层滚动视图可能还没有尺寸，先让它贴合轨道。
+    glassContainer.layoutIfNeeded()
+    layoutButtons()
+    scrollSelectedIntoView(animated: false)
   }
 
   // MARK: - 对外 API
@@ -107,80 +103,59 @@ final class TiebaForumBoardsBarView: UIView {
     self.titles = titles
     if selectedIndex >= titles.count { selectedIndex = max(0, titles.count - 1) }
     rebuildButtons()
+    lastLayoutSize = .zero
     setNeedsLayout()
   }
 
   func setSelected(_ index: Int, animated: Bool) {
-    guard titles.indices.contains(index) else { return }
-    let changed = index != selectedIndex
+    // 点按后分页器会同步回传同一索引，避免这次回传截断正在进行的滑移。
+    guard titles.indices.contains(index), index != selectedIndex else { return }
     selectedIndex = index
     refreshButtonAppearance()
-    moveLens(to: index, animated: animated && changed)
-    scrollSelectedIntoView(animated: animated && changed)
+    let animate = animated && !TiebaReduceMotion.isEnabled && window != nil
+    moveLens(to: index, animated: animate)
+    scrollSelectedIntoView(animated: animate)
   }
 
   func applyColors(chip: UIColor, onChip: UIColor) {
     chipColor = chip
     onChipColor = onChip
-    updateLensTint()
+    updateSurfaceAppearance()
     refreshButtonAppearance()
   }
 
-  // MARK: - 内部装配与 120Hz 液态透镜滑移
+  // MARK: - 轨道与选中态
 
-  private func configureGlassEffects() {
-    updateSurfaceAppearance()
-  }
-
-  private func updateLensTint() {
+  @objc private func transparencyDidChange(_ notification: Notification) {
     updateSurfaceAppearance()
   }
 
   private func updateSurfaceAppearance() {
     let isDark = traitCollection.userInterfaceStyle == .dark
+    let highContrast = traitCollection.accessibilityContrast == .high
+    let solid = highContrast || UIAccessibility.isReduceTransparencyEnabled
     let scale = max(traitCollection.displayScale, 1)
-    let trackAlpha: CGFloat = UIAccessibility.isReduceTransparencyEnabled ? 1.0 : (isDark ? 0.90 : 0.92)
+    let trackAlpha: CGFloat = solid ? 1 : 0.94
     glassContainer.backgroundColor = isDark
       ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: trackAlpha)
-      : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: trackAlpha)
+      : UIColor(red: 0.925, green: 0.932, blue: 0.947, alpha: trackAlpha)
     glassContainer.layer.borderWidth = 1 / scale
-    glassContainer.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.10)
-        : UIColor.black.withAlphaComponent(0.055)
-    ).cgColor
+    glassContainer.layer.borderColor = (highContrast ? UIColor.label : chipColor)
+      .resolvedColor(with: traitCollection).cgColor
     activeLens.backgroundColor = isDark
-      ? UIColor(red: 0.21, green: 0.21, blue: 0.24, alpha: 1)
+      ? UIColor(red: 0.265, green: 0.272, blue: 0.305, alpha: 1)
       : .white
-    activeLens.layer.borderWidth = 1 / scale
-    activeLens.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.14)
-        : UIColor.black.withAlphaComponent(0.04)
-    ).cgColor
-    updateShadow()
-  }
-
-  private func updateShadow() {
-    guard glassContainer.bounds.width > 1, glassContainer.bounds.height > 1 else { return }
-    let isDark = traitCollection.userInterfaceStyle == .dark
+    activeLens.layer.borderWidth = highContrast ? 1.5 : 1 / scale
+    activeLens.layer.borderColor = UIColor.label.resolvedColor(with: traitCollection)
+      .withAlphaComponent(highContrast ? 1 : (isDark ? 0.18 : 0.09)).cgColor
+    activeLens.layer.shadowColor = UIColor.black.cgColor
+    activeLens.layer.shadowOpacity = highContrast ? 0 : (isDark ? 0.16 : 0.07)
+    activeLens.layer.shadowRadius = 3
+    activeLens.layer.shadowOffset = CGSize(width: 0, height: 1)
     layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = isDark ? 0.34 : 0.09
-    layer.shadowRadius = 14
-    layer.shadowOffset = CGSize(width: 0, height: 4)
-    layer.shadowPath = UIBezierPath(
-      roundedRect: glassContainer.frame,
-      cornerRadius: glassContainer.bounds.height / 2
-    ).cgPath
-    if activeLens.bounds.width > 1, activeLens.bounds.height > 1 {
-      TiebaGlassContainerView.applySoftShadow(
-        to: activeLens,
-        cornerRadius: activeLens.bounds.height / 2,
-        opacity: isDark ? 0.24 : 0.08,
-        radius: 6,
-        offsetY: 2
-      )
-    }
+    layer.shadowOpacity = highContrast ? 0 : (isDark ? 0.16 : 0.045)
+    layer.shadowRadius = 7
+    layer.shadowOffset = CGSize(width: 0, height: 2)
   }
 
   private func rebuildButtons() {
@@ -190,6 +165,8 @@ final class TiebaForumBoardsBarView: UIView {
       let button = UIButton(type: .system)
       button.tag = index
       button.setTitle(title, for: .normal)
+      button.titleLabel?.lineBreakMode = .byTruncatingTail
+      button.accessibilityLabel = title
       button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .touchUpInside)
       button.addTarget(self, action: #selector(handlePressDown(_:)), for: .touchDown)
       button.addTarget(
@@ -205,61 +182,76 @@ final class TiebaForumBoardsBarView: UIView {
   }
 
   private func refreshButtonAppearance() {
+    let highContrast = traitCollection.accessibilityContrast == .high
+    let unselected = onChipColor.resolvedColor(with: traitCollection).withAlphaComponent(0.72)
     for (index, button) in buttons.enumerated() {
       let isSelected = index == selectedIndex
       button.titleLabel?.font = Self.measureFont(selected: isSelected)
-      button.setTitleColor(
-        isSelected ? onChipColor : onChipColor.withAlphaComponent(0.62),
-        for: .normal
-      )
+      button.setTitleColor(isSelected || highContrast ? .label : unselected, for: .normal)
       button.accessibilityTraits = isSelected ? [.button, .selected] : .button
     }
   }
 
-  private func layoutButtons(animatedLens: Bool) {
+  private func layoutButtons() {
     guard !buttons.isEmpty else {
       scrollView.contentSize = .zero
       activeLens.isHidden = true
       return
     }
-    // 内层 scrollView 的 frame 要等 glassContainer 自己的布局趟才定：本视图 layoutSubviews 第一次跑到这里时
-    // 它还是 0 高，按钮于是被排在 y = 0（贴着胶囊上沿、下面空 12pt；2026-12-10 的截图与 hierarchy 里
-    // 按钮是 [122,156]、胶囊是 [122,168]），之后也没人再触发重排。scrollView 四边贴 glassContainer，
-    // 两者等高，没定下来时用后者的。
-    let containerHeight = max(scrollView.bounds.height, glassContainer.bounds.height)
-    let y = (containerHeight - Self.pillHeight) / 2
+    // 点击区域占满 46pt 的轨道，34pt 的选中胶囊独立居中。
+    let containerHeight = glassContainer.bounds.height
     var x = Self.horizontalPadding
     let font = Self.measureFont(selected: true)
+    // 超长的服务端板块名最多占一屏，读屏仍能获取完整标题。
+    let maxWidth = max(44, glassContainer.bounds.width - 2 * Self.horizontalPadding)
     for (index, button) in buttons.enumerated() {
       let title = titles[index] as NSString
-      let width = ceil(title.size(withAttributes: [.font: font]).width) + 28
-      button.frame = CGRect(x: x, y: max(y, 0), width: width, height: Self.pillHeight)
+      let measuredWidth = ceil(title.size(withAttributes: [.font: font]).width) + 28
+      let width = min(maxWidth, max(44, measuredWidth))
+      button.bounds = CGRect(x: 0, y: 0, width: width, height: max(44, containerHeight))
+      button.center = CGPoint(x: x + width / 2, y: containerHeight / 2)
       x += width + Self.itemSpacing
     }
     let contentWidth = max(x - Self.itemSpacing + Self.horizontalPadding, scrollView.bounds.width)
     scrollView.contentSize = CGSize(width: contentWidth, height: containerHeight)
     activeLens.isHidden = false
-    moveLens(to: selectedIndex, animated: animatedLens)
+    moveLens(to: selectedIndex, animated: false)
   }
 
   private func moveLens(to index: Int, animated: Bool) {
     guard buttons.indices.contains(index) else { return }
-    let targetFrame = buttons[index].frame
-    guard targetFrame.width > 0 else { return }
-    let apply = {
-      self.activeLens.frame = targetFrame
+    let button = buttons[index]
+    guard button.bounds.width > 0 else { return }
+    // 按钮的触控高度大于胶囊高度，仅取其宽度和中心。
+    let lens = activeLens.layer
+    let current = lens.presentation() ?? lens
+    let oldPosition = current.position
+    let oldBounds = current.bounds
+    let oldPath = current.shadowPath
+    lens.removeAllAnimations()
+    activeLens.bounds = CGRect(x: 0, y: 0, width: button.bounds.width, height: Self.pillHeight)
+    activeLens.center = button.center
+    let path = UIBezierPath(roundedRect: activeLens.bounds, cornerRadius: Self.pillHeight / 2).cgPath
+    lens.shadowPath = path
+    guard animated, !oldBounds.isEmpty else { return }
+
+    // 同一颗弹簧驱动位置、宽度和阴影。连点时从当前画面接续，避免阴影先跳到新宽度。
+    @MainActor func spring(_ keyPath: String, from: Any, to: Any) {
+      TiebaLayerMotion.spring(
+        lens, keyPath: keyPath, from: from, to: to, parameters: TiebaMotionSpec.snappySpring,
+        key: keyPath, frameRateHost: self
+      )
     }
-    guard animated, !TiebaReduceMotion.isEnabled, window != nil else {
-      apply()
-      return
+    spring("position", from: NSValue(cgPoint: oldPosition), to: NSValue(cgPoint: lens.position))
+    if oldBounds != lens.bounds {
+      spring("bounds", from: NSValue(cgRect: oldBounds), to: NSValue(cgRect: lens.bounds))
+      if let oldPath { spring("shadowPath", from: oldPath, to: path) }
     }
-    TiebaMotionSpec.snappy(apply)
   }
 
   private func scrollSelectedIntoView(animated: Bool) {
     guard buttons.indices.contains(selectedIndex), scrollView.bounds.width > 0 else { return }
-    let target = buttons[selectedIndex].frame
-    let centeredX = target.midX - scrollView.bounds.width / 2
+    let centeredX = buttons[selectedIndex].center.x - scrollView.bounds.width / 2
     let maxOffset = max(scrollView.contentSize.width - scrollView.bounds.width, 0)
     let clamped = min(max(centeredX, 0), maxOffset)
     scrollView.setContentOffset(CGPoint(x: clamped, y: 0), animated: animated)
@@ -281,12 +273,15 @@ final class TiebaForumBoardsBarView: UIView {
   }
 
   @objc private func handlePressDown(_ sender: UIButton) {
+    // 只缩放文字，按住时仍保留原有命中范围。
+    guard let title = sender.titleLabel else { return }
     TiebaLiquidAnimation.press(
-      sender, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated, scale: 0.94)
+      title, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated, scale: 0.94)
   }
 
   @objc private func handlePressUp(_ sender: UIButton) {
+    guard let title = sender.titleLabel else { return }
     TiebaLiquidAnimation.press(
-      sender, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated, scale: 0.94)
+      title, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated, scale: 0.94)
   }
 }

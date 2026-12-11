@@ -1,15 +1,4 @@
-// 发现/动态 tab 根屏：悬浮原生 Liquid Glass 分段胶囊（推荐 | 关注 | 热榜 | 广场）+
-// 120Hz 全手势横向分页容器（UIScrollView isPagingEnabled）。
-//
-// 视觉与体验升级：
-// 1. 彻底遵循 iOS 26 UIKit 规范（零手写 UIBlurEffect + CAGradientLayer 渐变遮罩）：
-//    顶部滚动边缘交由系统 UIScrollEdgeEffect 原生渲染，内容全屏出血从交互式液态玻璃胶囊下方滚过，
-//    同时彻底消除每帧全宽实时高斯模糊 + 遮罩的 GPU 离屏合成开销。
-// 2. 支持任意位置左右横滑切换「推荐 ↔ 关注 ↔ 热榜 ↔ 广场」，顶部分段胶囊与手指 1:1
-//    实时联动并带液滴拉伸微动效；点击分段以 iOS 26 Fluid 弹簧丝滑滑页。
-// 3. 懒挂载子页 + 常驻保活：冷启动只挂载首屏「推荐」，横向拖动靠近或点击时才挂载
-//    对应子页，兼顾极低内存占用与切换零白屏；各分段独立保留滚动位与数据。
-// 4. 纵向滚动智能轻收纳：向下浏览时胶囊轻柔缩至 95% 让出视野，回滚或贴顶即刻复原。
+// 首页各分段按需挂载，独立保留列表位置。玻璃仅覆盖控件，状态栏用静态渐隐保护文字。
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
@@ -107,6 +96,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.setNeedsLayout()
     for child in segments where child.parent === self {
       if let feed = child as? TiebaExploreFeedViewController {
         feed.screenThemeDidChange()
@@ -150,9 +140,12 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private func setupFloatingChrome() {
     topFadeVeil.isUserInteractionEnabled = false
     topFadeVeil.backgroundColor = .clear
-    TiebaGlassContainerView.configureTopFadeGradient(topFadeGradient, traits: traitCollection)
     topFadeVeil.layer.addSublayer(topFadeGradient)
     view.addSubview(topFadeVeil)
+    registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
+      (controller: TiebaExploreViewController, _: UITraitCollection) in
+      controller.view.setNeedsLayout()
+    }
 
     segmented.accessibilityLabel = "首页内容分区"
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
@@ -167,7 +160,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   }
 
   private func layoutTopChrome() {
-    let veilHeight = view.safeAreaInsets.top + 60
+    // 只在系统状态栏下方留一小段过渡，让图片的颜色能进入分段玻璃。
+    let veilHeight = view.safeAreaInsets.top + (traitCollection.accessibilityContrast == .high ? 60 : 38)
     topFadeVeil.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: veilHeight)
     topFadeGradient.frame = topFadeVeil.bounds
     TiebaGlassContainerView.configureTopFadeGradient(topFadeGradient, traits: traitCollection)
