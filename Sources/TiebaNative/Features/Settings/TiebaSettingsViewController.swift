@@ -250,7 +250,7 @@ class TiebaSettingsViewController: TiebaFormPageController {
       return "正在检查…"
     case .done:
       guard let release = updateService.release else { return "看看有没有新版本" }
-      return updateService.hasUpdate ? "发现新版本 v\(release.version)" : "已是最新版本"
+      return updateService.hasUpdate ? "发现新版本 v\(release.version)" : "暂无可用更新"
     case .error:
       return "上次检查失败，点一下重试"
     case .idle:

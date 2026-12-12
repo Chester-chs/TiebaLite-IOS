@@ -7,8 +7,8 @@
 //
 // 内容与旧实现逐条同源（读数来自 TiebaUpdateService）：
 //   title：checking → 正在检查更新… / error → 检查更新失败 / 无 release → 检查更新 /
-//          hasUpdate → 发现新版本 v{version} / 否则 已是最新版本 v{currentVersion}
-//   meta（done+release）：{最新|当前} v{x}[ · 发布于 yyyy-MM-dd]
+//          检查完成后显示检查结果和本机版本
+//   meta（done+release）：最新发布 v{version}[ · 发布于 yyyy-MM-dd]
 //   meta（error）：error ?? 网络异常，请稍后重试
 //   notes（done+notes）：AttributedString(markdown:) 属性文本，可滚动
 //   按钮：done+release →「在浏览器中打开」（主色底/白字）+「关闭」；
@@ -201,7 +201,8 @@ final class TiebaUpdateDialogViewController: UIViewController {
     )
 
     if status == .done, let release {
-      let prefix = hasUpdate ? "最新 v\(release.version)" : "当前 v\(currentVersion)"
+      // 侧载的测试包可能比公开版新。发布日期和下方说明始终属于同一条 GitHub Release。
+      let prefix = "最新发布 v\(release.version)"
       let date = Self.formatDate(release.publishedAt)
       metaLabel.isHidden = false
       metaLabel.attributedText = Self.lineHeightAttributed(
@@ -247,7 +248,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     lastStatus = status
   }
 
-  /// 旧实现的标题计算（逐字）。
+  /// 标题说明本机有没有可用更新，下一行单独标注公开版。
   static func dialogTitle(
     status: TiebaUpdateStatus,
     release: TiebaReleaseInfo?,
@@ -256,8 +257,9 @@ final class TiebaUpdateDialogViewController: UIViewController {
   ) -> String {
     if status == .checking { return "正在检查更新…" }
     if status == .error { return "检查更新失败" }
-    guard let release else { return "检查更新" }
-    return hasUpdate ? "发现新版本 v\(release.version)" : "已是最新版本 v\(currentVersion)"
+    guard release != nil else { return "检查更新" }
+    let result = hasUpdate ? "发现新版本" : "暂无可用更新"
+    return "\(result)（当前 v\(currentVersion)）"
   }
 
   // MARK: - 动作（两处都带 press 触觉，与旧实现的调用点一致）

@@ -6,7 +6,7 @@
 //
 // 布局与文案逐字对齐旧实现：
 //   区块 1：hero 行（打包图 AboutIcon.png + 应用名 + Version x）
-//   区块 2「更新」：检查更新按钮 / 结果文字行（发现新版本… | 已是最新版本）/
+//   区块 2「更新」：检查更新按钮 / 结果文字行（发现新版本… | 暂无可用更新）/
 //                  失败文字行（检查失败：…）/ 条件出现的 Release 页面按钮
 //   区块 3「仓库与致谢」：5 个仓库按钮
 // 两段 footer 文案与 5 个按钮的标题/图标/URL 全部照搬（见下方常量）。
@@ -130,7 +130,7 @@ final class TiebaAboutViewController: UIViewController {
         kind: .text,
         title: service.hasUpdate
           ? "发现新版本 v\(release.version)（当前 v\(service.currentVersion)）"
-          : "已是最新版本（v\(service.currentVersion)）",
+          : "暂无可用更新（当前 v\(service.currentVersion)）",
         textStyle: "subheadline"
       ))
     }
