@@ -61,7 +61,7 @@ final class TiebaTabLayoutViewController: UITableViewController {
       note.topAnchor.constraint(equalTo: glass.bottomAnchor, constant: 14),
       note.leadingAnchor.constraint(equalTo: glass.leadingAnchor),
       note.trailingAnchor.constraint(equalTo: glass.trailingAnchor),
-      note.bottomAnchor.constraint(equalTo: header.bottomAnchor),
+      note.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -16),
     ])
     tableView.tableHeaderView = header
   }

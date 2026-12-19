@@ -19,8 +19,15 @@ final class TiebaFormRowCell: UITableViewCell {
   static var iconCache: [String: UIImage] = [:]
 
   private let toggle = UISwitch()
-  /// 整行透明按钮只负责弹出菜单。值和箭头由系统内容配置一起排版。
+  /// 左侧整行按钮只弹菜单，右侧短值作为系统附件占据独立宽度。
   private let pickerMenuButton = UIButton(type: .custom)
+  private lazy var pickerValueButton: UIButton = {
+    let button = UIButton(type: .custom)
+    button.isAccessibilityElement = false
+    button.showsMenuAsPrimaryAction = true
+    button.addAction(UIAction { _ in TiebaSceneHaptics.fire("sheet-present") }, for: .menuActionTriggered)
+    return button
+  }()
   /// 取色行的系统色井（自带色环外观与取色浮层，点击回调 .valueChanged）
   private let colorWell = UIColorWell()
 
@@ -94,6 +101,7 @@ final class TiebaFormRowCell: UITableViewCell {
     let explicitTint = context.explicitTint
 
     // ── 复用重置 ──
+    (accessoryView as? UIButton)?.menu = nil
     accessoryView = nil
     accessoryType = .none
     selectionStyle = .none
@@ -156,19 +164,19 @@ final class TiebaFormRowCell: UITableViewCell {
       : (row.kind == .button || row.kind == .confirm ? emphasized : .label)
     config.textProperties.numberOfLines = 0
 
+    var accessoryTitle: NSAttributedString?
     if row.kind == .picker {
       let valueColor: UIColor = row.disabled
         ? disabledColor
         : (explicitTint ? emphasized : .secondaryLabel)
-      configurePickerContent(&config, row: row, valueColor: valueColor)
+      accessoryTitle = configurePickerContent(&config, row: row, valueColor: valueColor)
     } else if row.kind == .link || row.kind == .toggle || row.kind == .button
       || row.kind == .confirm || row.kind == .menu {
       config.secondaryText = row.subtitle
-      // 副标题 = footnote(13) + secondaryLabel，**最多 2 行**（iOS 27 高密度目标规范）：
-      // 旧实现是 .body(17) —— 与主标题同号，设置页被撑成一面灰黑文字墙，行高也失控。
+      // 开关列占用固定宽度，其说明允许完整换行。
       config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .footnote)
       config.secondaryTextProperties.color = row.disabled ? disabledColor : .secondaryLabel
-      config.secondaryTextProperties.numberOfLines = 2
+      config.secondaryTextProperties.numberOfLines = row.kind == .toggle ? 0 : 2
     }
     if row.kind == .text {
       // 颜色规则与 SwiftUI 的 foregroundStyle 一致：调用方给了就用调用方的，
@@ -217,7 +225,17 @@ final class TiebaFormRowCell: UITableViewCell {
         attachPickerOverlay()
         pickerMenuButton.isHidden = false
         pickerMenuButton.isEnabled = !row.disabled
-        pickerMenuButton.menu = buildMenu(row: row)
+        let menu = buildMenu(row: row)
+        pickerMenuButton.menu = menu
+        if let accessoryTitle {
+          let button = pickerValueButton
+          button.setAttributedTitle(accessoryTitle, for: .normal)
+          button.frame = CGRect(
+            x: 0, y: 0, width: max(44, ceil(accessoryTitle.size().width) + 4), height: Self.minimumHeight)
+          button.isEnabled = !row.disabled
+          button.menu = menu
+          accessoryView = button
+        }
         accessibilityElements = [pickerMenuButton]
       }
 
@@ -259,11 +277,10 @@ final class TiebaFormRowCell: UITableViewCell {
     }
   }
 
-  /// 把标题和说明合为主栏，选中项和箭头放在值栏。两栏由 valueCell 一起测量，
-  /// 宽度不够时系统改为上下排版，避免整行按钮的文字压住说明。
+  /// 普通短值留在右侧，左侧说明按剩余宽度换行。长值或辅助字号交给系统上下排版。
   private func configurePickerContent(
     _ config: inout UIListContentConfiguration, row: TiebaFormRow, valueColor: UIColor
-  ) {
+  ) -> NSAttributedString? {
     config.textProperties.lineBreakMode = .byWordWrapping
     config.textProperties.adjustsFontSizeToFitWidth = false
     if let subtitle = row.subtitle, !subtitle.isEmpty {
@@ -278,7 +295,7 @@ final class TiebaFormRowCell: UITableViewCell {
       config.attributedText = caption
     }
 
-    guard !row.options.isEmpty else { return }
+    guard !row.options.isEmpty else { return nil }
     let selected = row.options.first { $0.value == row.value }?.label ?? row.value ?? ""
     pickerMenuButton.accessibilityLabel = row.title
     pickerMenuButton.accessibilityValue = selected
@@ -306,7 +323,13 @@ final class TiebaFormRowCell: UITableViewCell {
       if !selected.isEmpty { value.mutableString.append("\u{00A0}") }
       value.append(NSAttributedString(attachment: attachment))
     }
+    if row.subtitle?.isEmpty == false,
+       !traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
+       font.pointSize <= 21, value.size().width <= 118 {
+      return value
+    }
     config.secondaryAttributedText = value
+    return nil
   }
 
   /// RowIcon 形态图标：30x30 圆角色块 + 15pt semibold 白色系统符号。

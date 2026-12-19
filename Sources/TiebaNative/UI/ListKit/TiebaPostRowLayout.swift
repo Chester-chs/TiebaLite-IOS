@@ -109,6 +109,8 @@ enum TiebaPostRowLayout {
     return UIFont(descriptor: descriptor, size: base.pointSize)
   }
   static var actionFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .medium) }
+  /// 点赞数字用等宽字形，必须用同一份字体测量和绘制，尤其是包含多个 1 的数字。
+  static var likeCountFont: UIFont { TiebaFont.tabular(actionFont) }
   static var moreFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
   static var pillFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
   /// 排序药丸尾部那个向下箭头（点开 = 热门/正序/倒序三档菜单）。

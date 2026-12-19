@@ -116,7 +116,7 @@ extension TiebaPostRowPlan {
       ? contentX
       : contentX + avatarSide + TiebaPostRowLayout.avatarGap
 
-    let actionFont = TiebaPostRowLayout.actionFont
+    let actionFont = TiebaPostRowLayout.likeCountFont
     let likeText = inputs.likeText
     let likeIconSide: CGFloat = 18
     let likeGap: CGFloat = 4

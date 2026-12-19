@@ -81,7 +81,7 @@ extension TiebaPostRowView {
     floorLabel.font = TiebaPostRowLayout.lzFont
     hotLabel.font = TiebaPostRowLayout.lzFont
     // M-B ⑤：点赞计数等宽数字，数字变化（999→1.0万）不抖宽。
-    likeLabel.font = TiebaFont.tabular(TiebaPostRowLayout.actionFont)
+    likeLabel.font = TiebaPostRowLayout.likeCountFont
     nameLabel.numberOfLines = plan.nameMaxLines
     nameLabel.lineBreakMode = plan.nameMaxLines == 0
       ? .byWordWrapping
