@@ -87,7 +87,6 @@ extension TiebaExploreFeedViewController {
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
-    stateView.isUserInteractionEnabled = false
     guard shouldAnimate else {
       stateView.alpha = 1
       return
@@ -112,7 +111,7 @@ extension TiebaExploreFeedViewController {
   func showList() {
     // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
     list.revealWhenReady { [weak self] in
-      guard let self else { return }
+      guard let self, !self.items.isEmpty else { return }
       let fromState = self.stateView.isHidden == false
       self.list.isHidden = false
       self.list.isUserInteractionEnabled = true
@@ -140,10 +139,11 @@ extension TiebaExploreFeedViewController {
           self.stateView.alpha = 0
         },
         completion: { _ in
-          self.stateView.isHidden = true
-          self.stateView.alpha = 1
           self.list.alpha = 1
           self.list.transform = .identity
+          guard !self.items.isEmpty else { return }
+          self.stateView.isHidden = true
+          self.stateView.alpha = 1
           self.scheduleTopAnchorAfterRefresh()
         }
       )

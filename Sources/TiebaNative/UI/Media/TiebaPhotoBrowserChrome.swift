@@ -4,12 +4,34 @@ import JXPhotoBrowser
 import Nuke
 import UIKit
 
+/// 分享回调持有文件，和看图页的生命周期无关。UIKit 拒绝展示或直接释放面板时也能清理。
+private final class TiebaPhotoShareFileCleanup {
+  private var url: URL?
+
+  init(_ url: URL) { self.url = url }
+
+  func remove() {
+    guard let url else { return }
+    // 如果面板关闭时文件仍被占用，释放回调时再试一次。
+    if (try? FileManager.default.removeItem(at: url)) != nil { self.url = nil }
+  }
+
+  deinit { remove() }
+}
+
 @MainActor
 final class TiebaPhotoBrowserActionController {
   /// 胶囊提示宿主（浏览器 view）。weak：会话释放即失效。
   weak var pillHost: UIView?
   /// Alert/分享面板的宿主 VC（浏览器自身）。
   weak var presenter: UIViewController?
+
+  private var availablePresenter: UIViewController? {
+    guard let presenter, presenter.viewIfLoaded?.tiebaIsOnScreen == true,
+          !presenter.isBeingDismissed, !presenter.isBeingPresented,
+          presenter.presentedViewController == nil else { return nil }
+    return presenter
+  }
 
   /// 胶囊视图。**不能在存储属性默认值里直接 TiebaPhotoBrowserPillView()**：
   /// Swift 6.4 对"nonisolated 上下文里的 main actor 隔离默认值"是硬错误
@@ -175,14 +197,17 @@ final class TiebaPhotoBrowserActionController {
   /// （share 的 completion）本来就是 @MainActor 闭包，这里把隔离显式写进签名。
   @MainActor
   private func presentShareSheet(data: Data, sourceURL: URL) {
-    guard let presenter, presenter.view.tiebaIsOnScreen else { return }
+    guard let presenter = availablePresenter else {
+      showTransientFailure("暂时无法打开分享面板，请稍后重试")
+      return
+    }
     do {
       let fileURL = try Self.writeTemporaryFile(data: data, sourceURL: sourceURL)
-      // 呈现收敛到 TiebaShareSheet（与上层门面 sharePresent 同一份实现）：
-      // iPad 锚点/completion 时序只有一处，成功与否由返回值判断（不在窗口上=false）。
-      _ = TiebaShareSheet.present(fileURL: fileURL, from: presenter) {
-        // 分享结束即清理临时文件（成功/取消/失败都清）。
-        try? FileManager.default.removeItem(at: fileURL)
+      let cleanup = TiebaPhotoShareFileCleanup(fileURL)
+      let shown = TiebaShareSheet.present(fileURL: fileURL, from: presenter, completion: cleanup.remove)
+      if !shown {
+        cleanup.remove()
+        showTransientFailure("暂时无法打开分享面板，请稍后重试")
       }
     } catch {
       presentAlert(title: "分享失败", message: Self.readableMessage(error) ?? "无法创建分享文件")
@@ -210,8 +235,11 @@ final class TiebaPhotoBrowserActionController {
   // MARK: 提示
 
   private func presentAlert(title: String, message: String) {
-    guard let presenter, presenter.view.tiebaIsOnScreen,
-          presenter.presentedViewController == nil else { return }
+    // 保存先失败时给分享留出展示位置。面板已打开时也能从窗口顶部看到错误。
+    guard !isSharing, let presenter = availablePresenter else {
+      showTransientFailure("\(title) · \(message)")
+      return
+    }
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "好", style: .default))
     presenter.present(alert, animated: true)

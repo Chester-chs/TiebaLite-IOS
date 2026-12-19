@@ -22,7 +22,9 @@ extension TiebaSearchViewController {
     case .visibleRangeChange(let start, let end, let count):
       if activeTab == .thread {
         // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
-        let ids = (start..<min(end, threadHits.count)).map { threadHits[$0].id }
+        let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: threadHits.count)
+        guard !range.isEmpty else { return }
+        let ids = threadHits[range].map { $0.id }
         TiebaThreadWarmup.schedule(ids)
         // 距页尾 ≤4 行时预取下一页，用户滚到底时直接发布（issue #16 第 4 点）。
         prefetchNextPageIfNeeded(visibleEnd: end, total: count)

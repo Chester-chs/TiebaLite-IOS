@@ -73,6 +73,15 @@ enum TiebaState {
 }
 
 final class TiebaStateContentView: UIView {
+  /// 覆盖在可下拉刷新的列表上时，只让操作按钮接收触摸。独立状态页仍用系统默认行为。
+  var passesThroughBackgroundTouches = false
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard let hit = super.hitTest(point, with: event) else { return nil }
+    guard passesThroughBackgroundTouches else { return hit }
+    return buttonViews.values.contains { hit === $0 || hit.isDescendant(of: $0) } ? hit : nil
+  }
+
   // MARK: - 数据（整份替换 → 重画；视图不做业务判断）
 
   /// 类型化状态（写入即装配整套视图）；nil = 调用方仍走逐属性 API。

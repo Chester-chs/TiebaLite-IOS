@@ -58,6 +58,10 @@ extension TiebaHomeViewController {
     }
     followedForumsTask?.cancel()
     followedForumsTask = nil
+    if followedForumsUid != uid {
+      forums = []
+      hasLoadedOnce = false
+    }
     followedForumsUid = uid
     guard isLoggedIn else {
       isLoading = false
@@ -71,7 +75,7 @@ extension TiebaHomeViewController {
     followedForumsTask = Task { @MainActor in
       defer {
         // 切号后旧请求的收尾不得碰新账号的状态（新请求可能已经在飞）。
-        if self.followedForumsUid == uid {
+        if !Task.isCancelled, self.followedForumsUid == uid {
           self.followedForumsTask = nil
           isLoading = false
           isUserRefresh = false
@@ -81,7 +85,7 @@ extension TiebaHomeViewController {
       do {
         let list = try await TiebaFollowedForums.fetchAll(force: force)
         // 响应落地前再校验账号：切号后旧账号列表不能覆写新账号的屏（B8）。
-        guard uid == TiebaUserAPI.uid else { return }
+        guard !Task.isCancelled, uid == TiebaUserAPI.uid else { return }
         forums = list
         loadedDay = TiebaFollowedForums.today()
         hasLoadedOnce = true
@@ -89,7 +93,7 @@ extension TiebaHomeViewController {
           showState(compactState(
             image: "tray",
             text: "还没有关注的贴吧",
-            secondary: "去动态页发现感兴趣的贴吧",
+            secondary: "去首页发现感兴趣的贴吧",
             buttonID: "retry",
             buttonTitle: "刷新",
             buttonIcon: "arrow.clockwise"
@@ -100,7 +104,7 @@ extension TiebaHomeViewController {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
-        guard uid == TiebaUserAPI.uid else { return }
+        guard !Task.isCancelled, uid == TiebaUserAPI.uid else { return }
         if forums.isEmpty {
           showState(compactState(
             image: "wifi.exclamationmark",

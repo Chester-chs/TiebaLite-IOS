@@ -57,7 +57,8 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
   private var account: TiebaAccountProfile?
   private var profile: TiebaUserProfile?
   private var profileUid = ""
-  private var isLoadingProfile = false
+  private var loadingProfileUid: String?
+  private var profileTask: Task<Void, Never>?
   private var hasPlayedInitialEntrance = false
   private var measuredHeaderWidth: CGFloat = 0
 
@@ -125,24 +126,31 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
   private func reload(force: Bool) {
     let loggedIn = TiebaUserAPI.isLoggedIn
     account = loggedIn ? currentAccount() : nil
+    let uid = (account?.uid).flatMap { $0.isEmpty ? nil : $0 } ?? TiebaUserAPI.uid
+    if !loggedIn || loadingProfileUid != uid {
+      profileTask?.cancel()
+      profileTask = nil
+      loadingProfileUid = nil
+    }
     if profileUid != (account?.uid ?? "") {
       profile = nil
       profileUid = ""
     }
     applyAccount(animateStats: false)
-    let uid = (account?.uid).flatMap { $0.isEmpty ? nil : $0 } ?? TiebaUserAPI.uid
     guard loggedIn, !uid.isEmpty else {
       profile = nil
       profileUid = ""
       return
     }
     if !force, profile != nil, profileUid == uid { return }
-    guard !isLoadingProfile else { return }
-    isLoadingProfile = true
-    Task { @MainActor in
-      defer { isLoadingProfile = false }
-      guard let result = try? await TiebaUserAPI.profile(uid: uid) else { return }
-      guard TiebaUserAPI.uid == uid else { return }
+    guard loadingProfileUid != uid else { return }
+    loadingProfileUid = uid
+    profileTask = Task { @MainActor [weak self] in
+      let result = try? await TiebaUserAPI.profile(uid: uid)
+      guard let self, !Task.isCancelled, self.loadingProfileUid == uid else { return }
+      self.profileTask = nil
+      self.loadingProfileUid = nil
+      guard let result, TiebaUserAPI.uid == uid else { return }
       profile = result
       profileUid = uid
       applyAccount(animateStats: true)
@@ -937,6 +945,9 @@ private final class TiebaMyHeaderView: UIView {
   private func updateAmbientBackdrop(urlString: String) {
     let disableBlur = UIAccessibility.isReduceTransparencyEnabled
     guard !disableBlur, !urlString.isEmpty, let url = URL(string: urlString) else {
+      cancelRequest(for: ambientImageView)
+      ambientImageView.image = nil
+      lastAmbientURL = ""
       ambientImageView.isHidden = true
       return
     }

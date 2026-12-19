@@ -81,6 +81,16 @@ final class TiebaBackgroundSnapshot: Sendable {
     set { state.withLock { $0.forumNames = newValue } }
   }
 
+  /// 仅更新关注列表。同一次加锁内核对归属并替换两列，避免旧请求给新账号写入吧名。
+  func replaceFollowedForums(ids: [String], names: [String], for expectedUID: String) -> Bool {
+    state.withLock { current in
+      guard current.uid == expectedUID else { return false }
+      current.forumIds = ids
+      current.forumNames = names
+      return true
+    }
+  }
+
   func save(_ payload: [String: Any]) {
     // 先在锁外把 JSON 解成值，再一次性替换整份 State：锁窗口只有赋值，没有解析。
     var next = State()

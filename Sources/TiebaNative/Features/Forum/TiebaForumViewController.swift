@@ -66,31 +66,20 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var classifies: [TiebaForumClassify] = []
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
-  /// 吧默认排序只播种一次（进新吧会话）。
-  var didSeedSort = false
-  var loadingBoards: Set<Int> = []
   /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
   var boardErrors: [Int: String] = [:]
   /// 首屏已落地过的板块：区分「还没拉过」和「拉了但一条没有」（后者才提示没有帖子）。
   var loadedBoards: Set<Int> = []
-  var isLoading: Bool { loadingBoards.contains(currentTab) }
-  var isLoadingMore = false
-  /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。
-  /// sort/classifyId 必须进键：切排序/切分类后同一 (tab, page) 已是另一份请求，
-  /// 只按 (tab, page) 去重会把新请求静默吞掉、旧请求随后按旧语义落地。
-  struct LoadKey: Hashable {
-    let tab: Int
+  struct LoadKey: Equatable {
     let page: Int
     let sort: Int
     let classifyId: String?
   }
-  var inFlightLoads: Set<LoadKey> = []
-  var isUserRefresh = false
+  /// 每个板块各自保留最新请求。序号只用于区分同一板块先后发出的同名请求。
   var loadSeq = 0
-  /// 每个板块最近一次 load() 的代际。只有它收尾才算这个板块「不在拉」，也只有它的回包被作废
-  /// 时才补拉：在途键按值存取（旧请求收尾会摘掉同键新请求的标记），不能拿来判断「还有没有
-  /// 更新的请求在途」；不分新旧就补拉会让两个请求互相作废、无限重发。
-  var latestLoadSeq: [Int: Int] = [:]
+  var inFlightLoads: [Int: (key: LoadKey, seq: Int)] = [:]
+  /// 列表行按 currentTab 生成。离屏时只暂存数据，回到该板块再交给对应列表。
+  var pendingBoardPages: [Int: (key: LoadKey, result: TiebaForumFeedPage)] = [:]
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
   var drivers: [Int: TiebaRowPageDriver] = [:]
   var recordedVisit = false

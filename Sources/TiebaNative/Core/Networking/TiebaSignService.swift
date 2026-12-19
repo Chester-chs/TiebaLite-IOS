@@ -124,19 +124,27 @@ final class TiebaSignService {
     // 展示位只有灵动岛（liveActivitySignEnabled 关掉就后台静默完成）。
     let islandMode = TiebaPreferenceSnapshot.bool("liveActivitySignEnabled", default: true)
     var activityId: String? = islandMode ? startActivity(total: 0) : nil
+    let generation = TiebaFollowedForums.generation
 
     Task { @MainActor in
+      // 慢速签到可能跨过一次换号。旧任务不能再取下一批，也不能回填新账号的勾号。
+      func checkList() throws {
+        guard generation == TiebaFollowedForums.generation else { throw CancellationError() }
+      }
       var success = 0
       var fail = 0
       var exp = 0
       var signedIds: [String] = []
       do {
+        try checkList()
         let forums = try await TiebaFollowedForums.fetchAll(force: true)
+        try checkList()
         let targets = forums.filter { !$0.isSign }
         guard !targets.isEmpty else {
           // 成长签到（F-C）：吧签与成长任务互相独立，即使全部吧都已签也补一次；
           // 失败静默 —— 普通签到结果不受影响（allowlist 拒发/风控都在这里吞掉）。
           let growthDone = await performGrowthSign()
+          try checkList()
           finishDisplay(activityId: activityId, success: 0, fail: 0, exp: 0)
           isSigning = false
           onStateChange?()
@@ -161,6 +169,7 @@ final class TiebaSignService {
           var handled = Set<String>()
           var offset = 0
           while offset < targets.count, !cancelRequested {
+            try checkList()
             let chunk = Array(targets[offset..<min(offset + chunkSize, targets.count)])
             for forum in chunk {
               if let index = progressItems.firstIndex(where: { $0.forumId == forum.forumId }) {
@@ -172,6 +181,7 @@ final class TiebaSignService {
               success: success, fail: fail, exp: exp, name: chunk.first?.forumName ?? ""
             )
             let outcomes = try await signBatch(chunk)
+            try checkList()
             for item in outcomes {
               handled.insert(item.forumId)
               if item.signed { success += 1; exp += item.exp; signedIds.append(item.forumId) }
@@ -196,6 +206,7 @@ final class TiebaSignService {
         let failAutoStop = TiebaPreferenceSnapshot.bool("failAutoStop", default: true)
         let slow = TiebaPreferenceSnapshot.bool("slowSignMode", default: false)
         for (index, forum) in remaining.enumerated() {
+          try checkList()
           if cancelRequested { break }
           if let itemIndex = progressItems.firstIndex(where: { $0.forumId == forum.forumId }) {
             progressItems[itemIndex].status = "signing"
@@ -205,6 +216,7 @@ final class TiebaSignService {
             )
           }
           let result = try? await signOne(forum)
+          try checkList()
           if let result, result.signed {
             success += 1
             exp += result.exp
@@ -231,9 +243,11 @@ final class TiebaSignService {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
           }
         }
-        TiebaFollowedForums.markSigned(signedIds)
+        try checkList()
+        TiebaFollowedForums.markSigned(signedIds, generation: generation)
         // 成长签到（F-C）：普通签到成功后再补 sign_growth；失败静默、不回滚已签结果。
         let growthDone = success > 0 ? await performGrowthSign() : false
+        try checkList()
         finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
         activityId = nil
         isSigning = false
@@ -257,6 +271,18 @@ final class TiebaSignService {
         // 勾号回填 + 由调用方（页面）失效缓存重拉服务端 is_sign。
         onFinished?()
       } catch {
+        if generation != TiebaFollowedForums.generation {
+          progressItems = []
+          progressDone = 0
+          progressSuccess = 0
+          progressFail = 0
+          progressExp = 0
+          finishDisplay(activityId: activityId, success: 0, fail: 0, exp: 0)
+          isSigning = false
+          notifyProgress()
+          onStateChange?()
+          return
+        }
         lastError = error.localizedDescription
         finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
         activityId = nil

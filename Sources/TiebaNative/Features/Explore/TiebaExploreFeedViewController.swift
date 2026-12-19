@@ -30,6 +30,13 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   }
 
   let segment: Segment
+  // 本次列表的来源固定到下次重建，翻页与首屏不得使用两档不同的设置。
+  let followedMode = TiebaFollowedFeed.mode
+  private let accountKey = TiebaPageCache.currentAccountKey()
+  var isCurrentAccount: Bool { accountKey == TiebaPageCache.currentAccountKey() }
+  var snapshotSegment: String {
+    segment == .followed ? "followed_\(followedMode)" : segment.rawValue
+  }
   let list = TiebaKindListContentView()
   /// 整页发布驱动（页键 = explore-<rec|concern|followed>-<seq>）：测量在后台，旧页后到
   /// 不覆盖新页。
@@ -63,6 +70,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   /// 数据代际：reload 重拉首屏时自增。在飞的翻页回包若代际已变就整包丢弃，
   /// 否则「触底翻页中下拉刷新」会把旧页 items 追加到新首屏之后（分页竞态）。
   var loadGeneration = 0
+  var feedTask: Task<Void, Never>?
   var isLoading = false
   var isLoadingMore = false
   var isUserRefresh = false
@@ -72,6 +80,13 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var prefToken: TiebaPreferenceObservation?
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
+
+  func invalidateFeedRequests() {
+    loadGeneration += 1
+    feedTask?.cancel()
+    feedTask = nil
+    isLoadingMore = false
+  }
 
   init(segment: Segment) {
     self.segment = segment
@@ -101,8 +116,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
-    // 触摸穿透：状态层只负责画，手势落到底下仍可见的列表上（下拉刷新不被空态挡住）。
-    stateView.isUserInteractionEnabled = false
+    stateView.passesThroughBackgroundTouches = true
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     // 按下预载：手指按住卡片约 0.08 秒就开始拉这帖首屏（松手进帖时内存命中或合并在途请求）。
     list.onRowPressBegan = { [weak self] index in

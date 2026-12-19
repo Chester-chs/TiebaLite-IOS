@@ -30,7 +30,7 @@ name: 01-home-feed
 - takeScreenshot: 01-3-hot
 - tapOn: "推荐"
 - takeScreenshot: 01-4-back-to-recommend
-# 「关注」已移至推荐的长按菜单，仍要验证原有信息流和滚动。
+# 未登录时选择关注动态，继续显示原来的系统推荐，不重复拉取另一份推荐。
 - longPressOn: "推荐"
 - assertVisible: "关注的吧动态"
 - takeScreenshot: 01-4b-source-menu
@@ -41,6 +41,7 @@ name: 01-home-feed
     duration: 400
 - takeScreenshot: 01-5-followed
 - longPressOn: "推荐"
+- takeScreenshot: 01-5b-guest-source
 - tapOn: "系统推荐"
 - assertVisible: "热榜"
 - takeScreenshot: 01-6-recommend-restored

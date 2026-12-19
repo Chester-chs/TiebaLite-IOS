@@ -93,6 +93,10 @@ extension TiebaForumViewController {
     buckets = Array(repeating: [], count: newBoards.count)
     pages = Array(repeating: 1, count: newBoards.count)
     hasMores = Array(repeating: true, count: newBoards.count)
+    // 默认排序在发出首个请求前确定，避免其他板块先返回时改变正在加载的排序。
+    sortType = TiebaPreferenceSnapshot.string("defaultSortType") == "1" ? 1 : 0
+    inFlightLoads.removeAll()
+    pendingBoardPages.removeAll()
     boardErrors.removeAll()
     loadedBoards.removeAll()
     drivers.removeAll()
@@ -210,8 +214,6 @@ extension TiebaForumViewController {
       }
       updateHeader()
       boardsBar.setSelected(index, animated: animated)
-      // 切回「上次还没加载完」的板块时旧在途键会挡住新请求；先摘掉它（与旧切 tab 同口径）。
-      invalidateInFlight(tab: index)
     } else {
       boardsBar.setSelected(index, animated: false)
     }
@@ -234,15 +236,22 @@ extension TiebaForumViewController {
       _ = boardList(at: index)
       updateHeader()
       boardsBar.setSelected(index, animated: false)
-      invalidateInFlight(tab: index)
     }
     loadBoardIfNeeded(index)
     refreshBoardState(index)
   }
 
   func loadBoardIfNeeded(_ index: Int) {
-    guard boards.indices.contains(index) else { return }
-    guard buckets[index].isEmpty, !loadingBoards.contains(index) else { return }
+    guard index == currentTab, boards.indices.contains(index), inFlightLoads[index] == nil else { return }
+    if var pending = pendingBoardPages.removeValue(forKey: index),
+      pending.key == loadKey(tab: index, page: pending.key.page)
+    {
+      // 在没有名片时可以补齐；否则保留最新的关注、签到状态。
+      if card != nil { pending.result.card = nil }
+      apply(pending.result, tab: index, page: pending.key.page)
+      return
+    }
+    guard buckets[index].isEmpty, !loadedBoards.contains(index) else { return }
     load(tab: index, page: 1)
   }
 

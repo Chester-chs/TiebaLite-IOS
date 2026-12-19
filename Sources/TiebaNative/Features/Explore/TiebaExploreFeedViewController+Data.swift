@@ -5,7 +5,7 @@ extension TiebaExploreFeedViewController {
   // MARK: - 数据
 
   func reload() {
-    guard !isLoading else {
+    guard isCurrentAccount, !isLoading else {
       cancelPendingTopAnchorRefresh()
       list.endRefreshing()
       return
@@ -16,26 +16,33 @@ extension TiebaExploreFeedViewController {
       showState(.login(text: "请先登录", secondary: "登录后查看关注动态"), animated: true)
       return
     }
-    loadGeneration += 1
+    invalidateFeedRequests()
+    let generation = loadGeneration
     isLoading = true
+    list.footerState = items.isEmpty ? .hidden : (hasMore ? .more : .none)
     if items.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    feedTask = Task { @MainActor in
       defer {
+        if generation == loadGeneration { feedTask = nil }
         isLoading = false
         isUserRefresh = false
         list.endRefreshing()
       }
       do {
+        try Task.checkCancellation()
         let result = try await fetch(page: 1)
+        guard isCurrentAccount, generation == loadGeneration else { return }
         pageTag = result.pageTag
         items = result.items
         hasMore = result.hasMore
         page = 1 + result.pagesConsumed
         lastLoadedAt = Date()
-        isLoadingMore = false
-        TiebaFeedAPI.saveSnapshot(items, segment: segment.rawValue)
+        if result.canCache {
+          TiebaFeedAPI.saveSnapshot(items, segment: snapshotSegment)
+        }
         publishFresh()
         if items.isEmpty {
+          list.footerState = .hidden
           cancelPendingTopAnchorRefresh()
           showState(emptyState, animated: true)
         } else {
@@ -44,6 +51,7 @@ extension TiebaExploreFeedViewController {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
+        guard isCurrentAccount, generation == loadGeneration else { return }
         cancelPendingTopAnchorRefresh()
         if items.isEmpty {
           showState(.error(message: error.localizedDescription), animated: true)
@@ -56,23 +64,23 @@ extension TiebaExploreFeedViewController {
   }
 
   func loadMore() {
-    guard hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
+    guard isCurrentAccount, !items.isEmpty, hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
     isLoadingMore = true
     list.footerState = .loading
     let generation = loadGeneration
-    Task { @MainActor in
+    feedTask = Task { @MainActor in
       var didFail = false
       defer {
-        isLoadingMore = false
         if generation == loadGeneration {
-          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
-        } else {
-          list.footerState = hasMore ? .more : .none
+          feedTask = nil
+          isLoadingMore = false
+          list.footerState = items.isEmpty ? .hidden : (didFail ? .retry : (hasMore ? .more : .none))
         }
       }
       do {
+        try Task.checkCancellation()
         let result = try await fetch(page: page)
-        guard generation == loadGeneration else { return }
+        guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
         page += result.pagesConsumed
         pageTag = result.pageTag
         hasMore = result.hasMore
@@ -81,7 +89,7 @@ extension TiebaExploreFeedViewController {
         items.append(contentsOf: result.items.filter { $0.id.isEmpty || !shown.contains($0.id) })
         publishFresh()
       } catch {
-        guard generation == loadGeneration else { return }
+        guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
@@ -90,6 +98,7 @@ extension TiebaExploreFeedViewController {
 
   struct FetchResult {
     var items: [TiebaTypedFeedItem] = []
+    var canCache = true
     var hasMore = false
     var pageTag = ""
     /// 这次 fetch 实际消耗的页数（质量门槛滤得太狠时会自动多拉几页，调用方据此推进 page）。
@@ -113,11 +122,11 @@ extension TiebaExploreFeedViewController {
     case .personalized:
       return try await fetchPersonalized(page: page, filterAds: filterAds)
     case .followed:
-      // 没登录拿不到关注的吧列表：这一段退回系统推荐（与「推荐」同一套门槛与补页）。
-      guard isLoggedIn else { return try await fetchPersonalized(page: page, filterAds: filterAds) }
+      // 游客由首页直接显示系统推荐。切换账号时不要再向旧的关注列表写入推荐帖。
+      guard isLoggedIn else { throw CancellationError() }
       do {
         let feed = try await TiebaFollowedFeed.page(
-          page, filterAds: filterAds, mixRecommendations: TiebaFollowedFeed.mixesRecommendations)
+          page, filterAds: filterAds, mixRecommendations: followedMode == "mixed")
         var result = FetchResult()
         result.items = feed.items
         result.hasMore = feed.hasMore
@@ -125,8 +134,10 @@ extension TiebaExploreFeedViewController {
       } catch {
         // 拿不到关注列表（如登录过期）或这批吧都没加载出来：「关注的吧为主」退回系统推荐；
         // 「只看关注的吧」如实报错。被取消（换页 / 重新加载）不算失败，不退回。
-        if Task.isCancelled || TiebaFollowedFeed.mode == "followedOnly" { throw error }
-        return try await fetchPersonalized(page: page, filterAds: filterAds)
+        guard isCurrentAccount, !Task.isCancelled, followedMode == "mixed" else { throw error }
+        var fallback = try await fetchPersonalized(page: page, filterAds: filterAds)
+        fallback.canCache = false
+        return fallback
       }
     case .concern:
       var result = FetchResult()
@@ -149,6 +160,7 @@ extension TiebaExploreFeedViewController {
     var result = FetchResult()
     do {
       let page1 = try await TiebaFeedAPI.personalized(loadType: page == 1 ? 1 : 2, page: page)
+      try Task.checkCancellation()
       result.items = TiebaFeedFilter.visible(page1.items, filterAds: filterAds)
       result.hasMore = page1.hasMore
       // 门槛或屏蔽的吧都可能把一批滤空：任一规则在就补页。
@@ -159,10 +171,11 @@ extension TiebaExploreFeedViewController {
         // 还不够再补第三页（上限仍是 maxAutoFillPages）。补页失败不影响已拿到的结果。
         async let secondPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 1)
         async let thirdPage = TiebaFeedAPI.personalized(loadType: 2, page: page + 2)
-        var succeeded = 0
-        for next in [try? await secondPage, try? await thirdPage] {
-          guard let next else { continue }
-          succeeded += 1
+        let pages = [try? await secondPage, try? await thirdPage]
+        try Task.checkCancellation()
+        let accepted = TiebaFeedPaging.consecutivePages(pages) { $0.hasMore }
+        var succeeded = accepted.count
+        for next in accepted {
           result.items += TiebaFeedFilter.visible(next.items, filterAds: filterAds)
           result.hasMore = next.hasMore
         }
@@ -176,8 +189,7 @@ extension TiebaExploreFeedViewController {
         }
         // 同时拉的几页可能有重叠：按帖子 id 去重（先到先留）。
         result.items = Self.uniqueById(result.items)
-        // 页码只按拉成功的页推进（与原先「失败就停、下次重试」一致）；
-        // 重试时拉回的重复帖子由去重挡掉。
+        // 按连续成功的页数推进。
         result.pagesConsumed = 1 + succeeded
       }
     }
@@ -185,7 +197,8 @@ extension TiebaExploreFeedViewController {
   }
 
   func seedItems() -> [TiebaTypedFeedItem]? {
-    let snapshot = TiebaFeedAPI.cachedSnapshot(segment: segment.rawValue)
+    guard isCurrentAccount, segment == .personalized || isLoggedIn else { return nil }
+    let snapshot = TiebaFeedAPI.cachedSnapshot(segment: snapshotSegment)
     guard !snapshot.isEmpty else { return nil }
     let filtered = TiebaFeedFilter.visible(
       snapshot,

@@ -1,0 +1,77 @@
+appId: com.tiebalite.app
+name: 12-switch-and-favorites
+---
+# 游客只检查收藏页入口和空态，不登录、不做实际收藏或删除。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "我的收藏"
+- extendedWaitUntil:
+    visible: "需要登录"
+    timeout: 15000
+- assertVisible: "登录百度账号"
+- takeScreenshot: 12-1-guest-favorites
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- extendedWaitUntil:
+    visible: "通用设置"
+    timeout: 10000
+- tapOn: "首页"
+- tapOn: "热榜"
+# 分类由服务器返回。分类栏出现后，切换到其他分类仍必须能回到「全部」。
+- extendedWaitUntil:
+    visible:
+      id: "hot-category-1"
+    timeout: 20000
+    optional: true
+- runFlow:
+    when:
+      visible:
+        id: "hot-category-1"
+    commands:
+      - tapOn:
+          id: "hot-category-1"
+      - assertVisible:
+          id: "hot-category-0"
+      - takeScreenshot: 12-2-hot-category
+      - tapOn:
+          id: "hot-category-0"
+      - assertVisible:
+          id: "hot-category-1"
+      - takeScreenshot: 12-3-hot-all
+- openLink: "tiebalite://forum/iphone"
+- tapOn:
+    text: "Open"
+    optional: true
+- extendedWaitUntil:
+    visible:
+      id: "forum-board-0"
+    timeout: 60000
+# 来回点击两个真实板块。第二次返回时不能留在转圈状态。
+- runFlow:
+    when:
+      visible:
+        id: "forum-board-1"
+    commands:
+      - tapOn:
+          id: "forum-board-1"
+      - tapOn:
+          id: "forum-board-0"
+      - tapOn:
+          id: "forum-board-1"
+      - extendedWaitUntil:
+          notVisible: "正在加载"
+          timeout: 60000
+      - takeScreenshot: 12-4-forum-second
+      - tapOn:
+          id: "forum-board-0"
+      - extendedWaitUntil:
+          notVisible: "正在加载"
+          timeout: 60000
+      - assertVisible:
+          id: "forum-board-0"
+      - takeScreenshot: 12-5-forum-return

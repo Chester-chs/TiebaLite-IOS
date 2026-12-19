@@ -6,8 +6,14 @@ extension TiebaHotListViewController {
 
   func applyInsets() {
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    // 挂载时顶栏高度可能晚于列表确定。只跟随原本静止在顶部的列表，保留阅读位置和下拉手势。
+    let anchorTop = abs(top - collectionView.contentInset.top) > 0.5
+      && abs(collectionView.contentOffset.y - TiebaExploreRefreshAnchor.targetY(for: collectionView)) <= 0.5
+      && !collectionView.isTracking && !collectionView.isDragging && !collectionView.isDecelerating
+      && !refreshControl.isRefreshing
     collectionView.contentInset.top = top
     collectionView.contentInset.bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    if anchorTop { TiebaExploreRefreshAnchor.lock(collectionView) }
     stateView.skeletonInsets = UIEdgeInsets(top: top, left: 16, bottom: 0, right: 16)
   }
 
@@ -484,6 +490,13 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     }
     addSubview(contentStack)
 
+    // 隐藏的行会被 UIStackView 压到零高，允许固定高度的内容临时脱离底边。
+    let rowBottoms = [
+      spinner.bottomAnchor.constraint(equalTo: spinnerRow.bottomAnchor, constant: -12),
+      topicScroll.bottomAnchor.constraint(equalTo: topicsContainer.bottomAnchor, constant: -2),
+      tabScroll.bottomAnchor.constraint(equalTo: tabsContainer.bottomAnchor, constant: -2),
+    ]
+    for constraint in rowBottoms { constraint.priority = UILayoutPriority(999) }
     NSLayoutConstraint.activate([
       contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
       contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -493,7 +506,6 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       // 重载行：paddingVertical 12 的居中 spinner（stale-while-revalidate）。
       spinner.centerXAnchor.constraint(equalTo: spinnerRow.centerXAnchor),
       spinner.topAnchor.constraint(equalTo: spinnerRow.topAnchor, constant: 12),
-      spinner.bottomAnchor.constraint(equalTo: spinnerRow.bottomAnchor, constant: -12),
 
       // 热门话题：顶部 8、标题行与横滑带 6、横滑带 32、底部 2；滚动区 paddingH 14。
       topicsHeader.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor, constant: 16),
@@ -502,14 +514,12 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       topicScroll.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor),
       topicScroll.trailingAnchor.constraint(equalTo: topicsContainer.trailingAnchor),
       topicScroll.topAnchor.constraint(equalTo: topicsHeader.bottomAnchor, constant: 6),
-      topicScroll.bottomAnchor.constraint(equalTo: topicsContainer.bottomAnchor, constant: -2),
 
       // 分类 Tab：顶部 6 / 高 32 / 底部 2（与话题带留白合并）。
       tabScroll.leadingAnchor.constraint(equalTo: tabsContainer.leadingAnchor),
       tabScroll.trailingAnchor.constraint(equalTo: tabsContainer.trailingAnchor),
       tabScroll.topAnchor.constraint(equalTo: tabsContainer.topAnchor, constant: 6),
-      tabScroll.bottomAnchor.constraint(equalTo: tabsContainer.bottomAnchor, constant: -2),
-    ])
+    ] + rowBottoms)
   }
 
   @available(*, unavailable)
@@ -539,13 +549,14 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     tabChipCodes.removeAll()
     if !tabs.isEmpty {
       let all = TiebaHotTabChip(title: "全部", tint: tint)
+      all.accessibilityIdentifier = "hot-category-0"
       all.isSelected = activeTab == "all"
       all.onTap = { onTab("all") }
       tabRow.addArrangedSubview(all)
       tabChipCodes.append(("all", all))
-      // 分类只展示前 6 个（与旧实现 slice(0, 6) 同）。
-      for tab in tabs.prefix(6) {
+      for (index, tab) in tabs.enumerated() {
         let chip = TiebaHotTabChip(title: tab.name, tint: tint)
+        chip.accessibilityIdentifier = "hot-category-\(index + 1)"
         chip.isSelected = activeTab == tab.code
         chip.onTap = { onTab(tab.code) }
         tabRow.addArrangedSubview(chip)
@@ -558,18 +569,14 @@ final class TiebaHotHeaderView: UICollectionReusableView {
   var tabChipCodes: [(code: String, chip: TiebaHotTabChip)] = []
 
   /// 只刷新「重载中」外观（spinner 行 + 旧内容半透明），不重建话题/分类 chip。
-  /// 返回 spinner 行可见性是否变化 —— 变了才会改页头自撑高度，宿主据此决定是否失效布局。
   /// 供宿主在请求发出/失败时做页头局部更新，替代整表 `reloadData()`。
-  @discardableResult
-  func setLoading(_ isReloading: Bool) -> Bool {
-    let heightChanged = spinnerRow.isHidden == isReloading
+  func setLoading(_ isReloading: Bool) {
     spinnerRow.isHidden = !isReloading
     if isReloading { spinner.startAnimating() } else { spinner.stopAnimating() }
     // stale-while-revalidate：换 tab 期间旧内容半透明（旧实现 opacity 0.5）。
     for container in [topicsContainer, tabsContainer] {
       container.alpha = isReloading ? 0.5 : 1
     }
-    return heightChanged
   }
 
   /// 只更新分类 chip 的选中态：切 Tab 时立即反馈，不必等数据回来整块重建页头。
@@ -752,9 +759,7 @@ final class TiebaHotTabChip: UIButton {
 // MARK: - 页脚
 
 /// 轻量页脚（D2-4）：旧版 130pt 巨型空白圆角卡片压掉整整一条热榜，现在收敛为
-/// 无底色居中提示；无内容时整块收起（高度 0）。与 KindList 共用
-/// TiebaKindFooterState 三态口径：.none = 已全部展示，.retry = 唯一可点药丸
-/// 「加载失败，点击重试」（刷新失败但旧内容仍在），.more/.hidden 收成 0 高。
+/// 无底色居中提示。空分类显示 .empty，加载失败时 .retry 提供所请求分类的重试入口。
 final class TiebaHotFooterView: UICollectionReusableView {
   static let reuseIdentifier = "TiebaHotFooterView"
 
@@ -808,9 +813,7 @@ final class TiebaHotFooterView: UICollectionReusableView {
     }
     config.cornerStyle = .capsule
     config.baseForegroundColor = palette.text
-    var attributedTitle = AttributedString("加载失败，点击重试")
-    attributedTitle.font = TiebaHotMetrics.font(13, .semibold, .footnote)
-    config.attributedTitle = attributedTitle
+    config.titleLineBreakMode = .byTruncatingTail
     config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 28, bottom: 4, trailing: 28)
     retryButton.configuration = config
     retryButton.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .touchUpInside)
@@ -828,13 +831,14 @@ final class TiebaHotFooterView: UICollectionReusableView {
       spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
       retryButton.centerXAnchor.constraint(equalTo: centerXAnchor),
       retryButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+      retryButton.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -32),
     ])
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  func configure(state: TiebaKindFooterState, onRetry: (() -> Void)? = nil) {
+  func configure(state: TiebaKindFooterState, retryCategory: String?, onRetry: (() -> Void)? = nil) {
     self.state = state
     self.onRetry = onRetry
     let showsText = state == .none || state == .empty
@@ -847,6 +851,10 @@ final class TiebaHotFooterView: UICollectionReusableView {
       spinner.stopAnimating()
     }
     switch state {
+    case .retry:
+      var title = AttributedString(retryCategory.map { "重试「\($0)」" } ?? "加载失败，点击重试")
+      title.font = TiebaHotMetrics.font(13, .semibold, .footnote)
+      retryButton.configuration?.attributedTitle = title
     case .none:
       titleLabel.text = "已展示全部热榜内容"
       hintLabel.text = "下拉刷新看看有没有新内容"

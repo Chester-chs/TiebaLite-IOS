@@ -57,6 +57,11 @@ extension TiebaForumViewController {
   /// didAppear 回调到达），再走同一套事件处理，避免两套实现。
   func handleListEvent(_ event: TiebaKindListEvent, boardIndex: Int) {
     if boardIndex != currentTab, boards.indices.contains(boardIndex) {
+      // 后台测量落地也会触发滚动事件，离屏列表不能据此把用户切回旧板块。
+      switch event {
+      case .visibleRangeChange, .reachEnd: return
+      default: break
+      }
       currentTab = boardIndex
       // 行缓存按当前板块算、版本串里没有板块下标：换了板块必须作废（与 switchBoard /
       // handleBoardDidAppear 同口径），否则紧接着的行点击和提示层会拿到上一个板块的行。
@@ -86,8 +91,7 @@ extension TiebaForumViewController {
       // B 队 TiebaThreadWarmup 自带 320ms 防抖 + 每轮 2 条，这里只负责给 id。
       scheduleWarmup(start: start, end: end)
     case .refreshRequested:
-      isUserRefresh = true
-      load(tab: currentTab, page: 1)
+      load(tab: currentTab, page: 1, userRefresh: true)
     default:
       break
     }
@@ -115,10 +119,8 @@ extension TiebaForumViewController {
     }
     let inputs = cachedInputs()
     guard !inputs.isEmpty else { return }
-    let lower = max(0, min(start, inputs.count))
-    let upper = max(lower, min(end, inputs.count))
-    guard lower < upper else { return }
-    let ids = inputs[lower..<upper].compactMap { input -> String? in
+    let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: inputs.count)
+    let ids = inputs[range].compactMap { input -> String? in
       input.item.id.isEmpty ? nil : input.item.id
     }
     guard !ids.isEmpty else { return }
@@ -566,8 +568,7 @@ extension TiebaForumViewController {
     if lastScrollY > 1 { boardLists[currentTab]?.scrollToTop(animated: true) }
     revealFabIfHidden()
     animateRefreshGlyph()
-    isUserRefresh = true
-    load(tab: currentTab, page: 1)
+    load(tab: currentTab, page: 1, userRefresh: true)
   }
 
   @objc func fabTouchDown() {

@@ -22,14 +22,24 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   var topics: [TiebaFeedAPI.Hot.Topic] = []
   var tabs: [TiebaFeedAPI.Hot.Tab] = []
   var threads: [TiebaFeedAPI.Hot.Thread] = []
-  var activeTab = "all"
-  var isReloading = false
+  /// 切换中先高亮目标，成功后才替换列表归属。失败时退回原分类，页脚仍重试目标分类。
+  var displayedTab = "all"
+  var pendingTab: String?
+  var retryTab: String?
+  var activeTab: String { pendingTab ?? displayedTab }
+  var hasListOrTabs: Bool { !threads.isEmpty || !tabs.isEmpty }
+  var isReloading: Bool { pendingTab != nil && hasListOrTabs }
   /// 请求代号：加载中点第二个分类时旧响应必须丢弃（否则列表停在旧 tab）。
   var requestSeq = 0
+  /// 空态和列表的淡入淡出也会被删行等本地操作打断，单独标记最后一次切换。
+  var transitionSeq = 0
 
-  /// 页脚三态（与 KindList 同一口径）：内容全部展示 = .none，刷新失败且旧内容仍在
-  /// = .retry；首次加载/空列表由 stateView 接管，页脚整体收起（.hidden）。
-  var footerState: TiebaKindFooterState = .none
+  var footerState: TiebaKindFooterState {
+    guard hasListOrTabs else { return .hidden }
+    if isReloading, threads.isEmpty { return .hidden }
+    if retryTab != nil { return .retry }
+    return threads.isEmpty ? .empty : .none
+  }
   /// 首屏 fluid 入场（照帖子页/首页）：只在首次拿到内容的这一批可见行播一次，
   /// 滚动进屏不重播（与入口动画偏好无关，纯首屏装饰）。
   var entrancePending = false
@@ -79,7 +89,6 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    showState(.loading)
     reload()
   }
 

@@ -41,8 +41,7 @@ extension TiebaHotListViewController {
   func selectTab(_ code: String) {
     guard code != activeTab else { return }
     TiebaSceneHaptics.fire("press")
-    activeTab = code
-    reload()
+    reload(tab: code)
   }
 
   func openTopic(_ topic: TiebaFeedAPI.Hot.Topic) {
@@ -125,6 +124,7 @@ extension TiebaHotListViewController {
         try await TiebaFeedAPI.submitDislike(threadId: id, dislikeIds: ids, forumId: forumId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
+        guard hotIndex(ofThread: id) != nil else { return }
         threads.removeAll { $0.item.id == id }
         applyThreadRemoval()
       } catch {
@@ -243,11 +243,7 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
       withReuseIdentifier: TiebaHotFooterView.reuseIdentifier,
       for: indexPath
     )
-    // 页脚三态（与 KindList 同口径）：无内容整块收起；刷新失败留一颗可点的重试药丸。
-    let footerState: TiebaKindFooterState = threads.isEmpty ? .hidden : self.footerState
-    (footer as? TiebaHotFooterView)?.configure(state: footerState) { [weak self] in
-      self?.reload()
-    }
+    if let footer = footer as? TiebaHotFooterView { configureFooter(footer) }
     return footer
   }
 

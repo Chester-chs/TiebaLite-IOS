@@ -24,6 +24,7 @@ exports_files([
     "Core/TiebaAdaptiveThrottle.swift",
     "Core/TiebaPersistentStringHash.swift",
     "Core/Models/TiebaQualityFilter.swift",
+    "Core/Models/TiebaFeedPaging.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

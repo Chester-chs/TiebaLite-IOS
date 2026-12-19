@@ -13,6 +13,8 @@ import os
 @MainActor
 public final class TiebaAppBootstrap {
   public static let shared = TiebaAppBootstrap()
+  /// 首帧之后才读完持久化数据。已挂载的首页需要一次机会校正内容来源。
+  static let didPrepareContent = Notification.Name("TiebaAppDidPrepareContent")
   /// nonisolated：延迟段的非主 actor 代码也要打日志（Logger 本身 Sendable）。
   nonisolated private static let log = Logger(subsystem: "com.tiebalite.app", category: "bootstrap")
 
@@ -97,6 +99,7 @@ public final class TiebaAppBootstrap {
         TiebaBackgroundSnapshot.shared.load()
         // 主题/偏好：SQLite 点查（此时库已预热，不再触发开库）。必须早于深链压栈。
         self.applyBootPreferences()
+        NotificationCenter.default.post(name: Self.didPrepareContent, object: nil)
         #if DEBUG
         self.applyLaunchRouteIfNeeded()
         #endif

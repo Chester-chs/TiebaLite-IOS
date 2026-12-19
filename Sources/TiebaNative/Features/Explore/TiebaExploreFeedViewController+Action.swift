@@ -15,10 +15,8 @@ extension TiebaExploreFeedViewController {
     case .reachEnd, .footerTap:
       loadMore()
     case .visibleRangeChange(let start, let end, _):
-      let ids = (start..<min(end, items.count)).compactMap { index -> String? in
-        let id = items[index].id
-        return id.isEmpty ? nil : id
-      }
+      let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: items.count)
+      let ids = items[range].compactMap { $0.id.isEmpty ? nil : $0.id }
       TiebaThreadWarmup.schedule(ids)
     case .refreshRequested:
       TiebaSceneHaptics.fire("press")
@@ -216,11 +214,16 @@ extension TiebaExploreFeedViewController {
     }
     TiebaSceneHaptics.fire("action-success")
     items.removeAll { $0.authorId == uid }
-    if items.isEmpty {
-      showState(emptyState, animated: true)
-    } else {
-      publishFresh()
-    }
+    publishAfterRemoval()
+  }
+
+  private func publishAfterRemoval() {
+    // 列表自己持有上次发布的行。最后一项移除时也要发布，避免空态下仍能点到旧帖。
+    publishFresh()
+    guard items.isEmpty else { return }
+    hasMore = false
+    list.footerState = .hidden
+    showState(emptyState, animated: true)
   }
 
   // MARK: - 屏蔽吧
@@ -263,11 +266,7 @@ extension TiebaExploreFeedViewController {
         if !name.isEmpty, item.forumName == name { return true }
         return item.id == threadId
       }
-      if self.items.isEmpty {
-        self.showState(self.emptyState, animated: true)
-      } else {
-        self.publishFresh()
-      }
+      self.publishAfterRemoval()
     }
     guard let index = items.firstIndex(where: { $0.id == threadId }) else {
       remove()
@@ -299,11 +298,7 @@ extension TiebaExploreFeedViewController {
         list.collapseRowThen(atIndex: index) { [weak self] in
           guard let self else { return }
           self.items.removeAll { $0.id == threadId }
-          if self.items.isEmpty {
-            self.showState(self.emptyState, animated: true)
-          } else {
-            self.publishFresh()
-          }
+          self.publishAfterRemoval()
         }
       } catch {
         TiebaSceneHaptics.fire("action-fail")

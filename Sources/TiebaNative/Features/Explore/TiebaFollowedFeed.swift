@@ -34,9 +34,6 @@ enum TiebaFollowedFeed {
     TiebaPreferences.string(modeKey, allowed: modeOptions.map(\.value), default: "recommend")
   }
 
-  /// 「关注的吧为主」：关注流里夹少量系统推荐。
-  static var mixesRecommendations: Bool { mode == "mixed" }
-
   /// 用户明确选择过关注内容时，继续沿用原有来源。首页始终先显示「推荐」。
   static var prefersRecommendFirst: Bool { mode == "recommend" }
 
@@ -47,6 +44,7 @@ enum TiebaFollowedFeed {
     -> TiebaFeedAPI.FeedPage
   {
     let forums = try await orderedForums()
+    try Task.checkCancellation()
     guard !forums.isEmpty else { return TiebaFeedAPI.FeedPage(items: [], hasMore: false) }
     let batches = (forums.count + forumsPerPage - 1) / forumsPerPage
     let pageIndex = max(page, 1) - 1
@@ -89,6 +87,10 @@ enum TiebaFollowedFeed {
         nextIndex += 1
       }
       while let result = await group.next() {
+        if Task.isCancelled {
+          group.cancelAll()
+          return nil
+        }
         if let threads = result.1 {
           groups[result.0] = threads
           succeeded += 1

@@ -61,7 +61,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.isHidden = true
     // D2-5：空/错态改为可穿透的覆盖层，列表不再整体隐藏（下拉刷新保留）。
-    stateView.isUserInteractionEnabled = false
+    stateView.passesThroughBackgroundTouches = true
     stateHeaderHost.isHidden = true
     for subview in [list, stateHeaderHost, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -305,7 +305,6 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private func showState(_ state: TiebaState) {
     stateView.state = state
     stateView.isHidden = false
-    stateView.isUserInteractionEnabled = false
     // D2-5：不清空列表的可见性（覆盖层可穿透），保留话题页下拉刷新。
     list.isHidden = false
     if case .empty = state, detail?.hasInfo == true {
@@ -395,10 +394,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       let grew = end - last.end
       if moved < 3, grew < 6 { return }
     }
-    let lower = max(0, min(start, threads.count))
-    let upper = max(lower, min(end, threads.count))
-    guard lower < upper else { return }
-    let ids = threads[lower..<upper].compactMap { $0.id.isEmpty ? nil : $0.id }
+    let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: threads.count)
+    let ids = threads[range].compactMap { $0.id.isEmpty ? nil : $0.id }
     guard !ids.isEmpty else { return }
     lastWarmupRange = (start, end)
     TiebaThreadWarmup.schedule(ids)

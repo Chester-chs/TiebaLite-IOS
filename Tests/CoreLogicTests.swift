@@ -3,6 +3,26 @@ import XCTest
 /// 极小回归网：只测纯逻辑（Foundation-only），不依赖 UIKit/网络/数据库。
 final class CoreLogicTests: XCTestCase {
 
+  func testVisibleRowsIncludeLastAndSingleItem() {
+    XCTAssertEqual(TiebaFeedPaging.visibleRows(start: 1, end: 3, count: 8), 1..<4)
+    XCTAssertEqual(TiebaFeedPaging.visibleRows(start: 0, end: 0, count: 1), 0..<1)
+    XCTAssertEqual(TiebaFeedPaging.visibleRows(start: 2, end: Int.max, count: 4), 2..<4)
+  }
+
+  func testStaleViewportAfterClearingOrReplacingList() {
+    for (start, end, count) in [(0, 3, 0), (8, 12, 2), (3, 3, 3), (-1, 1, 4), (4, 2, 5)] {
+      XCTAssertTrue(TiebaFeedPaging.visibleRows(start: start, end: end, count: count).isEmpty)
+    }
+  }
+
+  func testParallelFeedRequestsNeverSkipAFailedPage() {
+    let missingSecond: [Int?] = [nil, 3]
+    XCTAssertTrue(TiebaFeedPaging.consecutivePages(missingSecond) { _ in true }.isEmpty)
+    XCTAssertEqual(TiebaFeedPaging.consecutivePages([2, nil]) { _ in true }, [2])
+    XCTAssertEqual(TiebaFeedPaging.consecutivePages([2, 3]) { _ in true }, [2, 3])
+    XCTAssertEqual(TiebaFeedPaging.consecutivePages([2, 3]) { $0 != 2 }, [2])
+  }
+
   // MARK: - URL 查询值转义集合
 
   func testQueryValueAllowedDropsDelimiters() {

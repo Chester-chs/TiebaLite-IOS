@@ -41,6 +41,9 @@ enum TiebaFollowedForums {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var memory: CacheEntry?
   nonisolated(unsafe) private static var inflight: Task<[TiebaForumInfo], Error>?
+  // 即使同一个账号很快切出又切回，失效前发起的请求也不能覆盖新列表。
+  nonisolated(unsafe) private static var cacheGeneration: UInt = 0
+  static var generation: UInt { lock.withLock { cacheGeneration } }
   /// 本会话内已签到的吧：服务端列表 is_sign 滞后时不让勾号回退（旧实现同款合并）。
   /// **按天作用域**：进程跨天活着（后台挂一夜）时，昨天的集合会让今天的服务端列表
   /// 全被标成已签到 —— 一键签到于是回"今天所有关注的吧都已签到过了"（用户 2026-09-15 报）。
@@ -71,12 +74,19 @@ enum TiebaFollowedForums {
   /// force = 用户主动刷新/签到后：跳过两层缓存直连服务端。
   static func fetchAll(force: Bool = false) async throws -> [TiebaForumInfo] {
     let today = dayKey()
-    if !force, let entry = lock.withLock({ memory }), entry.expiresAt > Date() {
+    let (generation, cached) = lock.withLock { (cacheGeneration, memory) }
+    if !force, let entry = cached, entry.expiresAt > Date() {
       guard entry.day == today else {
         // 跨天：列表还能用，签到位作废（并就地修正缓存，别每次读都重算）。
         let cleared = withoutSigns(entry.forums)
-        lock.withLock { memory = CacheEntry(expiresAt: entry.expiresAt, forums: cleared, day: today) }
-        return cleared
+        return try lock.withLock {
+          guard generation == cacheGeneration else { throw CancellationError() }
+          if let latest = memory, latest.day == today, latest.expiresAt > Date() {
+            return latest.forums
+          }
+          memory = CacheEntry(expiresAt: entry.expiresAt, forums: cleared, day: today)
+          return cleared
+        }
       }
       return entry.forums
     }
@@ -85,50 +95,78 @@ enum TiebaFollowedForums {
     if !force, let disk = readDiskCache(), disk.expiresAt > Date(), !disk.forums.isEmpty {
       let crossedDay = disk.day != today
       let forums = crossedDay ? withoutSigns(disk.forums) : disk.forums
-      lock.withLock {
+      return try lock.withLock {
+        guard generation == cacheGeneration else { throw CancellationError() }
+        // 读盘期间强刷或签到可能已更新内存，不能用较早的磁盘结果覆盖它。
+        if let latest = memory, latest.day == today, latest.expiresAt > Date() {
+          return latest.forums
+        }
         memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: forums, day: today)
+        if crossedDay { writeDiskCache(forums, expiresAt: disk.expiresAt) }
+        return forums
       }
-      if crossedDay { writeDiskCache(forums, expiresAt: disk.expiresAt) }
-      return forums
     }
-    if let existing = lock.withLock({ inflight }) {
-      return try await existing.value
-    }
-    let task = Task { try await fetchAllPages() }
-    let raced = lock.withLock { () -> Task<[TiebaForumInfo], Error>? in
+    // 在同一个临界区里取用或创建任务。所有等待者收到同一份已合并签到标记的结果。
+    let task = try lock.withLock { () throws -> Task<[TiebaForumInfo], Error> in
+      guard generation == cacheGeneration else { throw CancellationError() }
       if let existing = inflight { return existing }
+      let uid = TiebaBackgroundSnapshot.shared.uid
+      let task = Task { try await refresh(generation: generation, uid: uid) }
       inflight = task
-      return nil
+      return task
     }
-    if let raced { return try await raced.value }
-
-    defer { lock.withLock { inflight = nil } }
     let forums = try await task.value
-    let merged = mergeSigned(forums)
-    lock.withLock {
-      memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: dayKey())
+    guard lock.withLock({ generation == cacheGeneration }) else { throw CancellationError() }
+    return forums
+  }
+
+  private static func refresh(generation: UInt, uid: String) async throws -> [TiebaForumInfo] {
+    defer {
+      lock.withLock {
+        if generation == cacheGeneration { inflight = nil }
+      }
     }
-    writeDiskCache(merged)
+    try Task.checkCancellation()
+    let forums = try await fetchAllPages()
+    try Task.checkCancellation()
+    let merged = try lock.withLock { () throws -> [TiebaForumInfo] in
+      guard generation == cacheGeneration else { throw CancellationError() }
+      let merged = mergeSignedLocked(forums)
+      guard TiebaBackgroundSnapshot.shared.replaceFollowedForums(
+        ids: merged.map(\.forumId), names: merged.map(\.forumName), for: uid
+      ) else { throw CancellationError() }
+      memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: dayKey())
+      writeDiskCache(merged)
+      return merged
+    }
+    try Task.checkCancellation()
     // 后台自动签到按 uid 的 forumIds 工作，列表刷新即同步（由旧的设置页入口同步）。
     // ⚠️ 必须 persist：后台任务可能由冷进程启动，只改内存 = 拿到旧列表。
-    TiebaBackgroundSnapshot.shared.forumIds = merged.map(\.forumId)
-    TiebaBackgroundSnapshot.shared.forumNames = merged.map(\.forumName)
     TiebaBackgroundSnapshot.shared.persist()
     return merged
   }
 
   static func invalidate() {
-    lock.withLock { memory = nil }
-    do {
-      try TiebaKvStore.shared.remove(key: diskKey)
-    } catch {
-      log("followed forums cache invalidate failed: \(error.localizedDescription)")
+    let previous = lock.withLock {
+      cacheGeneration &+= 1
+      let previous = inflight
+      inflight = nil
+      memory = nil
+      sessionSigned.removeAll()
+      do {
+        try TiebaKvStore.shared.remove(key: diskKey)
+      } catch {
+        log("followed forums cache invalidate failed: \(error.localizedDescription)")
+      }
+      return previous
     }
+    previous?.cancel()
   }
 
-  static func markSigned(_ forumIds: [String]) {
+  static func markSigned(_ forumIds: [String], generation: UInt) {
     let today = dayKey()
     lock.withLock {
+      guard generation == cacheGeneration else { return }
       if sessionSignedDay != today {
         sessionSigned.removeAll()
         sessionSignedDay = today
@@ -163,6 +201,7 @@ enum TiebaFollowedForums {
 
   /// 取关（旧实现的取关入口）：写接口，需 tbs。
   static func unfollow(forumId: String, forumName: String) async throws {
+    let generation = lock.withLock { cacheGeneration }
     // 缺失会向 /c/s/login 续期（对齐旧的 tbs 校验；原实现只抛错 ⇒ 冷启动后取关必失败）
     let tbs = try await TiebaSession.requireTbs()
     let response = try await TiebaNativeClient.shared.postForm(
@@ -179,13 +218,12 @@ enum TiebaFollowedForums {
         message: (response["error_msg"] as? String) ?? "取消关注失败"
       )
     }
-    let remaining = lock.withLock { () -> [TiebaForumInfo]? in
-      guard let current = memory else { return nil }
+    lock.withLock {
+      guard generation == cacheGeneration, let current = memory else { return }
       let filtered = current.forums.filter { $0.forumId != forumId }
       memory = CacheEntry(expiresAt: current.expiresAt, forums: filtered, day: current.day)
-      return filtered
+      writeDiskCache(filtered)
     }
-    if let remaining { writeDiskCache(remaining) }
   }
 
   // MARK: - 网络
@@ -293,15 +331,13 @@ enum TiebaFollowedForums {
     return forum.forumId.isEmpty ? nil : forum
   }
 
-  private static func mergeSigned(_ forums: [TiebaForumInfo]) -> [TiebaForumInfo] {
+  private static func mergeSignedLocked(_ forums: [TiebaForumInfo]) -> [TiebaForumInfo] {
     let today = dayKey()
-    lock.lock()
     if sessionSignedDay != today {
       sessionSigned.removeAll()
       sessionSignedDay = today
     }
     let signed = sessionSigned
-    lock.unlock()
     guard !signed.isEmpty else { return forums }
     return forums.map {
       guard signed.contains($0.forumId) else { return $0 }

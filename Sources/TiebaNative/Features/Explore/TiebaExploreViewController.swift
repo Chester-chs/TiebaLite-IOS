@@ -4,8 +4,13 @@ import UIKit
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   /// 顶部和横滑始终只有两页。旧偏好只决定「推荐」的内容，不再增加分页。
   private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "热榜"])
-  private lazy var sources: [(title: String, controller: UIViewController)] = {
-    var list: [(title: String, controller: UIViewController)] = [
+  private typealias Source = (title: String, controller: UIViewController)
+  private var sourceAccount = TiebaPageCache.currentAccountKey()
+  private var sourceObservers: [TiebaPreferenceObservation] = []
+  private lazy var sources = makeSources()
+
+  private func makeSources() -> [Source] {
+    var list: [Source] = [
       ("系统推荐", TiebaExploreFeedViewController(segment: .personalized)),
       ("关注的吧动态", TiebaExploreFeedViewController(segment: .followed)),
     ]
@@ -16,7 +21,17 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
       list.append(("广场", TiebaSquareViewController()))
     }
     return list
-  }()
+  }
+
+  private var initialFeed: UIViewController {
+    let followed = sources[1].controller
+    if !TiebaFollowedFeed.prefersRecommendFirst,
+      let feed = followed as? TiebaExploreFeedViewController, feed.isLoggedIn
+    {
+      return followed
+    }
+    return sources[0].controller
+  }
   /// 顶部静态渐隐面纱：零实时模糊开销，让列表文字平滑溶入悬浮分段胶囊下方。
   private let topFadeVeil = UIView()
   private let topFadeGradient = CAGradientLayer()
@@ -24,7 +39,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private var pageSlots: [UIView] = []
 
   private lazy var segments: [UIViewController] = [
-    sources[TiebaFollowedFeed.prefersRecommendFirst ? 0 : 1].controller,
+    initialFeed,
     TiebaHotListViewController(),
   ]
 
@@ -54,6 +69,16 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     setupFloatingChrome()
     attachChildIfNeeded(at: 0)
     updateChildInsets()
+    // 冷启动恢复账号和手动切换账号走不同的通知。只在来源归属真的变化时重建。
+    for name in [TiebaAppBootstrap.didPrepareContent, TiebaSession.didChangeNotification] {
+      let token = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshSourcesIfAccountChanged() }
+      }
+      sourceObservers.append(TiebaPreferenceObservation(observer: token))
+    }
+    refreshSourcesIfAccountChanged()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -186,7 +211,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   private func updateChildInsets() {
     let inset = view.safeAreaInsets.top + headerHeight
-    for child in segments {
+    // 未挂载的页面在 attachChildIfNeeded 中取得最新留白。提前赋值会触发热榜加载。
+    for child in segments where child.parent === self && child.isViewLoaded {
       if let feed = child as? TiebaExploreFeedViewController {
         feed.chromeTopInset = inset
       } else if let hot = child as? TiebaHotListViewController {
@@ -228,6 +254,32 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   // MARK: - 分段切换与子页懒挂载
 
+  private func refreshSourcesIfAccountChanged() {
+    let current = TiebaPageCache.currentAccountKey()
+    guard current != sourceAccount else { return }
+    sourceAccount = current
+    // 菜单中暂时离屏的来源也各自保留了列表，换号时一起释放。热榜不换页。
+    for source in sources {
+      (source.controller as? TiebaExploreFeedViewController)?.invalidateFeedRequests()
+    }
+    detachFeed()
+    sources = makeSources()
+    segments[0] = initialFeed
+    updateSourceMenu()
+    if activeIndex == 0 || pagerScrollView.isDragging || pagerScrollView.isDecelerating {
+      attachChildIfNeeded(at: 0)
+      resetVerticalScrollTracker(for: activeIndex)
+    }
+  }
+
+  private func detachFeed() {
+    let previous = segments[0]
+    guard previous.parent === self else { return }
+    previous.willMove(toParent: nil)
+    previous.viewIfLoaded?.removeFromSuperview()
+    previous.removeFromParent()
+  }
+
   private func updateSourceMenu() {
     let actions = sources.enumerated().map { index, source in
       UIAction(title: source.title, state: segments[0] === source.controller ? .on : .off) { [weak self] _ in
@@ -239,13 +291,16 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   private func selectSource(at index: Int) {
     guard sources.indices.contains(index) else { return }
-    let next = sources[index].controller
+    var next = sources[index].controller
+    if let feed = next as? TiebaExploreFeedViewController, feed.segment == .followed, !feed.isLoggedIn {
+      // 游客只能看系统推荐。菜单勾选、阅读位置和真正显示的内容必须一致。
+      next = sources[0].controller
+      TiebaStatusPill.shared.show(message: "登录后可看关注动态，当前显示系统推荐", style: .info)
+    }
     let previous = segments[0]
     if next !== previous {
       // 只替换第一页，热榜和各来源的阅读位置都保留。菜单选择不改写启动偏好。
-      previous.willMove(toParent: nil)
-      previous.view.removeFromSuperview()
-      previous.removeFromParent()
+      detachFeed()
       segments[0] = next
       updateSourceMenu()
     }
@@ -254,9 +309,6 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     // 从热榜切过来时 notifyBecameVisible 已处理聚焦。
     if replacingVisibleSource, let feed = next as? TiebaExploreFeedViewController {
       feed.handleFocus()
-    }
-    if let feed = next as? TiebaExploreFeedViewController, feed.segment == .followed, !feed.isLoggedIn {
-      TiebaStatusPill.shared.show(message: "登录后可看关注动态，当前显示系统推荐", style: .info)
     }
   }
 

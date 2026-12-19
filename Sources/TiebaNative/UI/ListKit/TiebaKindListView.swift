@@ -453,11 +453,13 @@ public final class TiebaKindListContentView: UIView {
   /// 帖子行 cell（TiebaPostRowView；行内自管交互，cell 只转发事件）。
   private lazy var postCellRegistration =
     UICollectionView.CellRegistration<TiebaKindListPostCell, TiebaKindItem> {
-      [weak self] cell, indexPath, item in
+      [weak self] cell, _, item in
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onPostEvent = { [weak self] event in
-        self?.onPostEvent?(indexPath.item, event)
+      // 切换只看楼主或排序时，同一楼的 cell 可能只移动、不重配。按点击时的位置派发。
+      cell.onPostEvent = { [weak self, weak cell] event in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.onPostEvent?(path.item, event)
       }
       cell.applyPalette(self.palette)
       cell.apply(pageKey: item.pageKey, index: item.index)

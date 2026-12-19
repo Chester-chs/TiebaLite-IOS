@@ -23,96 +23,92 @@ extension TiebaForumViewController {
     }
   }
 
-  /// 切排序/分类、或快速切回还没加载完的 tab：旧语义的在途请求若还挂在去重集合里，
-  /// 会把新语义请求静默挡掉（旧回包又会被新一次 load 的 loadSeq 自增作废 ⇒ 列表空转）。
-  /// 这里先把该 tab 的在途键摘掉，让新请求照发；旧回包是否落地仍只由 loadSeq 判断。
+  /// 只有排序、分类等请求条件改变才作废该板块的请求。普通切换可以继续等原请求。
   func invalidateInFlight(tab: Int) {
-    inFlightLoads = inFlightLoads.filter { $0.tab != tab }
+    inFlightLoads[tab] = nil
+    pendingBoardPages[tab] = nil
+    loadedBoards.remove(tab)
+    boardErrors[tab] = nil
+    boardLists[tab]?.endRefreshing()
   }
 
-  func load(tab: Int, page: Int) {
+  func loadKey(tab: Int, page: Int) -> LoadKey {
+    LoadKey(
+      page: page,
+      sort: semantics(tab).sort,
+      classifyId: boards[tab].supportsClassify ? classifyId : nil
+    )
+  }
+
+  func load(tab: Int, page: Int, userRefresh: Bool = false) {
     guard !forumName.isEmpty else {
       showState(.error("缺少吧名"))
       return
     }
-    // 同语义已有在途请求就别再发：连点刷新/切分段回来时原来会整串重发，
-    // 只有 loadSeq 在事后丢旧响应（网络与解析白做一遍）。旧响应仍由 loadSeq 兜底。
-    // 切排序/分类走另一条语义键 ⇒ 新请求照发，旧的在途响应被这里的 loadSeq 自增作废
-    //（不再像旧实现那样被去重守卫静默丢弃、让旧语义结果占着列表）；切排序/分类/切 tab 的
-    // 入口还会先 invalidateInFlight(tab:) 摘掉旧语义键，快速来回切时也不会被旧键挡住。
     guard boards.indices.contains(tab) else { return }
-    let semantics = self.semantics(tab)
-    let classify = boards[tab].supportsClassify ? classifyId : nil
-    let loadKey = LoadKey(tab: tab, page: page, sort: semantics.sort, classifyId: classify)
-    guard !inFlightLoads.contains(loadKey) else {
-      boardLists[tab]?.endRefreshing()
+    let key = loadKey(tab: tab, page: page)
+    guard inFlightLoads[tab]?.key != key else {
+      if userRefresh { boardLists[tab]?.endRefreshing() }
       return
     }
-    inFlightLoads.insert(loadKey)
+    let board = boards[tab]
     loadSeq += 1
     let seq = loadSeq
-    latestLoadSeq[tab] = seq
-    if page == 1, buckets[tab].isEmpty {
-      loadingBoards.insert(tab)
+    inFlightLoads[tab] = (key, seq)
+    pendingBoardPages[tab] = nil
+    if page == 1 {
       boardErrors[tab] = nil
-      if tab == currentTab { boardLists[tab]?.content.footerState = .loading }
-      // 列表还一条没有时页脚不显示，转圈挂在板块提示层上（见 refreshBoardState）。
+      // 刷新可以取代尚未结束的翻页，不能留下旧页脚的转圈。
+      boardLists[tab]?.content.footerState = buckets[tab].isEmpty
+        ? .loading : (hasMores[tab] ? .more : .none)
       refreshBoardState(tab)
+    } else {
+      boardLists[tab]?.content.footerState = .loading
     }
     Task { @MainActor in
-      // 回包作废（期间发过更新的请求，loadSeq 已变）而这一板块还一条没有。
-      var droppedEmptyFirstPage = false
       defer {
-        self.inFlightLoads.remove(loadKey)
-        // 这一板块最近发出的那次请求收尾了才算「不在拉」：旧请求先回来时新请求还在途，
-        // 这时摘掉会让提示层闪一下空白（判断依据见 latestLoadSeq 的说明）。
-        let isLatestForBoard = self.latestLoadSeq[tab] == seq
-        if isLatestForBoard { self.loadingBoards.remove(tab) }
-        if seq == self.loadSeq {
-          self.isUserRefresh = false
-          self.boardLists[tab]?.endRefreshing()
+        // 同一板块已经换了排序、分类或刷新时，旧请求不能清掉新请求的标记和提示。
+        if self.inFlightLoads[tab]?.seq == seq {
+          self.inFlightLoads[tab] = nil
+          if page == 1 { self.boardLists[tab]?.endRefreshing() }
+          self.refreshBoardState(tab)
         }
-        // 作废的正是这个板块最近一次请求（后面不会再有回包来填它），而用户正看着它：补拉一次，
-        // 否则会停在没有任何请求在途的空白上。只认「最近一次」：不分新旧就补拉的话，补拉会把
-        // 同板块在途的新请求作废，新请求回来又补拉，两边互相作废、无限重发。
-        if droppedEmptyFirstPage, isLatestForBoard, tab == self.currentTab {
-          self.loadBoardIfNeeded(tab)
-        }
-        self.refreshBoardState(tab)
       }
       do {
         let result = try await TiebaForumBoardAPI.page(
-          board: self.boards[tab],
+          board: board,
           forumName: self.forumName,
           forumId: self.card?.forumId ?? self.routeForumId,
           page: page,
-          sortType: semantics.sort,
-          classifyId: classify
+          sortType: key.sort,
+          classifyId: key.classifyId
         )
-        guard seq == self.loadSeq else {
-          droppedEmptyFirstPage = page == 1 && self.buckets[tab].isEmpty
+        guard self.inFlightLoads[tab]?.seq == seq else { return }
+        guard tab == self.currentTab else {
+          // 置顶帖跨板块共用，离屏回包不能改动正在展示的行索引。
+          self.pendingBoardPages[tab] = (key, result)
           return
         }
-        self.apply(result, tab: tab, page: page, timeType: semantics.timeType)
+        self.apply(result, tab: tab, page: page)
+        if userRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard seq == self.loadSeq else {
-          droppedEmptyFirstPage = page == 1 && self.buckets[tab].isEmpty
-          return
-        }
+        guard self.inFlightLoads[tab]?.seq == seq else { return }
         if page == 1, self.buckets[tab].isEmpty {
           self.recordVisitIfNeeded()
-          self.showState(.error(self.message(from: error)))
-          self.boardErrors[tab] = self.message(from: error)
+          let message = self.message(from: error)
+          if tab == self.currentTab { self.showState(.error(message)) }
+          self.boardErrors[tab] = message
           TiebaCrashRecorder.breadcrumb(
             "吧页「\(self.boardTitle(tab))」加载失败（\(TiebaForumViewController.errorTag(error))）")
         } else if page > 1 {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          self.boardLists[tab]?.content.footerState = .retry
+          if tab == self.currentTab { TiebaStatusPill.shared.show(message: "加载失败", style: .error) }
         }
       }
     }
   }
 
-  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, timeType: String) {
+  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int) {
     rowInputsVersion += 1
     if let card = result.card {
       self.card = card
@@ -130,16 +126,8 @@ extension TiebaForumViewController {
       pages[tab] = page
     }
     hasMores[tab] = result.hasMore
-    // 用户主动刷新（下拉/FAB）成功才有触觉；首次载入/切 tab 静默（原 refreshTab 同）。
-    if page == 1, isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+    boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
     recordVisitIfNeeded()
-    // 首屏载入时播种吧默认排序（preferences.defaultSortType，只影响最新 tab）
-    if !didSeedSort {
-      didSeedSort = true
-      if TiebaPreferenceSnapshot.string("defaultSortType") == "1" {
-        sortType = 1
-      }
-    }
     updateHeader()
     refreshMoreMenu()
     if makeTypedInputs().isEmpty {
@@ -147,7 +135,6 @@ extension TiebaForumViewController {
       // 分页就绪后空态不再全屏盖住吧头/吸顶栏（板块可继续切）。
       if !pagingBuilt { showState(.empty) }
     } else {
-      boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
       // 分页只看同页键重推（pageSeq 只在刷新/切 tab 的 fresh 发布里动），
       // 否则每次加载更多都换页键整页重测。
       publish(fresh: page == 1)
@@ -172,7 +159,7 @@ extension TiebaForumViewController {
       let list = boardLists[tab]
     else { return }
     let bucketIsEmpty = buckets[tab].isEmpty
-    if bucketIsEmpty, loadingBoards.contains(tab) {
+    if bucketIsEmpty, inFlightLoads[tab]?.key.page == 1 {
       list.showLoadingState()
       return
     }
@@ -212,7 +199,6 @@ extension TiebaForumViewController {
   }
 
   /// 提示层上的「刷新 / 重试」：清掉错误、重拉这一板块首屏（同一请求在途就等它）。
-  /// 不置 isUserRefresh：请求被在途去重挡掉时它不会被复位，下次静默加载会误触发触觉。
   func retryBoard(_ tab: Int) {
     guard boards.indices.contains(tab) else { return }
     boardErrors[tab] = nil
@@ -240,47 +226,11 @@ extension TiebaForumViewController {
   }
 
   func loadMore() {
-    guard !isLoading, !isLoadingMore, hasMores[currentTab], !buckets[currentTab].isEmpty else { return }
-    guard boards.indices.contains(currentTab) else { return }
-    isLoadingMore = true
-    boardLists[currentTab]?.content.footerState = .loading
     let tab = currentTab
-    let next = pages[tab] + 1
-    // 与 load() 共用同一条代际：翻页在途时若发生下拉刷新/换排序（loadSeq 自增），
-    // 旧实现响应必须整份作废 —— 否则会 append 进已重置的新列表，还会用旧值回写 pages/hasMores。
-    let seq = loadSeq
-    let pageSemantics = self.semantics(tab)
-    // 翻页沿用发起时的排序与精品分类（与首屏同一份语义，中途改了也不会把两种结果拼在一起）。
-    let pageClassify = boards[tab].supportsClassify ? classifyId : nil
-    Task { @MainActor in
-      // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸 —— 触底即自动加载就够了。
-      // 只有**这次翻页失败**才把页脚置成 .retry（那颗药丸现在只在失败态出现），
-      // 否则用户停在这一屏没有任何再试一次的入口。
-      var didFail = false
-      defer {
-        self.isLoadingMore = false
-        // 页脚是所有 tab 共享的：请求期间切了 tab 就别拿旧 tab 的结果覆写它
-        //（会把有更多内容的新 tab 置成"没有更多了"，只剩触底自动加载）。
-        if tab == self.currentTab, seq == self.loadSeq {
-          self.boardLists[tab]?.content.footerState = didFail ? .retry : (self.hasMores[tab] ? .more : .none)
-        }
-      }
-      do {
-        let result = try await TiebaForumBoardAPI.page(
-          board: self.boards[tab],
-          forumName: self.forumName,
-          forumId: self.card?.forumId ?? self.routeForumId,
-          page: next,
-          sortType: pageSemantics.sort,
-          classifyId: pageClassify
-        )
-        guard tab == self.currentTab, seq == self.loadSeq else { return }
-        self.apply(result, tab: tab, page: next, timeType: pageSemantics.timeType)
-      } catch {
-        didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
-      }
-    }
+    guard boards.indices.contains(tab), inFlightLoads[tab] == nil,
+      pendingBoardPages[tab] == nil, hasMores[tab], !buckets[tab].isEmpty
+    else { return }
+    load(tab: tab, page: pages[tab] + 1)
   }
 
   // MARK: - 行数据

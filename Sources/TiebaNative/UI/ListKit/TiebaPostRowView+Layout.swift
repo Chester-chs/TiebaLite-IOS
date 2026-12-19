@@ -259,8 +259,7 @@ extension TiebaPostRowView {
     // GIF 角标样式（用户口径：无底纯白字 + 阴影，不要胶囊底）已收进 makeGifBadge()，见文件内。
 
     subPostsControl.addTarget(self, action: #selector(handleSubPosts), for: .touchUpInside)
-    subPostsControl.isAccessibilityElement = true
-    subPostsControl.accessibilityLabel = "查看楼中楼"
+    subPostsControl.isHidden = true
     subPostsControl.accessibilityHint = "打开这段对话"
     subPostsControl.accessibilityTraits = .button
     // 楼中楼预览框：整段收进一个浅底圆角矩形（取代旧版"逐条上方一条分隔线 +
@@ -506,7 +505,11 @@ extension TiebaPostRowView {
   }
 
   func layoutSubPosts(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
-    guard let frame = plan.subPostsFrame else {
+    guard let frame = plan.subPostsFrame, !frame.isEmpty else {
+      // 复用到没有楼中楼的回复时，不能留下上一楼的读屏按钮和回复数。
+      subPostsControl.isHidden = true
+      subPostsControl.isAccessibilityElement = false
+      subPostsControl.accessibilityLabel = nil
       subPostsControl.frame = .zero
       subPostsControl.accessibilityValue = nil
       subPostsBox.isHidden = true
@@ -517,6 +520,8 @@ extension TiebaPostRowView {
     subPostsBox.isHidden = false
     subPostsBox.frame = plan.subPostsBoxFrame ?? .zero
     subPostsControl.frame = frame
+    subPostsControl.isHidden = false
+    subPostsControl.isAccessibilityElement = true
     subPostsControl.accessibilityLabel = "查看楼中楼，共\(model.post.subPostNum)条"
     subPostsControl.accessibilityValue = nil
     subPostsControl.accessibilityHint = "打开这段对话"

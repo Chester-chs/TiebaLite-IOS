@@ -167,6 +167,7 @@ final class TiebaForumBoardsBarView: UIView {
       button.setTitle(title, for: .normal)
       button.titleLabel?.lineBreakMode = .byTruncatingTail
       button.accessibilityLabel = title
+      button.accessibilityIdentifier = "forum-board-\(index)"
       button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .touchUpInside)
       button.addTarget(self, action: #selector(handlePressDown(_:)), for: .touchDown)
       button.addTarget(

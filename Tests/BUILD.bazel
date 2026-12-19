@@ -9,6 +9,7 @@ swift_test(
         "CoreLogicTests.swift",
         "QualityFilterTests.swift",
         "//Sources/TiebaNative:Core/Models/TiebaQualityFilter.swift",
+        "//Sources/TiebaNative:Core/Models/TiebaFeedPaging.swift",
         "//Sources/TiebaNative:Core/TiebaURLQueryValue.swift",
         "//Sources/TiebaNative:Core/TiebaEmoji.swift",
         "//Sources/TiebaNative:Core/Tables/TiebaTransliteration.swift",

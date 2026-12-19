@@ -7,6 +7,8 @@ extension TiebaHotListViewController {
   // MARK: - 状态
 
   func showState(_ state: TiebaState, animated: Bool = false) {
+    transitionSeq += 1
+    let transition = transitionSeq
     let wasShowingList = collectionView.isHidden == false
     let shouldAnimate = animated
       && wasShowingList
@@ -25,6 +27,7 @@ extension TiebaHotListViewController {
           self.stateView.alpha = 1
         },
         completion: { _ in
+          guard transition == self.transitionSeq else { return }
           self.collectionView.isHidden = true
           self.collectionView.alpha = 1
           self.stateView.alpha = 1
@@ -38,6 +41,8 @@ extension TiebaHotListViewController {
   }
 
   func showList() {
+    transitionSeq += 1
+    let transition = transitionSeq
     let fromState = stateView.isHidden == false
     collectionView.isHidden = false
     scheduleTopAnchorAfterRefresh()
@@ -63,6 +68,7 @@ extension TiebaHotListViewController {
         self.stateView.alpha = 0
       },
       completion: { _ in
+        guard transition == self.transitionSeq else { return }
         self.stateView.isHidden = true
         self.stateView.alpha = 1
         self.collectionView.alpha = 1
@@ -79,7 +85,7 @@ extension TiebaHotListViewController {
   }
 
   func scheduleTopAnchorAfterRefresh() {
-    guard needsTopAnchorAfterRefresh else { return }
+    guard pendingTab == nil, needsTopAnchorAfterRefresh else { return }
     topAnchorGeneration += 1
     let generation = topAnchorGeneration
     let lockTop = { [weak self] in
@@ -113,31 +119,37 @@ extension TiebaHotListViewController {
     collectionView.reloadData()
   }
 
-  func reload() {
+  func reload(tab requestedTab: String? = nil) {
     requestSeq += 1
     let seq = requestSeq
-    let tab = activeTab
+    let tab = requestedTab ?? activeTab
+    pendingTab = tab
+    retryTab = nil
     let wasUserRefresh = refreshControl.isRefreshing
     topAnchorGeneration += 1
     needsTopAnchorAfterRefresh = wasUserRefresh
-    isReloading = threads.isEmpty == false
-    if threads.isEmpty { showState(.loading) }
-    // 旧内容仍在（stale-while-revalidate）：只局部更新页头 loading 态，不再整表 reloadData；
-    // 真正的新数据在响应到达后由下面的一次性 reloadData 发布。
-    refreshHeaderReloadingState()
+    if hasListOrTabs {
+      refreshReloadControls()
+    } else {
+      showState(.loading)
+    }
     Task { @MainActor in
-      defer { refreshControl.endRefreshing() }
+      guard seq == requestSeq else { return }
+      defer {
+        if seq == requestSeq { refreshControl.endRefreshing() }
+      }
       do {
         let hot = try await TiebaFeedAPI.hotThreadList(tabCode: tab)
-        // 加载中点第二个分类：旧 tab 的响应一律丢弃。
-        guard seq == requestSeq, tab == activeTab else { return }
+        guard seq == requestSeq else { return }
+        pendingTab = nil
+        displayedTab = tab
         topics = hot.topics
-        tabs = hot.tabs
+        // 分类响应可能省略整条分类栏，或只发一部分。保留能选中当前分类、切回「全部」的那一组。
+        let offeredTabs = Array(hot.tabs.prefix(6))
+        if !offeredTabs.isEmpty, tab == "all" || offeredTabs.contains(where: { $0.code == tab }) {
+          tabs = offeredTabs
+        }
         threads = visibleThreads(hot.threads)
-        // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
-        isReloading = false
-        // 页脚回到「全部展示」：上一次失败留下的重试药丸在这里清掉。
-        updateFooterState(.none)
         // 首屏 fluid 入场：只在这一批首次上屏时播，滚动进屏不重播。
         if !hasPlayedEntrance, !threads.isEmpty {
           hasPlayedEntrance = true
@@ -151,32 +163,22 @@ extension TiebaHotListViewController {
           collectionView.layoutIfNeeded()
           DispatchQueue.main.async { [weak self] in self?.entrancePending = false }
         }
-        if threads.isEmpty {
-          cancelPendingTopAnchorRefresh()
-          showState(.empty(
-            image: "flame",
-            text: "暂无热榜内容",
-            secondary: "稍后再来看看吧",
-            retryTitle: "刷新"
-          ), animated: true)
-        } else {
-          showList()
-        }
+        showListOrEmptyState()
         if wasUserRefresh { TiebaSceneHaptics.fire("action-success") }
         // 首屏落位本身就是一次「滚动停稳」：把可见前两条交给进帖预热（动态流同一入口）。
-        DispatchQueue.main.async { [weak self] in self?.scheduleWarmupForVisibleRows() }
+        DispatchQueue.main.async { [weak self] in
+          guard let self, seq == self.requestSeq else { return }
+          self.scheduleWarmupForVisibleRows()
+        }
       } catch {
         guard seq == requestSeq else { return }
-        isReloading = false
+        pendingTab = nil
         cancelPendingTopAnchorRefresh()
-        if threads.isEmpty {
+        if !hasListOrTabs {
           showState(.error(message: error.localizedDescription, retryTitle: "刷新"), animated: true)
         } else {
-          // 数据没变，只需把页头的重载态收掉（局部更新，不整表重载）；
-          // 页脚换成可点的重试药丸（与 KindList 三态口径一致，失败不再只能下拉）。
-          updateFooterState(.retry)
-          refreshHeaderReloadingState()
-          showList()
+          retryTab = tab
+          refreshReloadControls()
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
         if wasUserRefresh { TiebaSceneHaptics.fire("action-fail") }
@@ -184,18 +186,33 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 页头 loading 态的局部更新：只改 spinner 行可见性与旧内容透明度（以及切 Tab 时的
-  /// chip 选中态），仅在 spinner 行高度变化时才失效一次布局重算页头自撑高度；
-  /// 不触发 cell 重建、不改变可见行数据 —— 替代此前「改 loading 态就整表 reloadData」。
-  func refreshHeaderReloadingState() {
-    guard let header = collectionView.supplementaryView(
+  /// 切换中和失败时保留现有帖子。只失效布局不会重新配置已在屏幕上的重试按钮。
+  private func refreshReloadControls() {
+    let path = IndexPath(item: 0, section: 0)
+    if let header = collectionView.supplementaryView(
       forElementKind: UICollectionView.elementKindSectionHeader,
-      at: IndexPath(item: 0, section: 0)
-    ) as? TiebaHotHeaderView else { return }
-    header.setActiveTab(activeTab)
-    if header.setLoading(isReloading) {
-      // 页头高度随 spinner 行出现/消失变化：弱失效布局（局部重算），不动 cell 数据。
-      collectionView.collectionViewLayout.invalidateLayout()
+      at: path
+    ) as? TiebaHotHeaderView {
+      header.setActiveTab(activeTab)
+      header.setLoading(isReloading)
+    }
+    if let footer = collectionView.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionFooter,
+      at: path
+    ) as? TiebaHotFooterView {
+      configureFooter(footer)
+    }
+    collectionView.collectionViewLayout.invalidateLayout()
+  }
+
+  func configureFooter(_ footer: TiebaHotFooterView) {
+    var category: String?
+    if let retryTab, retryTab != displayedTab {
+      category = retryTab == "all" ? "全部" : tabs.first(where: { $0.code == retryTab })?.name
+    }
+    footer.configure(state: footerState, retryCategory: category) { [weak self] in
+      guard let self, let target = self.retryTab else { return }
+      self.reload(tab: target)
     }
   }
 
@@ -225,26 +242,25 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 删行后的收尾：还有内容刷新列表（名次随之重排），空了给空状态。
+  /// 删到最后一行也要清除旧单元格。
   func applyThreadRemoval() {
-    if threads.isEmpty {
+    collectionView.reloadData()
+    showListOrEmptyState()
+  }
+
+  /// 有分类时让空提示留在页脚，用户仍能选择其他分类、下拉刷新。
+  private func showListOrEmptyState() {
+    if hasListOrTabs {
+      showList()
+    } else {
+      cancelPendingTopAnchorRefresh()
       showState(.empty(
         image: "flame",
         text: "暂无热榜内容",
         secondary: "稍后再来看看吧",
         retryTitle: "刷新"
       ), animated: true)
-    } else {
-      collectionView.reloadData()
-      showList()
     }
-  }
-
-  /// 页脚三态落位（与 KindList 同口径）：只在切态时失效一次布局，避免每帧抖高度。
-  func updateFooterState(_ state: TiebaKindFooterState) {
-    guard footerState != state else { return }
-    footerState = state
-    collectionView.collectionViewLayout.invalidateLayout()
   }
 
   /// 滚动停稳后把可见行交给进帖预热（issue #16 第 4 点；动态流同一入口）。
