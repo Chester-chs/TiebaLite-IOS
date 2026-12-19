@@ -25,6 +25,9 @@ exports_files([
     "Core/TiebaPersistentStringHash.swift",
     "Core/Models/TiebaQualityFilter.swift",
     "Core/Models/TiebaFeedPaging.swift",
+    "Core/Models/TiebaSignSummary.swift",
+    "Core/TiebaJSON.swift",
+    "Core/Routing/TiebaTabLayout.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

@@ -68,9 +68,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 不能拿它判"首次露出"——否则从楼中楼 pop 回来会把列表入场动画重播一遍（用户报「退出闪一下」）。
   private var hasPlayedFirstScreenEntrance = false
 
-  override var skeletonVariant: TiebaSkeletonVariant { .post }
   override var skeletonCount: Int { 5 }
-  override var skeletonInsetTop: CGFloat { 12 }
   /// 旧实现 Toast 的 pill 停在 bottom = insets.bottom + 96。
   override var pillBottomInset: CGFloat { 96 }
   override var emptySecondaryText: String { "还没有人回复这个帖子" }
@@ -116,9 +114,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // 进帖直接显示骨架屏（需求）：不再用列表快照预渲染"已知主贴卡"。
     // knownSnapshot 仅保留给右上角吧名首帧展示（见 forumBarItems）。
     configureSharedList()
-    // 帖子行的 conversation 分隔由 TiebaPostRowPlan 统一画（回复从 body 列起笔），
-    // 关闭列表的卡片档行距缝隙，避免双分隔/灰带。
-    list.separatorHeight = 0
     // 没有已知主贴卡后，进帖转场走系统原生 push（Hero 配对目标已不存在，
     // 见 TiebaNavigator.armHero），也不再整页压暗；骨架行按常规入场动画出现。
     list.onScroll = { [weak self] scrollView in self?.handleScroll(scrollView) }
@@ -181,13 +176,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
   override func refreshPreferences() {
     showShortcut = TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true)
-  }
-
-  override func applyPalette() {
-    super.applyPalette()
-    // Conversation reading canvas 与 hero 都回到系统内容面；层级由 hairline/shadow 表达。
-    view.backgroundColor = .systemBackground
-    list.backgroundColor = .clear
   }
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
@@ -299,8 +287,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     }
   }
 
-  /// 外观档（卡片 ↔ 扁平）切档：行几何全变，上一轮模型即便内容没变也不能复用
-  ///（复用判据只比内容指纹与宽度，看不见几何）。清掉备忘 ⇒ 下一趟整页按新几何重测。
+  /// 字号、作者栏显示偏好或媒体布局变化时，下一趟整页按新几何重测。
   override func discardReuseMemoForAppearance() {
     lastPublishedModels = []
     lastPublishedFingerprints = [:]

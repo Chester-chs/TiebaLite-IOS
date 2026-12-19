@@ -24,6 +24,13 @@ public final class TiebaKindListContentView: UIView {
   /// internal：TiebaPostRowEvent 只在模块内使用。
   var onPostEvent: ((_ index: Int, _ event: TiebaPostRowEvent) -> Void)?
 
+  /// 帖内列表固定使用系统分组底。其余页面仍跟随列表外观设置。
+  var usesGroupedBackground = false {
+    didSet {
+      if usesGroupedBackground != oldValue { applyFlatSurface() }
+    }
+  }
+
   /// 连续滚动回调（浮动栏自动隐藏用；不对每一次滚动做任何计算）。
   public var onScroll: ((UIScrollView) -> Void)?
   /// 手指按住某一行约 0.08 秒（还没松开、也没在滑）时回调行下标：调用方据此提前预载

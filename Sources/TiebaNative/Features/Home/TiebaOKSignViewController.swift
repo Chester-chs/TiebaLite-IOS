@@ -12,6 +12,7 @@ final class TiebaOKSignViewController: UIViewController {
   private let form = TiebaSettingsForm.makeForm()
   private let service = TiebaSignService.shared
   private var observerID: UUID?
+  private var statusObservers: [TiebaPreferenceObservation] = []
   private var resultDismissed = false
   private var isScheduled = false
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍（进度观察者每个吧都会回调一次，
@@ -32,6 +33,12 @@ final class TiebaOKSignViewController: UIViewController {
     TiebaSettingsForm.pin(form, in: view)
     installHelpButton()
     observerID = service.addProgressObserver { [weak self] in self?.reload() }
+    for name in [TiebaSession.didChangeNotification, UIApplication.didBecomeActiveNotification] {
+      let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.reload() }
+      }
+      statusObservers.append(TiebaPreferenceObservation(observer: token))
+    }
     reload()
   }
 
@@ -67,48 +74,54 @@ final class TiebaOKSignViewController: UIViewController {
     let accent = TiebaSettingsForm.tintHex(dark: dark)
       ?? TiebaThemePalette.accent(themeName: "default", customPrimary: nil, isDark: dark)
     let loggedIn = TiebaUserAPI.isLoggedIn
-    let isSigning = service.isSigning
+    let current = loggedIn && service.hasCurrentRun
+    let isSigning = current && service.isSigning
+    let summary = current ? service.summary : nil
 
     // 抓「进行中 → 结束」这一拍：有成功结果且没出错才庆祝（见属性注释）。
     if wasSigning && !isSigning {
-      if service.lastError == nil, service.progressSuccess > 0, !didCelebrate {
+      if current, service.shouldCelebrate, !didCelebrate {
         didCelebrate = true
         playSignSuccess()
       }
     }
     wasSigning = isSigning
-    if isSigning { didCelebrate = false }
+    if isSigning {
+      didCelebrate = false
+      resultDismissed = false
+    }
     let autoSign = TiebaPreferences.bool("autoSign", default: false)
     let autoSignTime = TiebaPreferences.string("autoSignTime", default: "08:00")
 
     // 首屏 hero（D2-2）：一行「今日签到状态汇总」+ 一颗主 CTA。
-    // 汇总取关注吧快照的 isSign（TiebaFollowedForums 跨天会按天作废签到位），
-    // 拿不到快照（未登录 / 后台刷新中）就只显示 CTA，不再堆说明文案行。
-    let snapshot = TiebaFollowedForums.currentSnapshot() ?? []
-    let signedCount = snapshot.filter(\.isSign).count
+    // 勾号在整轮结束时才写回，进行中直接展示已确认的当日数字。
+    let progress = isSigning ? summary : nil
+    let snapshot: [TiebaForumInfo] = progress == nil ? TiebaFollowedForums.currentSnapshot() ?? [] : []
+    let signedCount = progress?.signedToday ?? snapshot.filter(\.isSign).count
+    let forumCount = progress?.total ?? snapshot.count
     var statusRow = TiebaFormRow(
       id: "todayStatus",
       kind: .status,
       title: loggedIn ? "今日签到" : "一键签到",
-      statusItems: loggedIn && snapshot.isEmpty == false
+      statusItems: loggedIn && forumCount > 0
         ? [TiebaFormStatusItem(
             icon: "checkmark.circle.fill",
-            text: "\(signedCount) / \(snapshot.count) 个吧",
+            text: "\(signedCount) / \(forumCount) 个吧",
             color: TiebaFormColor.resolve("systemGreen")
           )]
         : []
     )
     statusRow.trailingText = loggedIn
-      ? (snapshot.isEmpty ? "下拉刷新关注吧列表" : nil)
+      ? (forumCount == 0 ? "暂无关注吧数据" : nil)
       : "登录后可用"
-    var heroRows: [TiebaFormRow] = [
+    let heroRows: [TiebaFormRow] = [
       statusRow,
       TiebaFormRow(
         id: "manualSign",
         kind: .prominentButton,
         title: loggedIn ? "一键签到" : "请先登录",
         icon: "checkmark.circle.fill",
-        disabled: !loggedIn,
+        disabled: !loggedIn || service.isSigning,
         override: TiebaFormColor.resolve(accent),
         buttonLarge: true
       ),
@@ -116,50 +129,28 @@ final class TiebaOKSignViewController: UIViewController {
     var sections = [TiebaFormSection(title: nil, rows: heroRows)]
 
     if isSigning {
-      let done = service.progressDone
-      let total = service.progressItems.count
-      var statsRow = TiebaFormRow(
-        id: "signingStats",
-        kind: .status,
-        title: "",
-        statusItems: [
-          TiebaFormStatusItem(
-            icon: "checkmark.circle.fill",
-            text: "\(service.progressSuccess)",
-            color: TiebaFormColor.resolve("systemGreen")
-          ),
-          TiebaFormStatusItem(
-            icon: "xmark.circle",
-            text: "\(service.progressFail)",
-            color: TiebaFormColor.resolve("systemRed")
-          ),
-        ]
-      )
-      if service.progressExp > 0 {
-        statsRow.trailingText = "+\(service.progressExp) 经验"
+      var rows: [TiebaFormRow] = []
+      if let summary, summary.targetCount > 0 {
+        rows.append(TiebaFormRow(
+          id: "signingText", kind: .text, title: "本次已处理 \(summary.done) / \(summary.targetCount)"
+        ))
+        rows.append(TiebaFormRow(
+          id: "signingProgress", kind: .progress, progress: Double(summary.done) / Double(summary.targetCount)
+        ))
+        rows.append(progressSummaryRow(summary))
+      } else {
+        rows.append(TiebaFormRow(id: "signingText", kind: .text, title: summary?.todayText ?? "正在加载关注列表"))
       }
-      var rows = [
-        TiebaFormRow(id: "signingText", kind: .text, title: "正在签到 \(done) / \(total)"),
-        TiebaFormRow(
-          id: "signingProgress",
-          kind: .progress,
-          progress: total > 0 ? min(Double(done) / Double(total), 1) : 0
-        ),
-        statsRow,
-        TiebaFormRow(
-          id: "cancelSign",
-          kind: .prominentButton,
-          title: "取消签到",
-          icon: "xmark.circle.fill",
-          override: TiebaFormColor.resolve("systemRed"),
-          buttonStyle: "bordered"
-        ),
-      ]
-      if service.progressItems.isEmpty {
-        rows.removeAll { $0.id == "signingStats" }
-      }
+      rows.append(TiebaFormRow(
+        id: "cancelSign",
+        kind: .prominentButton,
+        title: "取消签到",
+        icon: "xmark.circle.fill",
+        override: TiebaFormColor.resolve("systemRed"),
+        buttonStyle: "bordered"
+      ))
       sections.append(TiebaFormSection(title: "签到进度", rows: rows))
-    } else if let error = service.lastError, !resultDismissed {
+    } else if current, let error = service.lastError, !resultDismissed {
       sections.append(TiebaFormSection(
         title: "签到出错",
         rows: [
@@ -173,31 +164,28 @@ final class TiebaOKSignViewController: UIViewController {
           TiebaFormRow(
             id: "errorText",
             kind: .text,
-            title: error,
+            title: summary.map { "\($0.resultText)\n\(error)" } ?? error,
             override: TiebaFormColor.resolve("secondaryLabel"),
             textStyle: "subheadline"
           ),
           TiebaFormRow(id: "dismissResult", kind: .button, title: "关闭", icon: "xmark"),
         ]
       ))
-    } else if !resultDismissed, !service.progressItems.isEmpty {
-      var summary = "成功 \(service.progressSuccess) 个"
-      if service.progressFail > 0 { summary += "，失败 \(service.progressFail) 个" }
-      if service.progressExp > 0 { summary += "，获得 \(service.progressExp) 经验" }
+    } else if !resultDismissed, let summary {
       sections.append(TiebaFormSection(
         title: "签到结果",
         rows: [
           TiebaFormRow(
             id: "doneTitle",
             kind: .text,
-            title: "签到完成",
-            override: TiebaFormColor.resolve("systemGreen"),
+            title: summary.title,
+            override: TiebaFormColor.resolve(summary.allSigned ? "systemGreen" : "systemOrange"),
             titleWeight: "semibold"
           ),
           TiebaFormRow(
             id: "doneSummary",
             kind: .text,
-            title: summary,
+            title: summary.resultText,
             override: TiebaFormColor.resolve("secondaryLabel"),
             textStyle: "subheadline"
           ),
@@ -276,9 +264,9 @@ final class TiebaOKSignViewController: UIViewController {
       ]
     ))
 
-    if !service.progressItems.isEmpty, !isSigning {
-      sections.append(TiebaFormSection(title: "进度列表", rows: [progressSummaryRow()]))
-    } else if !service.progressItems.isEmpty {
+    if !isSigning, let summary, summary.done > 0 {
+      sections.append(TiebaFormSection(title: "本次处理", rows: [progressSummaryRow(summary)]))
+    } else if isSigning, !service.progressItems.isEmpty {
       sections.append(TiebaFormSection(
         title: "进度列表",
         rows: service.progressItems.map { item in
@@ -290,6 +278,8 @@ final class TiebaOKSignViewController: UIViewController {
               text: item.exp > 0 ? "+\(item.exp)" : "",
               color: TiebaFormColor.resolve("systemGreen")
             )]
+          case "alreadySigned":
+            row.trailingText = "今日已签"
           case "failed":
             row.statusItems = [TiebaFormStatusItem(icon: "xmark.circle", text: "", color: TiebaFormColor.resolve("systemRed"))]
           case "signing":
@@ -305,24 +295,24 @@ final class TiebaOKSignViewController: UIViewController {
     form.sections = sections
   }
 
-  private func progressSummaryRow() -> TiebaFormRow {
+  private func progressSummaryRow(_ summary: TiebaSignSummary) -> TiebaFormRow {
     var items = [
       TiebaFormStatusItem(
         icon: "checkmark.circle.fill",
-        text: "\(service.progressSuccess)",
+        text: "\(summary.signedIDs.count)",
         color: TiebaFormColor.resolve("systemGreen")
       )
     ]
-    if service.progressFail > 0 {
+    if summary.failed > 0 {
       items.append(TiebaFormStatusItem(
         icon: "xmark.circle",
-        text: "\(service.progressFail)",
+        text: "\(summary.failed)",
         color: TiebaFormColor.resolve("systemRed")
       ))
     }
     var row = TiebaFormRow(id: "progressSummary", kind: .status, title: "", statusItems: items)
-    if service.progressExp > 0 {
-      row.trailingText = "共 \(service.progressItems.count) 个吧 · +\(service.progressExp) 经验"
+    if summary.exp > 0 {
+      row.trailingText = "+\(summary.exp) 经验"
     }
     return row
   }

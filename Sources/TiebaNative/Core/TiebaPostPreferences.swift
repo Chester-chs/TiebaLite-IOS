@@ -13,7 +13,7 @@ struct TiebaPostPreferences: Sendable {
   var showBothUsername = false
   /// 正文级倍率（正文字号 / 17）。只喂正文、回复、楼中楼与帖子卡正文。
   var fontScale: CGFloat = 1
-  /// 帖子主贴标题倍率（标题字号 / 22）。独立于 fontScale：标题滑杆只改这一项。
+  /// 帖子主贴标题倍率（标题字号 / titleReferenceSize），独立于 fontScale。
   var titleScale: CGFloat = 1
   var hideMedia = false
   var blockVideo = false
@@ -26,9 +26,6 @@ struct TiebaPostPreferences: Sendable {
   var isNight = false
   var timestampStyle = "relative"
   var videoAutoplay = false
-  /// 1px hairline：trait 的 displayScale 只在 UIKit 上下文非 0（测量在后台队列），
-  /// 所以由主线程的 load() 取好、随偏好一起传入（UIScreen.main 自 iOS 26 废弃）。
-  var hairline: CGFloat = 1.0 / 3.0
 
   @MainActor
   static func load() -> TiebaPostPreferences {
@@ -51,7 +48,6 @@ struct TiebaPostPreferences: Sendable {
     prefs.dataSaverMode = TiebaPreferenceSnapshot.string("dataSaverMode") ?? "high"
     prefs.timestampStyle = TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative"
     prefs.videoAutoplay = TiebaPreferenceSnapshot.bool("videoAutoplay", default: false)
-    prefs.hairline = 1 / max(UITraitCollection.current.displayScale, 1)
     prefs.isNight = TiebaChromeTheme.current.dark
     return prefs
   }
@@ -60,7 +56,7 @@ struct TiebaPostPreferences: Sendable {
   /// 会把 12～13.6pt 一档全部压成 0.8（用户在小字号端拖滑杆"没反应"）。
   var fontScaleClamped: CGFloat { min(max(fontScale, 0.7), 1.45) }
 
-  /// 标题倍率钳制域同样覆盖 14…34pt（0.636…1.545）。独立 property，绝不并入
+  /// 标题倍率钳制域同样覆盖 14…34pt。独立 property，绝不并入
   /// fontScaleClamped：正文行仍只读 fontScaleClamped。
   var titleScaleClamped: CGFloat {
     let lower = CGFloat(TiebaTypography.titleSizeRange.lowerBound / TiebaTypography.titleReferenceSize)

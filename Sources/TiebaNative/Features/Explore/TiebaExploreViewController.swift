@@ -55,11 +55,51 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private var accumulatedVerticalDeltaY: CGFloat = 0
 
   /// 顶栏由悬浮 Liquid Glass 胶囊承载，系统导航栏不重复输出标题。
-  var screenTitle: String? { "" }
+  var isPushedPage = false
+  var screenTitle: String? { isPushedPage ? "首页" : "" }
   var screenTitleView: UIView? { nil }
   var screenPrefersLargeTitle: Bool { false }
   /// 顶栏就是本屏的悬浮分段胶囊：整条系统栏隐藏，胶囊贴在状态栏/灵动岛下方。
-  var screenPrefersNavigationBarHidden: Bool { true }
+  var screenPrefersNavigationBarHidden: Bool { !isPushedPage }
+
+  // 「我的」移出底栏后，第一个可见页面仍提供回到设置的入口。
+  var showsProfileShortcut = false {
+    didSet { if isViewLoaded { updateProfileShortcut() } }
+  }
+  private var profileButton: UIButton?
+
+  private func updateProfileShortcut() {
+    guard showsProfileShortcut else {
+      profileButton?.removeFromSuperview()
+      profileButton = nil
+      return
+    }
+    guard profileButton == nil else { return }
+    var config: UIButton.Configuration
+    if #available(iOS 26.0, *) {
+      config = .glass()
+    } else {
+      config = .gray()
+    }
+    config.image = UIImage(systemName: "person.crop.circle")
+    config.cornerStyle = .capsule
+    config.baseForegroundColor = .label
+    let button = UIButton(configuration: config, primaryAction: UIAction { _ in
+      TiebaNavigator.shared.navigate(.profile)
+    })
+    button.accessibilityLabel = "我的"
+    button.accessibilityIdentifier = "tabs.openProfile"
+    button.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(button)
+    NSLayoutConstraint.activate([
+      button.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
+      button.centerYAnchor.constraint(equalTo: segmented.centerYAnchor),
+      button.widthAnchor.constraint(equalToConstant: 44),
+      button.heightAnchor.constraint(equalToConstant: 44),
+      segmented.trailingAnchor.constraint(lessThanOrEqualTo: button.leadingAnchor, constant: -4),
+    ])
+    profileButton = button
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -175,6 +215,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
       segmented.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: TiebaDesignSystem.Space.m),
       segmented.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
     ])
+    updateProfileShortcut()
   }
 
   private func layoutTopChrome() {
@@ -185,6 +226,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     TiebaGlassContainerView.configureTopFadeGradient(topFadeGradient, traits: traitCollection)
     view.bringSubviewToFront(topFadeVeil)
     view.bringSubviewToFront(segmented)
+    if let profileButton { view.bringSubviewToFront(profileButton) }
   }
 
   private func layoutPagerIfNeeded() {

@@ -9,23 +9,19 @@ extension TiebaPostRowPlan {
   mutating func layoutToolbar(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let role = state.role
     let isAX = state.isAX
-    let isReply = state.isReply
-    let isContext = state.isContext
-    let isCardAppearance = state.isCardAppearance
-    let cardW = state.cardW
-    let heroInset = state.heroInset
-    let heroPadding = state.heroPadding
+    let cardW = cardFrame.width
+    let heroInset = cardFrame.minX
     let contentX = state.contentX
     // ── hero → 回复之间的 section divider + masthead ──
     var bottom = cardFrame.maxY
     if role == .hero, inputs.toolbar != nil {
       // 不用横线分隔主贴和回复工具栏：留白 + 字重层级已经足够。
-      let toolbarY = cardFrame.maxY + 18
+      let toolbarY = cardFrame.maxY + TiebaPostRowLayout.cardMarginV
       let pillFont = TiebaPostRowLayout.pillFont
       let replyCountFont = TiebaPostRowLayout.replyCountFont
       let pillHitHeight = max(44, ceil(pillFont.lineHeight) + 12)
       let titleLineHeight = ceil(replyCountFont.lineHeight)
-      let availableWidth = max(cardW - heroPadding * 2, 0)
+      let availableWidth = state.contentW
       let sortTitle = inputs.toolbar?.sort.title ?? ""
       let sortWidth =
         TiebaSimpleText.singleLineWidth(sortTitle, font: pillFont) + 28
@@ -85,7 +81,7 @@ extension TiebaPostRowPlan {
           pillHitHeight + 10
         )
         let pillY = toolbarY + (toolbarHeight - pillHitHeight) / 2
-        var pillX = heroInset + cardW - heroPadding
+        var pillX = contentX + availableWidth
         toolbarSortFrame = CGRect(
           x: pillX - sortWidth,
           y: pillY,
@@ -112,17 +108,9 @@ extension TiebaPostRowPlan {
           height: toolbarHeight
         )
       }
-      bottom = toolbarFrame?.maxY ?? 0
-      bottom += 4
+      bottom = toolbarFrame?.maxY ?? cardFrame.maxY
     }
-    rowHeight = if isReply {
-      cardFrame.maxY + (isCardAppearance ? TiebaPostRowLayout.cardMarginV : 0)
-    } else if isContext {
-      cardFrame.maxY
-    } else {
-      bottom
-    }
-    // 回复/楼中楼不画 conversation rail、section rule 或行底发丝线。
-    // 层级由头像列、楼主/楼层、正文和楼中楼预览框承担，不制造任何跨行连线。
+    // 相邻行各留半份间距，列表无需另加 separator。
+    rowHeight = bottom + TiebaPostRowLayout.cardMarginV
   }
 }

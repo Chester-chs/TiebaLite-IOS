@@ -94,9 +94,13 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     }
   }
 
+  var feedSurface: TiebaFeedRowLayout.Surface {
+    model?.geometry.surface ?? TiebaFeedRowLayout.Surface()
+  }
+
   /// [Alpha 混合] 按当前外观档重设行/卡面的不透明声明与行底色（幂等，只改绘制不触发测量）。
   private func applyFlatSurface() {
-    let flat = TiebaListAppearance.isFlat
+    let flat = feedSurface.isFlat
     isOpaque = flat
     backgroundColor = flat ? .systemBackground : .clear
     // 扁平档卡面 = 行内容面，整块不透明；卡片档卡面有圆角，圆角外必须透页底。
@@ -119,8 +123,6 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
 
   /// 行回收复用换行前的复位（协调者可在回收钩子显式调用；apply 内部也会调）。
   public func prepareForReuse() {
-    // 复用行可能跨越了外观档切换：先按当前档刷不透明声明。
-    applyFlatSurface()
     applying = true
     pageKey = ""
     rowIndex = -1
@@ -137,7 +139,11 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
 
   // MARK: - 状态
 
-  var model: TiebaFeedRowModel?
+  var model: TiebaFeedRowModel? {
+    didSet {
+      if oldValue?.geometry.surface != model?.geometry.surface { applyFlatSurface() }
+    }
+  }
   /// 避免 prepareForReuse() 与紧随其后的 loadModel() 连续两次执行 resetContent()。
   var isContentResetClean = true
   /// 折叠退场的视觉高度（TiebaApparentHeight：布局高度不动，只收视觉高度）。
@@ -226,8 +232,8 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     accessibilityContainerType = .semanticGroup
 
     // 卡片容器：扁平档直接是行内容面，不再画灰白卡。
-    cardView.backgroundColor = TiebaListAppearance.isFlat ? .systemBackground : palette.card
-    cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
+    cardView.backgroundColor = feedSurface.isFlat ? .systemBackground : palette.card
+    cardView.layer.cornerRadius = feedSurface.radius
     cardView.layer.cornerCurve = .continuous
     cardView.layer.borderWidth = 0
     cardView.layer.borderColor = palette.borderCard.cgColor

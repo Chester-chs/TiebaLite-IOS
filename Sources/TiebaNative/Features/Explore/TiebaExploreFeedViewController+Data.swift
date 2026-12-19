@@ -214,6 +214,7 @@ extension TiebaExploreFeedViewController {
     let options = TiebaTypedFeedRowOptions.current()
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
+      + "#\(usesFeedCards)"
   }
 
   func republishIfPreferencesChanged() {
@@ -241,7 +242,8 @@ extension TiebaExploreFeedViewController {
     let options = TiebaTypedFeedRowOptions.current(
       closeMenuOptions: ["dislike", "block", "block-forum", "copy-title"],
       imageContextMenu: true,
-      cardContextMenu: true
+      cardContextMenu: true,
+      useCardLayout: usesFeedCards
     )
     return items.map { item in
       TiebaTypedFeedRowInput(

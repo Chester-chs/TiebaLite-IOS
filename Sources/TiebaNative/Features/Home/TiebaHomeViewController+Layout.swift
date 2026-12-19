@@ -161,7 +161,7 @@ extension TiebaHomeViewController {
       TiebaNavigator.shared.navigate(.login)
     }
     welcomeView.onExplore = {
-      TiebaNavigator.shared.selectTab(TiebaNavigator.homeRouteIndex)
+      TiebaNavigator.shared.navigate(.explore)
     }
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(collectionView)

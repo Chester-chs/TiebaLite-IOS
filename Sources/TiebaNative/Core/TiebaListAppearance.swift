@@ -37,10 +37,7 @@ nonisolated enum TiebaListAppearance {
     }
   }
 
-  /// 默认档（iOS 27 高密度目标规范）：**扁平** —— 通栏 + 发丝线 + 纯白底，
-  /// 单屏信息量比卡片档高 40%+。卡片档保留为设置可选项（.card，已修复分组灰底与
-  /// 同心圆角）。帖子内部（楼层/楼中楼）由 TiebaPostRowPlan 固定走扁平行，
-  /// 不受这个全局档位影响。
+  /// 通用列表默认扁平。未指定偏好时推荐流单独使用卡片，帖内楼层始终独立成卡。
   static let defaultStyle: Style = .flat
 
   private struct State {

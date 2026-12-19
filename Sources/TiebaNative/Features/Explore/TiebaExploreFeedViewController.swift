@@ -78,6 +78,11 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var lastRowSignature = ""
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
   var prefToken: TiebaPreferenceObservation?
+  var appearanceToken: TiebaPreferenceObservation?
+  /// 推荐流单独默认使用卡片。保留用户主动选过的扁平风格，不改变吧页、搜索等列表。
+  var usesFeedCards: Bool {
+    TiebaPreferenceSnapshot.string(TiebaListAppearance.key) != TiebaListAppearance.Style.flat.rawValue
+  }
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
@@ -108,12 +113,16 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
       MainActor.assumeIsolated { self?.applyEntrancePreference() }
     }
+    appearanceToken = TiebaPreferenceChange.observe(key: TiebaListAppearance.key) { [weak self] in
+      guard let self else { return }
+      applyPalette()
+      republishIfPreferencesChanged()
+    }
     // 底栏重复点击走 tabReselected（用户口径：先回顶不刷新，顶部再按才刷新）。
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaExploreSurface.brandForeground
     // 信息流骨架：thread 卡片、半数带图（旧实现同款：row 变体、8 行）
-    stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
     stateView.passesThroughBackgroundTouches = true

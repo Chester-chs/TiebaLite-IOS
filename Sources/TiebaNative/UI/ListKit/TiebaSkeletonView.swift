@@ -20,22 +20,24 @@ import UIKit
 enum TiebaSkeletonVariant: String {
   /// 信息流卡片（旧卡片同形，含媒体块，半数带图交替）
   case thread
-  /// 楼层卡（PostCard 同形）
+  case feedCard
+  /// 帖子详情首行带标题，楼中楼首行展示父楼。
   case post
+  case subpost
   /// 大图 160 + 标题 + 两行
   case card
   /// 36 圆头像 + 两行文本
   case row
 
   /// thread/post 由内容自然撑高（与真实卡片同构，真卡片落地零位移）。
-  var isNaturalHeight: Bool { self == .thread || self == .post }
+  var isNaturalHeight: Bool { defaultItemHeight == nil }
 
   /// 固定行高变体的缺省行高 = 各界面真实行高（card 大图 232 / row 通用行 88）。
   var defaultItemHeight: CGFloat? {
     switch self {
     case .card: return 232
     case .row: return 88
-    case .thread, .post: return nil
+    case .thread, .feedCard, .post, .subpost: return nil
     }
   }
 }
@@ -57,12 +59,8 @@ private enum TiebaSkeletonMetrics {
   static let listGap: CGFloat = 12
   static let gapSmall: CGFloat = 8
   static let gapTiny: CGFloat = 4
-  // post 楼层卡（PostCard 同形：padding 16 / 头像 36 / 头部 marginBottom 10）
-  static let postPadding: CGFloat = 16
-  static let postAvatar: CGFloat = 36
-  static let postHeaderBottom: CGFloat = 10
+  // 帖内卡片的内外边距、头像与圆角来自 TiebaPostRowLayout。
   static let postBodyGap: CGFloat = 8
-  static let postActionTop: CGFloat = 12
   /// 卡片细描边 = hairline（StyleSheet.hairlineWidth）：取调用视图 trait 的
   /// displayScale（UIScreen.main 自 iOS 26 起废弃）。
   static func hairline(for traits: UITraitCollection) -> CGFloat {
@@ -270,6 +268,7 @@ final class TiebaSkeletonCellView: UIView {
 
   init(
     variant: TiebaSkeletonVariant,
+    isFirst: Bool,
     withMedia: Bool,
     placeholderColor: UIColor,
     cardColor: UIColor,
@@ -283,8 +282,8 @@ final class TiebaSkeletonCellView: UIView {
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false
     switch variant {
-    case .thread: buildThread(withMedia: withMedia)
-    case .post: buildPost()
+    case .thread, .feedCard: buildThread(withMedia: withMedia)
+    case .post, .subpost: buildPost(isFirst: isFirst)
     case .card: buildCard()
     case .row: buildRow()
     }
@@ -370,20 +369,21 @@ final class TiebaSkeletonCellView: UIView {
   // MARK: thread（旧卡片同形）
 
   private func buildThread(withMedia: Bool) {
-    let surface = makeSurface(radius: TiebaSkeletonMetrics.cardRadius)
+    let style = TiebaFeedRowLayout.Surface(useCardLayout: variant == .feedCard ? true : nil)
+    let surface = makeSurface(radius: style.radius)
     addSubview(surface)
     let inner = UIView()
     inner.translatesAutoresizingMaskIntoConstraints = false
     surface.addSubview(inner)
     NSLayoutConstraint.activate([
-      surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaFeedRowLayout.cardMarginH),
-      surface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaFeedRowLayout.cardMarginH),
-      surface.topAnchor.constraint(equalTo: topAnchor, constant: TiebaFeedRowLayout.cardMarginV),
-      surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaFeedRowLayout.cardMarginV),
-      inner.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: TiebaFeedRowLayout.cardPaddingX),
-      inner.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -TiebaFeedRowLayout.cardPaddingX),
+      surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: style.marginH),
+      surface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -style.marginH),
+      surface.topAnchor.constraint(equalTo: topAnchor, constant: style.marginV),
+      surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -style.marginV),
+      inner.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: style.paddingX),
+      inner.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -style.paddingX),
       inner.topAnchor.constraint(equalTo: surface.topAnchor, constant: TiebaFeedRowLayout.cardPaddingTop),
-      inner.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -TiebaFeedRowLayout.cardPaddingBottom),
+      inner.bottomAnchor.constraint(equalTo: surface.bottomAnchor, constant: -style.paddingBottom),
     ])
 
     let avatar = makeBlock(radius: TiebaFeedRowLayout.avatarSize / 2)
@@ -436,7 +436,7 @@ final class TiebaSkeletonCellView: UIView {
 
     var lastBodyBlock: UIView = line2
     if withMedia {
-      let media = makeBlock(radius: TiebaSkeletonMetrics.mediaRadius)
+      let media = makeBlock(radius: style.mediaCornerRadius)
       content.addArrangedSubview(media)
       media.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
       let height = media.heightAnchor.constraint(equalToConstant: 0)
@@ -484,44 +484,61 @@ final class TiebaSkeletonCellView: UIView {
 
   // MARK: post（PostCard 同形）
 
-  private func buildPost() {
-    // 帖子页的楼层行在 TiebaPostRowPlan 里是**固定扁平**（`isCardAppearance = false`）：
-    // 通栏、无卡面、无描边、无圆角，内容左内白 16、上 14、下 20，且回复行**没有**
-    // 底部操作条（点赞/更多在作者行内）。
-    //
-    // 骨架以前读 TiebaPostRowLayout.cardMarginH / cardRadius —— 那两个是「外观档」
-    // 的转发，卡片档下是 16 / 14 —— 于是骨架是卡片、首包落地是扁平：整块横移 16pt、
-    // 圆角消失、每格还多出 26pt 高。用户看到的就是"卡片突然变成扁平化"。
-    // 现在骨架直接照抄扁平的几何，落地只换内容不换形状。
+  private func buildPost(isFirst: Bool) {
+    let hero = variant == .post && isFirst
+    let compact = variant == .subpost && !isFirst
+    let avatarSide = hero
+      ? TiebaPostRowLayout.avatarSideMain
+      : (compact ? TiebaPostRowLayout.subReplyAvatarSide : TiebaPostRowLayout.avatarSide)
+    let paddingV = hero
+      ? TiebaPostRowLayout.heroPaddingV
+      : (compact ? TiebaPostRowLayout.subReplyPadding : TiebaPostRowLayout.cardPadding)
     let container = UIView()
+    container.backgroundColor = TiebaAccessibleColors.elevatedSurface
+    container.layer.cornerCurve = .continuous
+    container.layer.cornerRadius = TiebaPostRowLayout.cardRadius
     container.translatesAutoresizingMaskIntoConstraints = false
     addSubview(container)
     let inner = UIView()
     inner.translatesAutoresizingMaskIntoConstraints = false
     container.addSubview(inner)
     NSLayoutConstraint.activate([
-      container.leadingAnchor.constraint(equalTo: leadingAnchor),
-      container.trailingAnchor.constraint(equalTo: trailingAnchor),
-      container.topAnchor.constraint(equalTo: topAnchor),
-      container.bottomAnchor.constraint(equalTo: bottomAnchor),
-      inner.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: TiebaPostRowLayout.replyInset),
-      inner.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -TiebaPostRowLayout.replyInset),
-      inner.topAnchor.constraint(equalTo: container.topAnchor, constant: TiebaPostRowLayout.replyTopPadding),
-      inner.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -TiebaPostRowLayout.replyBottomPadding),
+      container.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaPostRowLayout.cardMarginH),
+      container.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaPostRowLayout.cardMarginH),
+      container.topAnchor.constraint(equalTo: topAnchor, constant: TiebaPostRowLayout.cardMarginV),
+      container.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaPostRowLayout.cardMarginV),
+      inner.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: TiebaPostRowLayout.cardPadding),
+      inner.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -TiebaPostRowLayout.cardPadding),
+      inner.topAnchor.constraint(equalTo: container.topAnchor, constant: paddingV),
+      inner.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -paddingV),
     ])
 
-    let avatar = makeBlock(radius: TiebaPostRowLayout.avatarSide / 2)
+    let avatar = makeBlock(radius: avatarSide / 2)
     let nickBar = makeBar(height: 12, width: 110)
-    for view in [avatar, nickBar] {
+    let metaBar = makeBar(height: 10, width: 84)
+    for view in [avatar, nickBar, metaBar] {
       inner.addSubview(view)
+    }
+    if hero {
+      let title = makeBar(height: 22)
+      inner.addSubview(title)
+      NSLayoutConstraint.activate([
+        title.topAnchor.constraint(equalTo: inner.topAnchor),
+        title.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+        title.widthAnchor.constraint(equalTo: inner.widthAnchor, multiplier: 0.76),
+        avatar.topAnchor.constraint(equalTo: title.bottomAnchor, constant: TiebaPostRowLayout.authorBottom),
+      ])
+    } else {
+      avatar.topAnchor.constraint(equalTo: inner.topAnchor).isActive = true
     }
     NSLayoutConstraint.activate([
       avatar.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
-      avatar.topAnchor.constraint(equalTo: inner.topAnchor),
-      avatar.widthAnchor.constraint(equalToConstant: TiebaPostRowLayout.avatarSide),
-      avatar.heightAnchor.constraint(equalToConstant: TiebaPostRowLayout.avatarSide),
+      avatar.widthAnchor.constraint(equalToConstant: avatarSide),
+      avatar.heightAnchor.constraint(equalToConstant: avatarSide),
       nickBar.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaPostRowLayout.avatarGap),
-      nickBar.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
+      nickBar.topAnchor.constraint(equalTo: avatar.topAnchor, constant: 2),
+      metaBar.leadingAnchor.constraint(equalTo: nickBar.leadingAnchor),
+      metaBar.topAnchor.constraint(equalTo: nickBar.bottomAnchor, constant: 6),
     ])
 
     let body = UIStackView()
@@ -538,15 +555,11 @@ final class TiebaSkeletonCellView: UIView {
     body1.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
     body2.widthAnchor.constraint(equalTo: body.widthAnchor, multiplier: 0.64).isActive = true
     NSLayoutConstraint.activate([
-      // 正文列与真实行同源：头像列右边 12pt 起。
-      body.leadingAnchor.constraint(
-        equalTo: inner.leadingAnchor,
-        constant: TiebaPostRowLayout.avatarSide + 12
-      ),
+      body.leadingAnchor.constraint(equalTo: hero ? inner.leadingAnchor : nickBar.leadingAnchor),
       body.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
       body.topAnchor.constraint(
         equalTo: avatar.bottomAnchor,
-        constant: TiebaSkeletonMetrics.postHeaderBottom
+        constant: TiebaPostRowLayout.authorBottom
       ),
       body.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
     ])
@@ -771,6 +784,7 @@ final class TiebaSkeletonList: UIView {
     for index in 0..<max(count, 0) {
       let cell = TiebaSkeletonCellView(
         variant: variant,
+        isFirst: index == 0,
         // 真实信息流图文混排：骨架按半数带图交替，首格即含图片占位
         withMedia: index % 2 == 0,
         placeholderColor: placeholderColor,

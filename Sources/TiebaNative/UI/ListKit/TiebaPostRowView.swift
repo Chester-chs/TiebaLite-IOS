@@ -1,7 +1,7 @@
 // 帖子行视图（thread/[id] 的 hero + conversation 回复，以及楼中楼固定父卡）与其内嵌媒体。
 //
 // 同一个视图按 plan.role 呈现三种阅读语义：hero 编辑式主贴、context 固定上下文摘要、
-// reply 头像列 + body 列 + 线程竖线。行高仍由 TiebaPostRowMetrics 预先算好，
+// reply 头像列 + body 列。行高由 TiebaPostRowMetrics 预先算好，
 // 本视图只按 model.plan 摆 frame（测多少画多少），不在滚动中做实时布局/材质。
 // 交互自管（点赞/菜单/头像/楼中楼/图片），只把语义动作经 onEvent 外传；
 // 视频/语音的互斥与离屏暂停由 TiebaThreadMediaCoordinator 收敛（原 mediaBusStore）。
@@ -135,8 +135,6 @@ final class TiebaPostRowView: UIView {
   lazy var seeLzButton = TiebaPostPillButton(type: .system)
   lazy var sortButton = TiebaPostPillButton(type: .system)
   var toolbarPillsInstalled = false
-  /// 回复行底部发丝线（E2：1px，`contentX … 屏宽-16`；父楼用色阶带分层，不画）。
-  let hairlineView = UIView()
   /// 父楼「展开全文」：父楼默认 5 行，放不下时出现；点击原地重建父楼模型（不 push 新页）。
   let contextExpandButton = UIButton(type: .system)
   /// 父楼展开回调：Subposts 页接管，用 `expandedContext()` 重建父楼并重贴。
@@ -163,10 +161,9 @@ final class TiebaPostRowView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // [Alpha 混合] 扁平档楼层面铺满不透明系统底（省掉整层 alpha 混合）；卡片档
-    // 楼层面保持透明，页底（grouped 灰）要透出来。改档时行实例会被重配复用，
-    // 由列表容器统一重刷 + prepareForReuse 兜底（见 applyFlatSurface）。
-    applyFlatSurface()
+    // 卡片之间的间距属于行高，用分组底铺满，滚动时无须逐行做透明合成。
+    isOpaque = true
+    backgroundColor = .systemGroupedBackground
     clipsToBounds = true
     buildSubviews()
     installRowBlankLongPress()

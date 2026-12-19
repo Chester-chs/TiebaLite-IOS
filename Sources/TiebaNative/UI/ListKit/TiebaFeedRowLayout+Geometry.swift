@@ -5,9 +5,9 @@
 import UIKit
 
 extension TiebaFeedRowLayout {
-  /// 一行绘制所需的全部几何。测量与绘制各自调用一次，结果必须完全一致
-  ///（同一容器宽度 + 同一 fontScale → 纯函数）。
+  /// 测量完成后随模型保留，同一行的文字、媒体、点击区域均使用这份几何。
   struct Geometry {
+    let surface: Surface
     let containerWidth: CGFloat
     let cardWidth: CGFloat
     /// 卡片内容区宽（cardWidth - 左右 padding）。
@@ -21,11 +21,6 @@ extension TiebaFeedRowLayout {
     let fontScale: CGFloat
     let fonts: Fonts
     let lineHeights: LineHeights
-  }
-
-  /// 文本可用宽度（唯一的宽度换算入口）。
-  static func textColumnWidth(containerWidth: CGFloat) -> CGFloat {
-    max(max(containerWidth - cardMarginH * 2, 0) - cardPaddingX * 2 - contentIndent, 0)
   }
 
   /// 固定行高 + 顶部对齐绘制时，单行文本的**基线**相对框顶的偏移。

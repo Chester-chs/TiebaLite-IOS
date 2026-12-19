@@ -54,8 +54,8 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     form.slidePreviewFont = { id, value in
       // 示例字号 = 滑杆当前值这么多 pt：size 已经是要显示的字号，scale 再乘一遍就成了二次增长
       //（24 档会显示约 33.9pt、12 档约 8.5pt，只有默认档 17pt 碰巧正确）。
-      // 标题行必须复用真实主贴标题的同一入口：titleFont(scale:) 的 base 22 /
-      // medium / UIFontMetrics 文本档都与 TiebaPostRowModel 一致，拖动预览不会
+      // 标题行复用真实主贴标题的入口，基准、字重与 UIFontMetrics 文本档均与
+      // TiebaPostRowModel 一致，拖动预览不会
       // 在系统大字号下和进帖后的大标题产生偏差。其余滑杆保持通用 regular 示例。
       if id == Self.titleSizeRow {
         return TiebaPostRowLayout.titleFont(
@@ -175,11 +175,11 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
             id: TiebaListAppearance.key,
             kind: .picker,
             title: "设计风格",
-            subtitle: "扁平：通栏、行间发际线、亮色纯白底；卡片：圆角白卡浮在分组灰底上",
+            subtitle: "推荐流默认用卡片。选择后统一调整列表风格，帖内楼层保留独立卡片。",
             icon: "rectangle.split.1x2",
-            value: TiebaListAppearance.style().rawValue,
+            value: Self.selectedListAppearance,
             options: options(
-              TiebaListAppearance.Style.allCases.map { (value: $0.rawValue, label: $0.title) })
+              [("default", "默认")] + TiebaListAppearance.Style.allCases.map { ($0.rawValue, $0.title) })
           ),
         ]
       ),
@@ -296,7 +296,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       maxValue: titleMaxSize,
       step: step,
       previewText: "标题示例：进入帖子后主贴卡片顶端的大标题。",
-      // 「重置」目标 = 独立标题档默认 22pt，不是正文字号的 17pt。
+      // 「重置」目标跟随独立标题档的默认字号。
       defaultValue: TiebaTypography.defaultTitleSize
     ))
     // 这一行**恒在 sections 里**：显隐交给 TiebaFormListView.setHidden 做数据源级
@@ -356,7 +356,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
           "customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary))
     }
     form.setValue(id: "followSystemDarkMode", value: followSystem ? "1" : "0")
-    form.setValue(id: TiebaListAppearance.key, value: TiebaListAppearance.style().rawValue)
+    form.setValue(id: TiebaListAppearance.key, value: Self.selectedListAppearance)
     // 跟随系统时「深色模式」行的显示值是当前外观档（跟随语义），不是落库的 darkMode。
     let darkMode = followSystem ? formIsDark : TiebaPreferences.bool("darkMode", default: false)
     form.setValue(id: "darkMode", value: darkMode ? "1" : "0")
@@ -532,14 +532,19 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
   }
 
+  private static var selectedListAppearance: String {
+    let value = TiebaPreferences.string(TiebaListAppearance.key, default: "default")
+    return TiebaListAppearance.Style(rawValue: value)?.rawValue ?? "default"
+  }
+
   private func handlePick(_ id: String, _ value: String) {
     switch id {
     case TiebaListAppearance.key:
       TiebaSceneHaptics.fire("toggle")
       // 写库 → TiebaListAppearance 快照重解析（世代 +1，全仓度量缓存随之失效）→
       // 广播回本页与关注页/帖子页。外观档不是结构性变化（不增删行），走 setValue 回推。
-      guard let style = TiebaListAppearance.Style(rawValue: value) else { return }
-      write(id, string: style.rawValue)
+      guard value == "default" || TiebaListAppearance.Style(rawValue: value) != nil else { return }
+      write(id, string: value)
     case "lightTheme", "darkTheme":
       TiebaSceneHaptics.fire("toggle")
       guard write(id, string: value) else { return }

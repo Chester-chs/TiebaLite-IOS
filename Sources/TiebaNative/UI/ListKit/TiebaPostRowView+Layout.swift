@@ -102,6 +102,11 @@ extension TiebaPostRowView {
   }
 
   func buildSubviews() {
+    // 只有背景层做连续圆角，文字和媒体维持原有预排版，无须整行裁切或模糊。
+    cardView.isUserInteractionEnabled = false
+    cardView.backgroundColor = TiebaAccessibleColors.elevatedSurface
+    cardView.layer.cornerCurve = .continuous
+    cardView.layer.cornerRadius = TiebaPostRowLayout.cardRadius
     addSubview(cardView)
     // 主贴卡标题（卡顶第一块，见 TiebaPostRowPlan 的标题块）：行高/行数/截断都在
     // 段落样式里（makeAttributed），这里只管行数与颜色（颜色现取色板，与占位卡同款）。
@@ -269,11 +274,6 @@ extension TiebaPostRowView {
     subPostsBox.layer.cornerRadius = TiebaPostRowLayout.subPostBoxRadius
     subPostsBox.layer.cornerCurve = .continuous
     addSubview(subPostsBox)
-    // 行底发丝线：挂在行视图最上层，几何由 plan 给（reply 才有）。
-    hairlineView.isUserInteractionEnabled = false
-    hairlineView.backgroundColor = .separator
-    hairlineView.isHidden = true
-    addSubview(hairlineView)
     // 父楼「展开全文」：贴右对齐的小按钮（只在父楼 5 行放不下时出现）。
     contextExpandButton.setTitle("展开全文", for: .normal)
     contextExpandButton.titleLabel?.font = TiebaPostRowLayout.actionFont
@@ -584,8 +584,7 @@ extension TiebaPostRowView {
     seeLzButton.titleLabel?.font = TiebaPostRowLayout.pillFont
     sortButton.titleLabel?.font = TiebaPostRowLayout.pillFont
     toolbarView.frame = frame
-    // hero 底部改为“conversation masthead”：无纸卡、无第二套玻璃，只保留
-    // 大号回复计数 + 两枚轻量筛选胶囊；行底的克制 hairline 已完成分组。
+    // 回复标题和筛选按钮在主帖卡外，直接放在分组底上。
     toolbarView.backgroundColor = .clear
     toolbarView.layer.cornerRadius = 0
     toolbarView.layer.cornerCurve = .continuous

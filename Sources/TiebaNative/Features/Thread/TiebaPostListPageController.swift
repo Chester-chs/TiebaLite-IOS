@@ -19,6 +19,7 @@ class TiebaPostListPageController: UIViewController {
       UITraitPreferredContentSizeCategory.self,
     ]) { (self: TiebaPostListPageController, _: UITraitCollection) in
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      self.publishedLayout = LayoutPreferences()
       self.discardReuseMemoForAppearance()
       self.publish(fresh: true)
     }
@@ -63,33 +64,24 @@ class TiebaPostListPageController: UIViewController {
   /// 替换式加载（reload / jump）自增的代际号；在途 loadMore 回来时代际不符即丢。
   /// 否则「只看楼主 / 倒序」替换 posts 后，旧排序页仍以 replacing:false 追加并覆盖 currentPage。
   var loadGeneration = 0
-  /// 上一次推页时的**外观档世代**（TiebaListAppearance）。.max = 还没推过。
-  ///
-  /// 为什么需要它：帖子行族的度量缓存（TiebaPostRowMetrics）只按 pageKey 键控 ——
-  /// 它**看不见内容身份**，也就看不见外观档。卡片↔扁平切档会改每一行的边距/圆角，
-  /// 旧几何在缓存里照样"命中"，从设置页切档回来就会停在旧几何上（静默错位：
-  /// 卡还缩着 10pt、发际线没有、行高多 8pt）。判据只能自己记一份。
-  private var publishedAppearanceGeneration: UInt64 = .max
+  /// 页模型复用只比内容与宽度。字号、作者栏和图片排布变化时，还需要整页重测。
+  private struct LayoutPreferences: Equatable {
+    let textGeneration = TiebaTypography.textGeneration
+    let titleGeneration = TiebaTypography.titleGeneration
+    let imagesGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
+    let showLevelBadge = TiebaPreferenceSnapshot.bool("showLevelBadge", default: true)
+    let showLevelTitle = TiebaPreferenceSnapshot.bool("showLevelTitle", default: false)
+    let showBothUsername = TiebaPreferenceSnapshot.bool("showBothUsername", default: false)
+    let showIpLocation = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
+    let timestampStyle = TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative"
+  }
 
-  /// 上一次推页时的**正文字号世代**（TiebaTypography.textGeneration）。.max = 还没推过。
-  /// 正文滑杆变化会改帖子卡片/正文/回复的行盒，必须整页丢复用重测。
-  private var publishedTextGeneration: UInt64 = .max
-  /// 上一次推页时的**帖子标题字号世代**（TiebaTypography.titleGeneration）。
-  /// 标题滑杆只改主贴标题，但当前帖子页按整页重测；关键是不能把 bodyScale
-  /// 一并改掉，也不能因界面字号变化误重推。
-  private var publishedTitleGeneration: UInt64 = .max
-
-  /// 上一次推页时的「多图网格」开关（`imageGridLayout`）。nil = 还没推过。
-  /// 网格会改多图块的几何（横滑带 ↔ 六宫格，行高完全不同），而模型复用判据只比
-  /// 内容指纹与宽度，看不见它 —— 不自己记一份，从设置页开了开关回来整页还是横排。
-  private var publishedImageGrid: Bool?
+  private var publishedLayout: LayoutPreferences?
 
   // MARK: - 子类差异（覆写）
 
-  var skeletonVariant: TiebaSkeletonVariant { .row }
+  var skeletonVariant: TiebaSkeletonVariant { .post }
   var skeletonCount: Int { 8 }
-  /// 骨架首行内白（旧实现各页 paddingTop：帖子页 12 / 楼中楼 8）。
-  var skeletonInsetTop: CGFloat { 8 }
   /// 药丸停靠位（帖子页要让开底部浮动胶囊）。
   var pillBottomInset: CGFloat { 24 }
   /// 触底阈值（楼中楼页 0.5）。
@@ -97,7 +89,7 @@ class TiebaPostListPageController: UIViewController {
   /// 空态副标题（两页文案不同）。
   var emptySecondaryText: String { "" }
 
-  /// 外观档切档后、重推**之前**：子类在这里丢掉"上一轮模型"的复用备忘。
+  /// 布局偏好变化后、重推之前，子类在这里丢掉上一轮模型的复用备忘。
   /// 复用判据比的是内容指纹与宽度，看不见几何 —— 不清掉，新几何会被旧模型顶回去。
   func discardReuseMemoForAppearance() {}
 
@@ -105,33 +97,12 @@ class TiebaPostListPageController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    let textGeneration = TiebaTypography.textGeneration
-    let titleGeneration = TiebaTypography.titleGeneration
-    let typographyChanged =
-      publishedTextGeneration != textGeneration
-      || publishedTitleGeneration != titleGeneration
-    let firstTypographyAppearance =
-      publishedTextGeneration == .max || publishedTitleGeneration == .max
-    publishedTextGeneration = textGeneration
-    publishedTitleGeneration = titleGeneration
-
-    let appearanceGeneration = TiebaListAppearance.generation
-    let appearanceChanged = publishedAppearanceGeneration != appearanceGeneration
-    let firstAppearance = publishedAppearanceGeneration == .max
-    publishedAppearanceGeneration = appearanceGeneration
-
-    // 首次出现只登记世代；返回本页时若外观/正文字号/标题字号/多图网格任一生效值
-    // 变化，抛弃上一轮模型复用并按新测量链整页重推。
-    let imageGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
-    let gridChanged = publishedImageGrid != nil && publishedImageGrid != imageGrid
-    publishedImageGrid = imageGrid
-    if (firstAppearance == false && appearanceChanged)
-      || (firstTypographyAppearance == false && typographyChanged)
-      || gridChanged
-    {
+    let layout = LayoutPreferences()
+    if let previous = publishedLayout, previous != layout {
       discardReuseMemoForAppearance()
       publish(fresh: true)
     }
+    publishedLayout = layout
     // 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
     refreshPreferences()
     applyPalette()
@@ -206,9 +177,9 @@ class TiebaPostListPageController: UIViewController {
     list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
     list.onPostEvent = { [weak self] index, event in self?.handlePostEvent(index, event) }
     list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
-    // 行间距：卡片档靠这 1pt 空隙把上下两张白卡分开；扁平档行底**自画**发际线
-    //（TiebaPostRowPlan.rowHairlineFrame），再留空隙只会露出一条 1pt 页面底色的灰缝。
-    list.separatorHeight = TiebaListAppearance.isFlat ? 0 : 1
+    // 卡间距已包含在行高内，分组底覆盖列表、回弹区与 iPad 两侧留白。
+    list.usesGroupedBackground = true
+    list.separatorHeight = 0
     list.reachEndThreshold = reachEndThreshold
     // 缺页自愈的接线归 driver（它在 init 里装 onPageDataMissing，并用同一页键重推）。
     // 这里**不要**再装一次：后装的会顶掉 driver 那份，重推就退回"手动 publish"。
@@ -223,20 +194,17 @@ class TiebaPostListPageController: UIViewController {
   func applyBaseInsets() {
     list.contentInsetTop = view.safeAreaInsets.top
     skeletonView.contentInsets = UIEdgeInsets(
-      top: view.safeAreaInsets.top + skeletonInsetTop,
+      top: view.safeAreaInsets.top,
       left: 0,
       bottom: 24,
       right: 0
     )
   }
 
-  /// 页面底色 + 主题色板。卡片档下楼层的边界靠"白卡浮在灰底上"，所以页面底色
-  /// 必须是主题 background（#F2F2F7/黑）——.systemBackground 浅色下与卡片同白，
-  /// 楼层边界会糊成一片。**扁平档反过来**：行没有卡、边界靠发际线，页面底色必须
-  /// 与行同色（浅色纯白），否则行与行之间/行左右会露出一圈灰底。
+  /// 帖内不跟随信息流的卡片/扁平切换。
   func applyPalette() {
     skeletonView.isDark = TiebaChromeTheme.current.dark
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = .systemGroupedBackground
     var palette = TiebaSimpleRowPalette.default
     let tint = TiebaChromeTheme.current.tint
     palette.base.primary = tint

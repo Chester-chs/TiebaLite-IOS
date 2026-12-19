@@ -122,13 +122,12 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     )
     let notifications = TiebaFormSection(
       title: "通知",
-      footer: "前台消息检查频率；低电量模式自动加倍，后台任务由系统统一调度。",
+      footer: "在前台按此间隔检查未读消息。低电量模式下间隔加倍，后台检查由系统安排。",
       rows: [
         TiebaFormRow(
           id: "notificationPollMinutes",
           kind: .picker,
           title: "消息检查频率",
-          subtitle: "前台轮询未读消息的间隔；低电量模式自动加倍",
           icon: "bell.badge",
           value: poll,
           options: options(Self.pollOptions)

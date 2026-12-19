@@ -24,6 +24,8 @@ class TiebaSettingsViewController: TiebaFormPageController {
   var overview: Overview { .settings }
 
   private enum Row {
+    static let hiddenHome = "home.hiddenExplore"
+    static let hiddenMessages = "home.hiddenMessages"
     static let editProfile = "home.editProfile"
     static let theme = "home.theme"
     static let homeAndNav = "home.homeAndNav"
@@ -94,6 +96,20 @@ class TiebaSettingsViewController: TiebaFormPageController {
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     typealias Habit = TiebaHabitSettingsDetailViewController
     var sections: [TiebaFormSection] = []
+    if case .profile = overview {
+      let layout = TiebaTabLayout.saved
+      let shortcuts: [TiebaFormRow] = layout.order.compactMap { tab in
+        guard layout.hidden.contains(tab) else { return nil }
+        switch tab {
+        case .explore:
+          return link(Row.hiddenHome, tab.title, "推荐与热榜", "house.fill", "#007AFF", dark: dark)
+        case .notifications:
+          return link(Row.hiddenMessages, tab.title, "回复、提到和赞", "bell.fill", "#FF3B30", dark: dark)
+        case .index, .profile: return nil
+        }
+      }
+      if !shortcuts.isEmpty { sections.append(TiebaFormSection(title: "更多页面", rows: shortcuts)) }
+    }
     let notifications = link(
       Row.notifications, "消息通知", TiebaMoreSettingsViewController.notificationSummary(),
       "bell.badge", "#FF3B30", dark: dark)
@@ -279,6 +295,10 @@ class TiebaSettingsViewController: TiebaFormPageController {
 
   private func handlePress(_ id: String) {
     switch id {
+    case Row.hiddenHome:
+      TiebaSettingsForm.push(.explore)
+    case Row.hiddenMessages:
+      TiebaSettingsForm.push(.notifications(initialTab: nil))
     case Row.editProfile:
       guard overview == .profile(canEdit: true) else { return }
       TiebaSettingsForm.push(.editProfile)

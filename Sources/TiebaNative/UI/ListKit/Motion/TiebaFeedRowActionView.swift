@@ -21,7 +21,8 @@ final class TiebaFeedRowActionView: UIControl {
     isAccessibilityElement = false
     iconView.contentMode = .scaleAspectFit
     iconView.isAccessibilityElement = false
-    label.textAlignment = .left
+    label.textAlignment = .center
+    label.baselineAdjustment = .alignCenters
     label.lineBreakMode = .byTruncatingTail
     label.numberOfLines = 1
     label.adjustsFontSizeToFitWidth = true
@@ -29,13 +30,6 @@ final class TiebaFeedRowActionView: UIControl {
     label.isAccessibilityElement = false
     addSubview(iconView)
     addSubview(label)
-  }
-
-  /// UIControl 的视觉可随行窄化，但可点区域不小于 44pt。
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let dx = max((44 - bounds.width) / 2, 0)
-    let dy = max((44 - bounds.height) / 2, 0)
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 
   required init?(coder: NSCoder) {
@@ -66,19 +60,10 @@ final class TiebaFeedRowActionView: UIControl {
     }
   }
 
-  /// 由行的帧计划直接摆放（frame 为按钮局部坐标）。
-  /// AX 大字号下 icon+count 可能超过单键宽度：先夹在控件内，再由 label 的最小缩放收住。
+  /// 帧计划已分配整列热区，并在列内居中图文。再次扣边距会把短数字挤小。
   func layout(iconFrame: CGRect, labelFrame: CGRect) {
-    let iconWidth = min(max(iconFrame.width, 0), bounds.width)
-    let iconX = min(max(iconFrame.minX, 2), max(bounds.width - iconWidth - 2, 2))
-    iconView.frame = CGRect(x: iconX, y: iconFrame.minY, width: iconWidth, height: iconFrame.height)
-    let labelX = min(max(labelFrame.minX, iconX + iconWidth + TiebaFeedRowLayout.actionIconGap), bounds.width)
-    label.frame = CGRect(
-      x: labelX,
-      y: labelFrame.minY,
-      width: max(bounds.width - labelX - 2, 0),
-      height: labelFrame.height
-    )
+    iconView.frame = iconFrame
+    label.frame = labelFrame
   }
 
   /// 点赞 pop / 计数跳动的动画载体（旧实现的两层动画视图）。

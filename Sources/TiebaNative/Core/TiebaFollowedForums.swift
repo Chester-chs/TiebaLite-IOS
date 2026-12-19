@@ -196,7 +196,11 @@ enum TiebaFollowedForums {
   /// 存在的意义是**别为了几个勾号把整份列表重拉一遍**（原来 onFinished 会
   /// invalidate + force，一次签到最多打出 20 个 forumGuide 请求）。
   static func currentSnapshot() -> [TiebaForumInfo]? {
-    lock.withLock { memory.map(\.forums) }
+    let today = dayKey()
+    return lock.withLock {
+      guard let entry = memory else { return nil }
+      return entry.day == today ? entry.forums : withoutSigns(entry.forums)
+    }
   }
 
   /// 取关（旧实现的取关入口）：写接口，需 tbs。

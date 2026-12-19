@@ -35,6 +35,7 @@ private final class TiebaSignToastView: UIView {
     label.font = TiebaSimpleText.font(size: 14, weight: .medium)
     label.adjustsFontForContentSizeCategory = true
     label.textAlignment = .center
+    label.numberOfLines = 2
     label.lineBreakMode = .byTruncatingTail
     label.translatesAutoresizingMaskIntoConstraints = false
     backdrop.contentView.addSubview(label)
@@ -97,7 +98,7 @@ private final class TiebaSignToastView: UIView {
 enum TiebaSignToast {
   /// 贴宿主视图底部居中、安全区上方 24pt（旧 TiebaSignService.toast 的落点，逐点相同）。
   @MainActor
-  static func show(_ text: String, on presenter: UIViewController) {
+  static func show(_ text: String, success: Bool, on presenter: UIViewController) {
     let pill = TiebaSignToastView()
     presenter.view.addSubview(pill)
     pill.translatesAutoresizingMaskIntoConstraints = false
@@ -106,7 +107,7 @@ enum TiebaSignToast {
       pill.widthAnchor.constraint(lessThanOrEqualTo: presenter.view.safeAreaLayoutGuide.widthAnchor, constant: -24),
       pill.bottomAnchor.constraint(equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
     ])
-    pill.show(success: true, text: text)
+    pill.show(success: success, text: text)
   }
 }
 

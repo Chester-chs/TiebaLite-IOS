@@ -19,11 +19,8 @@ final class TiebaFormRowCell: UITableViewCell {
   static var iconCache: [String: UIImage] = [:]
 
   private let toggle = UISwitch()
-  /// picker 行的系统菜单按钮：**铺满整行**（点行内任意处都弹菜单，与系统设置一致），
-  /// 箭头靠配置右对齐画在尾随边。
-  /// ⚠️ 不再当 `accessoryView`：真机上它被画到了行首、半掩在卡片圆角外，命中区
-  /// 也跟着跑偏 —— 整页 picker 都点不动（用户实证）。覆盖层的 frame 由我们说了算。
-  private let pickerMenuButton = UIButton(type: .system)
+  /// 整行透明按钮只负责弹出菜单。值和箭头由系统内容配置一起排版。
+  private let pickerMenuButton = UIButton(type: .custom)
   /// 取色行的系统色井（自带色环外观与取色浮层，点击回调 .valueChanged）
   private let colorWell = UIColorWell()
 
@@ -47,6 +44,9 @@ final class TiebaFormRowCell: UITableViewCell {
     // 菜单展开触觉只在这里注册**一次**：apply() 会在 cell 复用时反复调用，历史上
     // 每次再 addAction 一遍 ⇒ 一个 cell 被复用 N 次后开一次菜单响 N 声（用户实证的
     // "复用时反复叠加触觉" bug）。这条与行内容无关，绑在 cell 生命周期上最稳。
+    pickerMenuButton.isHidden = true
+    pickerMenuButton.isAccessibilityElement = true
+    pickerMenuButton.showsMenuAsPrimaryAction = true
     pickerMenuButton.addAction(
       UIAction { _ in TiebaSceneHaptics.fire("sheet-present") },
       for: .menuActionTriggered
@@ -64,6 +64,12 @@ final class TiebaFormRowCell: UITableViewCell {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  // 选择器只让 VoiceOver 聚焦整行菜单按钮，其他行沿用系统的无障碍行为。
+  override var isAccessibilityElement: Bool {
+    get { pickerMenuButton.isHidden && super.isAccessibilityElement }
+    set { super.isAccessibilityElement = newValue }
+  }
 
   /// picker 行把菜单按钮铺满 contentView（幂等：同一 cell 复用多次只挂一次）。
   private func attachPickerOverlay() {
@@ -93,18 +99,9 @@ final class TiebaFormRowCell: UITableViewCell {
     selectionStyle = .none
     toggle.isHidden = true
     toggle.isEnabled = true
-    if row.kind == .picker {
-      var pickerConfig = UIButton.Configuration.plain()
-      pickerConfig.image = TiebaSymbols.image("chevron.up.chevron.down", pointSize: 13, weight: .medium)
-      pickerConfig.imagePlacement = .trailing
-      pickerConfig.imagePadding = 6
-      pickerConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16)
-      pickerMenuButton.configuration = pickerConfig
-      pickerMenuButton.contentHorizontalAlignment = .trailing
-      pickerMenuButton.showsMenuAsPrimaryAction = true
-    }
     pickerMenuButton.isHidden = true
-    pickerMenuButton.isEnabled = true
+    pickerMenuButton.menu = nil
+    accessibilityElements = nil
     colorWell.isHidden = true
     resolvedSeparatorInset = nil
     var hasImage = false
@@ -116,9 +113,7 @@ final class TiebaFormRowCell: UITableViewCell {
     var config: UIListContentConfiguration
     switch row.kind {
     case .picker:
-      // 有副标题时必须走 .subtitleCell()：.valueCell() 没有次行，subtitle 会被静默丢弃
-      //（旧实现就是如此，设置页 picker 的说明行凭空消失）。
-      config = (row.subtitle?.isEmpty == false) ? .subtitleCell() : .valueCell()
+      config = .valueCell()
     case .link, .toggle, .menu:
       config = .subtitleCell()  // 标题 + 次行说明
     default:
@@ -161,12 +156,13 @@ final class TiebaFormRowCell: UITableViewCell {
       : (row.kind == .button || row.kind == .confirm ? emphasized : .label)
     config.textProperties.numberOfLines = 0
 
-    // 副标题：ListItem 的 supportingText / Toggle 的子 Text / Button 的说明。
-    if row.kind == .link || row.kind == .toggle || row.kind == .button || row.kind == .confirm
-      || row.kind == .menu || row.kind == .picker {
-      // 上游 3aea0dc 改字号时把这一行赋值一起删掉了，下面的字体 / 颜色 / 行数都在，
-      // 文字却没给——所有设置行的说明小字都不显示。.picker 没有副标题时是 .valueCell()，
-      // 给 nil 不影响（它的值文本由覆盖层自己画，见下）。
+    if row.kind == .picker {
+      let valueColor: UIColor = row.disabled
+        ? disabledColor
+        : (explicitTint ? emphasized : .secondaryLabel)
+      configurePickerContent(&config, row: row, valueColor: valueColor)
+    } else if row.kind == .link || row.kind == .toggle || row.kind == .button
+      || row.kind == .confirm || row.kind == .menu {
       config.secondaryText = row.subtitle
       // 副标题 = footnote(13) + secondaryLabel，**最多 2 行**（iOS 27 高密度目标规范）：
       // 旧实现是 .body(17) —— 与主标题同号，设置页被撑成一面灰黑文字墙，行高也失控。
@@ -217,22 +213,12 @@ final class TiebaFormRowCell: UITableViewCell {
       selectionStyle = (row.disabled || row.switchDisabled || !row.switchRowTap) ? .none : .default
 
     case .picker:
-      // 整行可点：按钮铺满 contentView（自带弹菜单），并**自己画**「选中项文字 + 箭头」。
-      // ⚠️ 值文本不能走 content 的 secondaryText：它是原始 value（"default"/"1"），
-      // 菜单里却是 label（"默认"/"标准"），两者对不上（用户实证）；而且 secondaryText
-      // 固定贴尾随边，会和覆盖层的箭头叠在一起。
-      selectionStyle = .none
       if !row.options.isEmpty {
         attachPickerOverlay()
         pickerMenuButton.isHidden = false
         pickerMenuButton.isEnabled = !row.disabled
         pickerMenuButton.menu = buildMenu(row: row)
-        var buttonConfig = pickerMenuButton.configuration ?? .plain()
-        buttonConfig.title = row.options.first { $0.value == row.value }?.label ?? row.value
-        buttonConfig.baseForegroundColor = row.disabled
-          ? .tertiaryLabel
-          : (explicitTint ? emphasized : .secondaryLabel)
-        pickerMenuButton.configuration = buttonConfig
+        accessibilityElements = [pickerMenuButton]
       }
 
     case .button, .confirm:
@@ -271,6 +257,56 @@ final class TiebaFormRowCell: UITableViewCell {
       // 不会落到本 cell；列在这里只为穷尽 switch。
       break
     }
+  }
+
+  /// 把标题和说明合为主栏，选中项和箭头放在值栏。两栏由 valueCell 一起测量，
+  /// 宽度不够时系统改为上下排版，避免整行按钮的文字压住说明。
+  private func configurePickerContent(
+    _ config: inout UIListContentConfiguration, row: TiebaFormRow, valueColor: UIColor
+  ) {
+    config.textProperties.lineBreakMode = .byWordWrapping
+    config.textProperties.adjustsFontSizeToFitWidth = false
+    if let subtitle = row.subtitle, !subtitle.isEmpty {
+      let caption = NSMutableAttributedString(string: row.title, attributes: [
+        .font: config.textProperties.font,
+        .foregroundColor: config.textProperties.color,
+      ])
+      caption.append(NSAttributedString(string: "\n" + subtitle, attributes: [
+        .font: TiebaSimpleText.uiFont(style: .footnote),
+        .foregroundColor: row.disabled ? UIColor.tertiaryLabel : UIColor.secondaryLabel,
+      ]))
+      config.attributedText = caption
+    }
+
+    guard !row.options.isEmpty else { return }
+    let selected = row.options.first { $0.value == row.value }?.label ?? row.value ?? ""
+    pickerMenuButton.accessibilityLabel = row.title
+    pickerMenuButton.accessibilityValue = selected
+    pickerMenuButton.accessibilityHint = row.subtitle
+    config.prefersSideBySideTextAndSecondaryText =
+      !traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    config.textToSecondaryTextHorizontalPadding = max(config.textToSecondaryTextHorizontalPadding, 8)
+    let font = row.font
+    config.secondaryTextProperties.font = font
+    config.secondaryTextProperties.color = valueColor
+    config.secondaryTextProperties.numberOfLines = 0
+    config.secondaryTextProperties.lineBreakMode = .byWordWrapping
+    config.secondaryTextProperties.adjustsFontSizeToFitWidth = false
+    let value = NSMutableAttributedString(string: selected, attributes: [
+      .font: font,
+      .foregroundColor: valueColor,
+    ])
+    if let arrow = TiebaSymbols.image("chevron.up.chevron.down", pointSize: 13, weight: .medium) {
+      let attachment = NSTextAttachment()
+      attachment.image = arrow.withTintColor(valueColor, renderingMode: .alwaysOriginal)
+      attachment.bounds = CGRect(
+        x: 0, y: (font.capHeight - arrow.size.height) / 2,
+        width: arrow.size.width, height: arrow.size.height
+      )
+      if !selected.isEmpty { value.mutableString.append("\u{00A0}") }
+      value.append(NSAttributedString(attachment: attachment))
+    }
+    config.secondaryAttributedText = value
   }
 
   /// RowIcon 形态图标：30x30 圆角色块 + 15pt semibold 白色系统符号。

@@ -8,7 +8,7 @@
 //   · 开关「界面字号跟随正文字号」uiFontFollowsBody（默认开）：开 ⇒ 界面级
 //     隐藏且恒等于正文级；关 ⇒ 界面级独立生效。
 //   · 帖子标题级：**只**管进入帖子后主贴卡片顶端的标题。偏好键
-//     threadTitleFontSize（pt，14…34，默认 22）。它与正文级完全独立：调标题
+//     threadTitleFontSize（pt，14…34，默认 24）。它与正文级完全独立：调标题
 //     不改正文/回复/楼中楼，调正文也不改标题；界面跟随开关同样不影响它。
 //
 // ── 为什么内部仍以**倍率**（scale）表达 ──
@@ -59,9 +59,8 @@ nonisolated enum TiebaTypography {
   static let sizeRange: ClosedRange<Double> = 12...24
   /// 标题滑杆可调范围（pt）。比正文上限更高，给多行主贴标题留足高级档空间。
   static let titleSizeRange: ClosedRange<Double> = 14...34
-  /// 标题倍率基准：默认标题 22pt ⇒ titleScale = 1.0。
-  /// 行布局以 22pt 为字体基准、28pt 为行高基准，再乘 titleScale。
-  static let titleReferenceSize: Double = 22
+  /// 只影响帖内主标题。偏好保存的是绝对字号，换基准不会放大用户已选的字号。
+  static let titleReferenceSize: Double = 24
   /// 滑杆量化步长（0.1pt）：无级调节，但落盘值不会变脏。
   static let sizeStep: Double = 0.1
 
@@ -98,7 +97,7 @@ nonisolated enum TiebaTypography {
     var effectiveUISize: Double { followsBody ? bodySize : uiSize }
     /// 界面级倍率。
     var uiScale: Double { effectiveUISize / referenceSize }
-    /// 帖子标题倍率（22pt ⇒ 1.0）。独立于 bodyScale。
+    /// 帖子标题倍率（24pt ⇒ 1.0）。独立于 bodyScale。
     var titleScale: Double { titleSize / titleReferenceSize }
   }
 
@@ -128,7 +127,7 @@ nonisolated enum TiebaTypography {
   /// 界面级倍率（界面文本/行高的**唯一**缩放入口）。
   static func uiScale() -> CGFloat { CGFloat(snapshot().uiScale) }
 
-  /// 帖子标题倍率（22pt 基准；只供主贴标题字体/行高使用）。
+  /// 帖子标题倍率（只供主贴标题字体/行高使用）。
   static func titleScale() -> CGFloat { CGFloat(snapshot().titleScale) }
 
   /// 既有 UI/chrome 世代：body/ui/follows 变化 +1。标题变化不碰它，避免把
@@ -249,7 +248,7 @@ nonisolated enum TiebaTypography {
   ///   ① 倍率换算：17pt ⇒ 1.0；12pt ⇒ 12/17；24pt ⇒ 24/17；越界钳回范围；
   ///      量化到 0.1pt（不产生 17.030000000000001 这种脏值）；
   ///   ② 旧键迁移：fontScale 1.0 ⇒ 17pt、1.3 ⇒ 22.1pt、0.5/3.0 ⇒ 钳到 12/24；
-  ///   ③ 标题独立档：22pt ⇒ titleScale 1、14/34pt ⇒ 14/22、34/22；
+  ///   ③ 标题独立档：默认倍率 1，最小和最大值按标题基准换算；
   ///      改标题不改 bodyScale，标题量化/钳制不会落进正文范围。
   ///
   /// ④「字号变了必须同时改字与行盒」拿的是**真实测量链**（TiebaFeedRowLayout /
@@ -296,7 +295,7 @@ nonisolated enum TiebaTypography {
       bodySize: 17, uiSize: 17, titleSize: titleSizeRange.lowerBound, followsBody: true)
     let largeTitle = Snapshot(
       bodySize: 17, uiSize: 17, titleSize: titleSizeRange.upperBound, followsBody: true)
-    expect(abs(defaultTitle.titleScale - 1) < 1e-9, "默认标题 22pt 倍率不是 1")
+    expect(abs(defaultTitle.titleScale - 1) < 1e-9, "默认标题倍率不是 1")
     expect(
       abs(smallTitle.titleScale - titleSizeRange.lowerBound / titleReferenceSize) < 1e-9,
       "14pt 标题倍率不对")

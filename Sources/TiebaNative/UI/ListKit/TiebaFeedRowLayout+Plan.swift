@@ -8,9 +8,9 @@ extension TiebaFeedRowLayout {
   /// 帧计划（纯算术）。测量期用它算总高，绘制期用它摆子视图 —— 同一函数，
   /// 保证"测多少、画多少"。
   static func plan(blocks: TiebaFeedRowBlocks, geometry: Geometry) -> TiebaFeedRowLayoutPlan {
-    let cardX = cardMarginH
-    let cardY = cardMarginV
-    let innerX = cardX + cardPaddingX
+    let cardX = geometry.surface.marginH
+    let cardY = geometry.surface.marginV
+    let innerX = cardX + geometry.surface.paddingX
     // 正文列与头像左对齐（不缩进），宽度取整内容宽度；issue #16 搜索卡起头，
     // 之后推广到所有帖子卡（行字典 `flushContent` + 偏好 `cardContentFlush`）。
     // 关闭该档或未标记的行保持「正文列缩进到头像右侧」的既有排版。
@@ -258,7 +258,7 @@ extension TiebaFeedRowLayout {
         // 内容左内边距 = leadInset，首图与文本列左界对齐（搜索卡正文列贴头像边
         // ⇒ 首图也从卡片内边距起）。
         mediaFrame = CGRect(x: cardX, y: y, width: cardW, height: mediaHeight)
-        var x = blocks.flushContent ? cardPaddingX : geometry.stripLeadInset
+        var x = blocks.flushContent ? geometry.surface.paddingX : geometry.stripLeadInset
         for itemWidth in blocks.mediaItemWidths {
           mediaItemFrames.append(CGRect(x: x, y: 0, width: itemWidth, height: mediaHeight))
           x += itemWidth + stripGap
@@ -330,53 +330,51 @@ extension TiebaFeedRowLayout {
     }
 
     var actionRowFrame: CGRect?
-    var actionButtonFrames: [CGRect] = []
-    var actionIconFrames: [CGRect] = []
-    var actionLabelFrames: [CGRect] = []
+    let actionCount = blocks.actionHeight == nil ? 0 : actionDisplayOrder.count
+    var actionButtonFrames = Array(repeating: CGRect.zero, count: actionCount)
+    var actionIconFrames = Array(repeating: CGRect.zero, count: actionCount)
+    var actionLabelFrames = Array(repeating: CGRect.zero, count: actionCount)
     if let actionHeight = blocks.actionHeight {
-      // 视觉 28pt（style.txt：底栏从 ~40pt 压到 28pt 视觉高），热区仍抬到 44pt：
-      // 热区上下各外扩，压进帖底留白（行高按视觉高结算，44pt 触摸区不撑高行）。
-      let hitHeight = max(actionHeight, 44)
-      let visualTop = nextChildY() + actionRowTopGap
-      let hitTop = visualTop - (hitHeight - actionHeight) / 2
-      actionRowFrame = CGRect(x: contentX, y: hitTop, width: contentW, height: hitHeight)
+      // 整张卡片的内容区三等分，正文缩进和计数位数都不改变按键的中心与热区。
+      let columnWidth = geometry.contentWidth / CGFloat(actionDisplayOrder.count)
+      let available = max(columnWidth - 8, 0)
+      let iconSize = min(actionIconSize, available)
+      let gap = min(actionIconGap, available - iconSize)
       let textWidths = [blocks.replyWidth, blocks.shareWidth, blocks.likeWidth]
-      func pairWidth(_ index: Int) -> CGFloat {
-        actionIconSize + actionIconGap + textWidths[index]
+      // 极窄屏或辅助字号时三列一起改为上图下文，避免数字末尾的计量单位被截掉。
+      let stacked = (textWidths.max() ?? 0) * 0.85 > available - iconSize - gap
+      let visualHeight = stacked ? iconSize + 2 + actionHeight : actionHeight
+      let hitHeight = max(visualHeight, 44)
+      let visualTop = nextChildY() + actionRowTopGap
+      let hitTop = visualTop - (hitHeight - visualHeight) / 2
+      let row = CGRect(x: innerX, y: hitTop, width: geometry.contentWidth, height: hitHeight)
+      actionRowFrame = row
+      if let more = showMoreFrame, more.maxY > hitTop {
+        showMoreFrame = CGRect(x: more.minX, y: more.minY, width: more.width, height: max(0, hitTop - more.minY))
       }
-      // 帧数组顺序保持 [回复, 分享, 点赞]（列表侧按序号分发命中，不能重排）；
-      // 视觉位置按 style.txt：评论/点赞靠左成组（组间 24pt），分享收到右端。
-      let replyX = contentX
-      let likeX = replyX + pairWidth(0) + actionGroupGap
-      let shareX = max(contentX + contentW - pairWidth(1), likeX + pairWidth(2) + actionGroupGap)
-      let xs = [replyX, shareX, likeX]
-      for i in 0..<3 {
-        let iconX = xs[i]
-        actionButtonFrames.append(CGRect(
-          x: iconX,
-          y: hitTop,
-          width: max(pairWidth(i), 1),
-          height: hitHeight
-        ))
-        actionIconFrames.append(CGRect(
-          x: iconX,
-          y: visualTop + (actionHeight - actionIconSize) / 2,
-          width: actionIconSize,
-          height: actionIconSize
-        ))
-        actionLabelFrames.append(CGRect(
-          x: iconX + actionIconSize + actionIconGap,
-          y: visualTop,
-          width: textWidths[i],
-          height: actionHeight
-        ))
+      for (column, index) in actionDisplayOrder.enumerated() {
+        let button = CGRect(
+          x: row.minX + CGFloat(column) * columnWidth, y: hitTop,
+          width: columnWidth, height: hitHeight
+        )
+        let textWidth = min(textWidths[index], stacked ? available : available - iconSize - gap)
+        let iconX = button.midX - (stacked ? iconSize : iconSize + gap + textWidth) / 2
+        actionButtonFrames[index] = button
+        actionIconFrames[index] = CGRect(
+          x: iconX, y: stacked ? visualTop : row.midY - iconSize / 2, width: iconSize, height: iconSize
+        )
+        actionLabelFrames[index] = CGRect(
+          x: stacked ? button.midX - textWidth / 2 : iconX + iconSize + gap,
+          y: stacked ? visualTop + iconSize + 2 : visualTop,
+          width: textWidth, height: actionHeight
+        )
       }
-      cursor += actionHeight + actionRowTopGap
+      cursor += visualHeight + actionRowTopGap
     }
 
-    let cardHeight = cursor + cardPaddingBottom - cardY
+    let cardHeight = cursor + geometry.surface.paddingBottom - cardY
     return TiebaFeedRowLayoutPlan(
-      rowHeight: cardHeight + cardMarginV * 2,
+      rowHeight: cardHeight + cardY * 2,
       cardFrame: CGRect(x: cardX, y: cardY, width: cardW, height: cardHeight),
       avatarFrame: avatarFrame,
       displayNameFrame: displayNameFrame,

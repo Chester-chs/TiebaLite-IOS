@@ -221,7 +221,9 @@ extension TiebaThreadViewController {
           if blockFilter.isContentBlocked(post.plainText) { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
-        let fingerprint = Self.postFingerprint(post)
+        // 标题在 thread 上，单看楼层数据无法识别改标题造成的换行和行高变化。
+        let postContent = Self.postFingerprint(post)
+        let fingerprint = isMain ? "\(postContent)|title:\(threadTitle)" : postContent
         fingerprints[post.id] = fingerprint
         // 切换只看楼主或排序时，正文没变，主帖上的按钮却要跟着新模型重配。
         // 页码仍走下方的局部刷新，普通回复的身份也保持不变。

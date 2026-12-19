@@ -84,9 +84,10 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     }
   }
 
-  static let startTabs: [(value: String, label: String)] = [
-    ("explore", "首页"), ("index", "关注的吧"), ("notifications", "消息"), ("profile", "我的"),
-  ]
+  static var startTabs: [(value: String, label: String)] {
+    TiebaTabLayout.saved.visible.map { ($0.rawValue, $0.title) }
+  }
+  private var layoutObserver: TiebaPreferenceObservation?
   private static let sortTypes: [(value: String, label: String)] = [
     ("0", "按回复时间"), ("1", "按发贴时间"),
   ]
@@ -138,12 +139,17 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
     }
+    if case .homeAndNav = page {
+      layoutObserver = TiebaPreferenceChange.observe(key: TiebaTabLayout.key) { [weak self] in
+        self?.reload()
+      }
+    }
   }
 
   // MARK: - 当前值（白名单清洗；makeSections、回推、首页摘要共用一份）
 
   private static func currentStartTab() -> String {
-    TiebaPreferences.string("startTab", allowed: startTabs.map(\.value), default: "explore")
+    TiebaTabLayout.saved.startTab.rawValue
   }
 
   private static func currentSortType() -> String {
@@ -271,6 +277,11 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         title: "启动与底栏",
         footer: "「收起」是 iOS 26 自带效果，底栏缩成小胶囊；「隐藏」会把整条底栏藏起来，往回滑或回到顶部时出现。",
         rows: [
+          TiebaFormRow(
+            id: "customizeTabs", kind: .link, title: "自定义底栏",
+            subtitle: TiebaTabLayout.saved.visible.map(\.title).joined(separator: " · "),
+            icon: "rectangle.bottomthird.inset.filled"
+          ),
           picker(
             "startTab", "启动默认页", table: Self.startTabs, value: Self.currentStartTab(),
             icon: "square.grid.2x2.fill", subtitle: "冷启动后直接落在的底栏页面"),
@@ -459,7 +470,13 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
   override func handle(_ event: TiebaFormEvent) {
     switch event {
     case .press(let id):
-      if id == Self.syncBlacklistRowID {
+      if id == "customizeTabs" {
+        TiebaSceneHaptics.fire("press")
+        let editor = TiebaTabLayoutViewController()
+        let nav = UINavigationController(rootViewController: editor)
+        nav.modalPresentationStyle = .pageSheet
+        present(nav, animated: true)
+      } else if id == Self.syncBlacklistRowID {
         startSync(.blacklist, rowID: id)
       } else if id == Self.syncDislikeRowID {
         startSync(.dislikeForums, rowID: id)

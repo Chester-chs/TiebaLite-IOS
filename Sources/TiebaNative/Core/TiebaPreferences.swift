@@ -46,6 +46,7 @@ enum TiebaPreferences {
   static func resetAll() throws {
     try TiebaKvStore.shared.clear(prefix: storagePrefix, preserveKeys: [])
     TiebaPreferenceSnapshot.invalidateCache()
+    TiebaPreferenceChange.post(TiebaTabLayout.key)
   }
 
   /// 数字偏好的**显示值**（picker 行 value，把偏好填回表单）：旧实现的 JSON 序列化

@@ -2,6 +2,16 @@ import Nuke
 import NukeExtensions
 import UIKit
 
+extension TiebaTabLayout {
+  static var saved: Self {
+    Self(stored: TiebaPreferences.string(key, default: ""))
+  }
+
+  var startTab: TiebaMainTab {
+    resolvedTab(TiebaPreferences.string("startTab", default: "explore"))
+  }
+}
+
 // 导航协调器：把类型化路由（TiebaRoute）翻译成 UIKit 的压栈/切 tab/上推，
 // 旧实现的 push/back/replace 语义在这里，全部由原生导航栈执行。
 //
@@ -45,6 +55,12 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// tab 控制器（底栏/玻璃 dock 一并盖住）。iPad 仍用每 tab 独立栈（侧边栏交互）。
   private var shellNav: UINavigationController?
   private var tabBar: TiebaMainTabBarController?
+  // 四条导航栈保持原有路由号，仅将可见标识按顺序交给系统。
+  private var displayTabs: (([String]) -> Void)?
+  private var tabLayout = TiebaTabLayout()
+  private var layoutObservation: TiebaPreferenceObservation?
+  private var applyingTabLayout = false
+  private var badges: [Int: String] = [:]
   // 主题不存在这里：TiebaChromeTheme 已下沉到 Core（Core/TiebaChromeTheme.swift），
   // 读者一律走 TiebaChromeTheme.current。
   // 这里也**不存** UITab 数组：UITab 是 iOS 18 起的类型，做存储属性会让整个类在 17 上
@@ -59,7 +75,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // tabBarItem.accessibilityIdentifier 取**路由索引**（与屏幕排列无关，
     // 侧边栏编辑改视觉顺序时 tabIndex / 角标 / 重按回调必须恒定）。
     let index = tabBar?.selectedRouteIndex ?? 0
-    return index >= 0 ? index : 0
+    if index >= 0 { return index }
+    return TiebaRouteTable.tabNames.firstIndex(of: tabLayout.startTab.rawValue) ?? Self.homeRouteIndex
   }
 
   private var currentNav: TiebaRootNavigationController? { tabNavs[currentTabIndex] }
@@ -138,7 +155,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       setDefaultStatusBarStyle: { style in
         onMain { TiebaNavigator.shared.setDefaultStatusBarStyle(style) }
       },
-      showSignToast: { text, presenter in TiebaSignToast.show(text, on: presenter) }
+      showSignToast: { text, success, presenter in
+        TiebaSignToast.show(text, success: success, on: presenter)
+      }
     )
 
     let tab = TiebaMainTabBarController()
@@ -208,15 +227,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         // 2026-10 审查 P0：KVC 写 UIKit 私有/未声明键属于未定义行为（版本一变就
         // 静默失效或 crash），已删除。选中态改由系统 tint + 未选中图的正常渲染承担：
         // iOS 18+/26 的底栏选中由系统着色标记，图标本身不必换实心变体。
-        // 根 tab 的 automatic placement 解析成 .default（"可增可删"）——侧边栏 Edit
-        // 因此允许拖动却落不下来（用户实测"拖完保存顺序不变"）。.movable = 可移不可删，
-        // 正好是本 App 要的：四个 tab 是固定功能，只该排序。
+        // 侧边栏保留拖动，显示与隐藏统一由底栏编辑页管理。
         item.preferredPlacement = .movable
         items.append(item)
       }
-      // 顺序按上次拖好的标识列表摆放：UIKit 自己的持久化存在系统库里、我们读不到也不可控，
-      // 所以顺序的唯一权威是本仓存的这份（见 saveTabOrder / displayOrderDidChangeFor）。
-      tab.tabs = Self.orderedForDisplay(items)
+      let available = Dictionary(uniqueKeysWithValues: items.map { ($0.identifier, $0) })
+      displayTabs = { [weak tab] names in
+        tab?.tabs = names.compactMap { available[$0] }
+      }
       // ⚠️ 不要再试图设 allowsReordering：探针实测根级扁平 tab 的 `parent` 在
       // 赋值后、willAppear、didAppear 三个时刻都是 nil（UIKit 的根分组不对外暴露，
       // UITabSidebarItemRequest 也只给 tab/action），拿不到 UITabGroup 就没这个开关。
@@ -225,9 +243,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       // tab bar controller，但显式声明后系统那侧的持久化范围才是确定的）。
       tab.customizationIdentifier = "tieba-main-tabs"
     } else {
-      // 降级：iOS 17 由 viewControllers 驱动界面（顺序 = 路由表声明顺序，17 无
-      // 侧边栏编辑，故不存在"顺序落盘/回归"这回事）。
-      tab.setViewControllers(rootNavs, animated: false)
+      let available = Dictionary(uniqueKeysWithValues: zip(TiebaRouteTable.tabNames, rootNavs))
+      displayTabs = { [weak tab] names in
+        tab?.setViewControllers(names.compactMap { available[$0] }, animated: false)
+      }
+    }
+    applyTabLayout(atLaunch: true)
+    layoutObservation = TiebaPreferenceChange.observe(key: TiebaTabLayout.key) { [weak self] in
+      self?.applyTabLayout()
     }
     tab.configureSidebar()
     tab.applyTheme(TiebaChromeTheme.current)
@@ -314,59 +337,63 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 底栏退化成旧磨砂（实心色带）——v34 起的既有结论。
   public func setTabBadge(index: Int, text: String) {
     guard index >= 0, index < TiebaRouteTable.tabNames.count else { return }
+    badges[index] = text.isEmpty ? nil : text
     // 18 写 UITab.badgeValue、17 写 tabBarItem.badgeValue；入口只有这一个。
     tabBar?.setBadge(text.isEmpty ? nil : text, routeIndex: index)
   }
 
-  /// 四个 tab 的图标/标签（与底栏 tab 声明一致：systemImage 的
-  /// 未选中/选中变体、10pt 半粗标签）。
   private static func tabSpec(index: Int) -> (normal: String, selected: String, title: String) {
-    let spec: (normal: String, selected: String, title: String)
-    switch index {
-    case 0: spec = ("square.grid.2x2", "square.grid.2x2.fill", "关注的吧")
-    case 1: spec = ("house", "house.fill", "首页")
-    case 2: spec = ("bell", "bell.fill", "消息")
-    default: spec = ("person", "person.fill", "我的")
-    }
-    return spec
+    let tab = TiebaMainTab(rawValue: TiebaRouteTable.tabNames[index]) ?? .explore
+    return (tab.symbol, tab.symbol + ".fill", tab.title)
   }
 
-  /// 侧边栏编辑保存下来的 tab 顺序（Tab 标识以逗号相连）。空 = 还没改过，用声明顺序。
-  private static func savedTabOrder() -> [String] {
-    let raw = TiebaPreferences.string("tabOrder", default: "")
-    guard !raw.isEmpty else { return [] }
-    let known = Set(TiebaRouteTable.tabNames)
-    // 只认当前仍存在的 tab：版本升级删掉某个 tab 后，旧顺序里的死键不能进列表。
-    return raw.split(separator: ",").map(String.init).filter { known.contains($0) }
-  }
-
-  /// 没拖过顺序时的默认摆放：首页（推荐流，路由 explore）排第一，关注的吧（路由 index）第二。
-  /// 只改显示顺序；路由索引（tabIndex / 角标 / 重按回调）保持不变。
-  static let defaultTabOrder = ["explore", "index", "notifications", "profile"]
-
-  /// 「首页」对应的路由索引（「返回首页」、网页回根屏都落在这里）。
   static var homeRouteIndex: Int { TiebaRouteTable.tabNames.firstIndex(of: "explore") ?? 0 }
 
-  /// 按存下的顺序摆放（没存过就用 defaultTabOrder）：没记录的 tab 保持声明顺序跟在后面
-  /// （新增 tab 不会被挤掉）。
-  @available(iOS 18.0, *)
-  private static func orderedForDisplay(_ items: [UITab]) -> [UITab] {
-    let saved = savedTabOrder()
-    let order = saved.isEmpty ? defaultTabOrder : saved
-    var rest = items
-    var ordered: [UITab] = []
-    for identifier in order {
-      guard let index = rest.firstIndex(where: { $0.identifier == identifier }) else { continue }
-      ordered.append(rest.remove(at: index))
+  /// 设置、备份恢复与重置共用一个入口。修改排列时不走 selectTab，避免把在看的设置页弹走。
+  private func applyTabLayout(atLaunch: Bool = false) {
+    guard let tabBar, !applyingTabLayout else { return }
+    let next = TiebaTabLayout.saved
+    guard atLaunch || tabLayout != next else { return }
+    let names = TiebaRouteTable.tabNames
+    let selected = atLaunch ? -1 : tabBar.selectedRouteIndex
+    let target = names.indices.contains(selected) ? next.resolvedTab(names[selected]) : next.startTab
+    applyingTabLayout = true
+    defer { applyingTabLayout = false }
+    tabLayout = next
+    displayTabs?(next.visible.map(\.rawValue))
+    if let index = names.firstIndex(of: target.rawValue) { tabBar.selectRoute(index) }
+    for (index, host) in tabRootHosts {
+      host.setProfileShortcut(host.route.name == next.profileShortcut?.rawValue)
+      tabBar.setBadge(badges[index], routeIndex: index)
+      if !atLaunch, !next.visible.contains(where: { $0.rawValue == host.route.name }),
+         let nav = tabNavs[index], nav.viewControllers.count > 1 {
+        // 以后重新显示此项时，从它的根页进入，避免恢复已关闭的编辑页。
+        nav.popToRootViewController(animated: false)
+      }
     }
-    return ordered + rest
+    if !atLaunch {
+      applyTabBarScrollBehavior(TiebaTabBarScrollBehavior.current)
+      if let nav = activeNav { syncTabChrome(for: nav, animated: false) }
+    }
   }
 
-  /// 编辑保存时落盘（UITabBarControllerDelegate 回调里调）。
   static func saveTabOrder(_ identifiers: [String]) {
-    guard !identifiers.isEmpty else { return }
-    TiebaPreferences.set("tabOrder", string: identifiers.joined(separator: ","))
+    let navigator = shared
+    guard !navigator.applyingTabLayout else { return }
+    var layout = navigator.tabLayout
+    layout.reorderVisible(identifiers)
+    guard layout != navigator.tabLayout else { return }
+    // iPad 已经完成 UI 重排，避免在 delegate 回调内重装系统 tabs。
+    navigator.applyingTabLayout = true
+    defer { navigator.applyingTabLayout = false }
+    if TiebaPreferences.set(TiebaTabLayout.key, string: layout.stored) {
+      navigator.tabLayout = layout
+      for host in navigator.tabRootHosts.values {
+        host.setProfileShortcut(host.route.name == layout.profileShortcut?.rawValue)
+      }
+    }
   }
+
 
   // MARK: - 指令
 
@@ -387,6 +414,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     }
     let entry = TiebaRouteTable.entry(named: route.name)
     if let tabIdx = entry?.tabIndex {
+      // 隐藏只影响底栏。通知、深链和「我的」仍能把对应页面作为普通二级页打开。
+      if let tab = TiebaMainTab(rawValue: route.name), tabLayout.hidden.contains(tab) {
+        pushRoute(route)
+        return true
+      }
       // tab 根屏：语义是"切到那个 tab"，不是压栈。旧实现里
       // 打开 tab 根屏的 push 同样只是切 tab。
       selectTab(tabIdx)
@@ -394,7 +426,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       // 无接收方，参数照旧丢弃。本类已 @MainActor，navigate 的调用点都在主线程，
       // 直接投递即可（不再需要 assumeIsolated 绕过标注）。
       if let initialTab = route.initialTab, let host = tabRootHosts[tabIdx] {
-        (host.children.first as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
+        (host.nativeScreen as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
       }
       return true
     }
@@ -546,9 +578,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
 
   public func selectTab(_ index: Int) {
     guard let tabBar, index >= 0, index < TiebaRouteTable.tabNames.count else { return }
-    // 每个 tab 一条自己的栈 ⇒ 切 tab 只换选中的那条，各 tab 保留自己的去处。
-    // （单栈时代这里要 pop 回根，否则会停在别的 tab 压出来的页上；分栈后那个
-    // 问题不存在了，这也就成了 iPad 的常规交互。）
+    // 返回根屏、网页关闭等只请求切换已有底栏项，不能用原路由号当显示下标。
+    let name = tabLayout.resolvedTab(TiebaRouteTable.tabNames[index]).rawValue
+    guard let resolved = TiebaRouteTable.tabNames.firstIndex(of: name) else { return }
+    // 程序化跳转明确要求到根页。只弹出目标页的栈，不影响其他标签的阅读位置。
     // 手机是单条根容器栈、二级页正压在 tab 控制器上面（见 pushRoute）：切 tab 前
     // 必须先收掉它，否则底下换了、屏上还是那个二级页（深链切 tab 会走到这里）。
     if tabBar.traitCollection.userInterfaceIdiom != .pad, let shellNav,
@@ -558,7 +591,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       pruneHosts()
     }
     // 18 写 selectedTab、17 写 selectedIndex；都按**标识**定位，不按屏幕位置。
-    tabBar.selectRoute(index)
+    if let nav = tabNavs[resolved], nav.viewControllers.count > 1 {
+      nav.popToRootViewController(animated: false)
+      pruneHosts()
+    }
+    tabBar.selectRoute(resolved)
   }
 
   /// 让当前这一屏的列表回到顶部（双击顶栏）。
@@ -595,7 +632,15 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 本类已 @MainActor，宿主构造（TiebaNativeRouteTable.make 也是 @MainActor）直接调。
     // 类型化路由的每个 case 都有页面（make 非可选）：这里没有"未登记就换页"的兜底。
     let native = TiebaNativeRouteTable.make(route)
+    let pushedTab = eager && TiebaRouteTable.entry(named: route.name)?.tabIndex != nil
+    if pushedTab {
+      (native as? TiebaExploreViewController)?.isPushedPage = true
+      if let initialTab = route.initialTab {
+        (native as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
+      }
+    }
     let host = TiebaRouteHostViewController(route: route, hostId: hostId, nativeChild: native)
+    if pushedTab { host.navigationItem.leftItemsSupplementBackButton = true }
     hostsById.setObject(host, forKey: NSNumber(value: hostId))
     if eager {
       // 压栈的屏：先让内容视图建好再起转场，否则转场期间是一张空白页。

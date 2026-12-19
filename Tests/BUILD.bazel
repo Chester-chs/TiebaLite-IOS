@@ -8,6 +8,11 @@ swift_test(
     srcs = [
         "CoreLogicTests.swift",
         "QualityFilterTests.swift",
+        "SignSummaryTests.swift",
+        "TabLayoutTests.swift",
+        "//Sources/TiebaNative:Core/Models/TiebaSignSummary.swift",
+        "//Sources/TiebaNative:Core/TiebaJSON.swift",
+        "//Sources/TiebaNative:Core/Routing/TiebaTabLayout.swift",
         "//Sources/TiebaNative:Core/Models/TiebaQualityFilter.swift",
         "//Sources/TiebaNative:Core/Models/TiebaFeedPaging.swift",
         "//Sources/TiebaNative:Core/TiebaURLQueryValue.swift",

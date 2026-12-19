@@ -113,6 +113,11 @@ nonisolated struct TiebaFeedRowLayoutPlan {
   let bannerIconFrame: CGRect?
   let bannerBadgeFrame: CGRect?
   let bannerTextFrame: CGRect?
+
+  /// 将行坐标转入当前卡片，显示和位图预取共用同一个原点。
+  func cardRect(_ rect: CGRect?) -> CGRect? {
+    rect?.offsetBy(dx: -cardFrame.minX, dy: -cardFrame.minY)
+  }
 }
 
 // MARK: - 共享布局（测量与绘制的单一几何来源）
@@ -120,33 +125,33 @@ nonisolated struct TiebaFeedRowLayoutPlan {
 /// 与旧卡片的常量逐一对齐；测量与绘制都必须经这里取
 /// 几何，禁止在行视图里另算一套（文本列宽不一致是"截断/超高"类 bug 的根源）。
 nonisolated enum TiebaFeedRowLayout {
-  // 卡片常量
-  /// 左右边距 16：与首页关注吧网格（sectionInset 16）、最近访问条一致，
-  /// 也是系统 inset 列表的标准档。原 10 与页面其余部分对不齐（2026-09-19）。
-  // 设计风格统一从这里出：扁平档 = 内容通栏 + 行底 hairline；卡片档 = 白卡浮在
-  // 中性页面底上。禁止在行视图里另写一套边距（测量/绘制必须同源）。
-  static var cardMarginH: CGFloat { TiebaListAppearance.isFlat ? 0 : 16 }
-  /// 帖间距：扁平档上下各 6pt ⇒ 相邻两帖之间 12pt 呼吸 + 1px 发际线（style.txt §信息流）。
-  static var cardMarginV: CGFloat { TiebaListAppearance.isFlat ? 6 : 4 }
-  static var cardPaddingX: CGFloat { TiebaListAppearance.isFlat ? 16 : 12 }
-  static var cardPaddingTop: CGFloat { TiebaListAppearance.isFlat ? 12 : 12 }
-  static var cardPaddingBottom: CGFloat { TiebaListAppearance.isFlat ? 10 : 8 }
-  /// 行卡面圆角：扁平档没有卡面，自然为 0；卡片档跟随设计令牌（文档：16pt）。
-  static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : TiebaDesignSystem.Radius.card }
-  /// 扁平档在行底画 1 物理像素 hairline；卡片档靠间距分隔，不画。
-  static var drawsRowHairline: Bool { TiebaListAppearance.isFlat }
-  /// 发际线左右缩进：扁平档 1px 分隔线从卡片内边距（16pt）起画，不顶到屏幕边。
-  static let rowHairlineInset: CGFloat = 16
+  /// 测量时确定这行的外观。页面可以指定布局，未指定时读取一次全局设置。
+  /// 之后的帧计划、绘制和图片预取都使用同一份快照。
+  struct Surface: Equatable, Sendable {
+    let isFlat: Bool
 
-  // ── 媒体圆角（style.txt：图片/视频 10pt 圆角；卡片档必须与卡面同心）──
-  /// 媒体统一圆角常量（A 队列表预取/下采样也引用这一处，避免两套数字）。
-  static let mediaCornerRadius: CGFloat = 10
-  /// 卡片档内图圆角：外圆角 − 卡内边距（同心圆）；扁平档没有外卡面，直接 10。
-  static var cardMediaCornerRadius: CGFloat {
-    TiebaListAppearance.isFlat
-      ? mediaCornerRadius
-      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPaddingX)
+    init(useCardLayout: Bool? = nil) {
+      isFlat = useCardLayout.map { !$0 } ?? TiebaListAppearance.isFlat
+    }
+
+    var marginH: CGFloat { isFlat ? 0 : 16 }
+    var marginV: CGFloat { isFlat ? 6 : 4 }
+    var paddingX: CGFloat { isFlat ? 16 : 12 }
+    var paddingBottom: CGFloat { isFlat ? 10 : 8 }
+    var radius: CGFloat { isFlat ? 0 : TiebaDesignSystem.Radius.card }
+    var mediaCornerRadius: CGFloat {
+      isFlat ? 10 : TiebaDesignSystem.concentric(radius, inset: paddingX)
+    }
   }
+
+  // 骨架屏、内联视频等无行模型的调用方沿用全局设置。
+  static var cardMarginH: CGFloat { Surface().marginH }
+  static var cardMarginV: CGFloat { Surface().marginV }
+  static var cardPaddingX: CGFloat { Surface().paddingX }
+  static let cardPaddingTop: CGFloat = 12
+  static var cardPaddingBottom: CGFloat { Surface().paddingBottom }
+  static var cardRadius: CGFloat { Surface().radius }
+  static var cardMediaCornerRadius: CGFloat { Surface().mediaCornerRadius }
 
   // ── 头部（单行：36pt 头像 + 15.5pt 昵称 + 12pt 等宽元信息）──
   // 用户反馈（2026-12-07）「动态页吧头像和吧名太小，要贴吧应有尺寸」：24→36、13.5→15.5。
@@ -173,14 +178,11 @@ nonisolated enum TiebaFeedRowLayout {
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
   static let longTextWeightedChars: CGFloat = 120
   static let topTitleMax = 28
-  // ── 底栏（视觉 30pt，热区仍 ≥44pt；左对齐紧凑数字组，分享收右侧）──
-  // 用户 2026-12-10：「评论数 / 点赞数有点小了，放大一点」⇒ 图标 15→18、数字 12.5→15
-  //（见下方 actionText），行高 28→30 给大一号的图标留出上下气口。
+  // 底栏从左到右依次为评论、点赞、分享。保留事件索引 0 回复、1 分享、2 点赞。
+  static let actionDisplayOrder = [0, 2, 1]
   static let actionRowMinHeight: CGFloat = 30
-  static let actionIconSize: CGFloat = 18
+  static let actionIconSize: CGFloat = 19
   static let actionIconGap: CGFloat = 5
-  /// 评论 / 点赞两个数字组之间的间距（style.txt：间距 24pt）。
-  static let actionGroupGap: CGFloat = 24
   /// 操作栏顶部间距（对齐旧实现的 actionRow.marginTop = 2）。
   static let actionRowTopGap: CGFloat = 2
   static let quotePadding: CGFloat = 10
@@ -246,7 +248,7 @@ nonisolated enum TiebaFeedRowLayout {
       quoteTitle = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(size: 14, weight: .regular, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      actionText = Self.scaledMonospacedDigit(size: 15, weight: .medium, style: .footnote, scale: fontScale)
+      actionText = Self.scaledMonospacedDigit(size: 16, weight: .medium, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(size: 13, weight: .medium, style: .footnote, scale: fontScale)
       badge = Self.scaled(size: 11, weight: .semibold, style: .caption2, scale: fontScale)
     }
@@ -294,7 +296,7 @@ nonisolated enum TiebaFeedRowLayout {
       quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(18, style: .footnote, scale: fontScale)
-      actionText = Self.scaled(20, style: .footnote, scale: fontScale)
+      actionText = Self.scaled(21, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(18, style: .footnote, scale: fontScale)
     }
 
@@ -327,20 +329,24 @@ nonisolated enum TiebaFeedRowLayout {
     return ()
   }()
 
-  static func geometry(containerWidth: CGFloat, fontScale: CGFloat) -> Geometry {
+  static func geometry(
+    containerWidth: CGFloat, fontScale: CGFloat, useCardLayout: Bool? = nil
+  ) -> Geometry {
     _ = typographyCacheReset
+    let surface = Surface(useCardLayout: useCardLayout)
     let width = max(containerWidth, 0)
-    let cardWidth = max(width - cardMarginH * 2, 0)
-    let contentWidth = max(cardWidth - cardPaddingX * 2, 0)
+    let cardWidth = max(width - surface.marginH * 2, 0)
+    let contentWidth = max(cardWidth - surface.paddingX * 2, 0)
     let textColumnWidth = max(contentWidth - contentIndent, 0)
     let typography = cachedTypography(fontScale: fontScale)
     return Geometry(
+      surface: surface,
       containerWidth: width,
       cardWidth: cardWidth,
       contentWidth: contentWidth,
       textColumnWidth: textColumnWidth,
       stripViewportWidth: cardWidth,
-      stripLeadInset: cardPaddingX + contentIndent,
+      stripLeadInset: surface.paddingX + contentIndent,
       fontScale: fontScale,
       fonts: typography.fonts,
       lineHeights: typography.lineHeights

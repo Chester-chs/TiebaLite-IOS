@@ -222,8 +222,7 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
 
   /// 侧边栏编辑保存后落盘：顺序的唯一权威是根分组的实际排列（displayOrder 是
   /// 排好序的完整列表；displayOrderIdentifiers 只是输入侧的自定义记录，可能为空）。
-  /// 冷启动由 TiebaNavigator.orderedForDisplay 读回归位。
-  // 侧边栏编辑/顺序持久化是 iOS 18 的能力（17 底栏顺序不可编辑）。
+  /// 冷启动与设置页共用 TiebaTabLayout。iOS 17 也能在设置中编辑。
   @available(iOS 18.0, *)
   public func tabBarController(
     _ tabBarController: UITabBarController,
@@ -319,7 +318,7 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     guard let vc = selectedViewController,
       let name = vc.tabBarItem.accessibilityIdentifier,
       let index = TiebaRouteTable.tabNames.firstIndex(of: name)
-    else { return selectedIndex }
+    else { return -1 }
     return index
   }
 
@@ -331,10 +330,10 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     if #available(iOS 18.0, *) {
       if let tab = tabs.first(where: { $0.identifier == name }) { selectedTab = tab }
     } else {
-      let position = viewControllers?.firstIndex {
+      guard let position = viewControllers?.firstIndex(where: {
         $0.tabBarItem.accessibilityIdentifier == name
-      }
-      selectedIndex = position ?? routeIndex
+      }) else { return }
+      selectedIndex = position
     }
   }
 
@@ -362,9 +361,13 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     to toVC: UIViewController
   ) -> UIViewControllerAnimatedTransitioning? {
     guard !TiebaReduceMotion.isEnabled else { return nil }
-    let fromIndex = index(of: fromVC)
-    let toIndex = index(of: toVC)
-    guard fromIndex >= 0, toIndex >= 0, fromIndex != toIndex else { return nil }
+    // 动画方向跟随屏幕上的顺序，导航和角标仍按固定路由标识定位。
+    guard let fromName = tabIdentifier(of: fromVC), let toName = tabIdentifier(of: toVC) else {
+      return nil
+    }
+    let order = TiebaTabLayout.saved.visible.map(\.rawValue)
+    guard let fromIndex = order.firstIndex(of: fromName),
+          let toIndex = order.firstIndex(of: toName), fromIndex != toIndex else { return nil }
     return TiebaTabTransitionAnimator(direction: toIndex > fromIndex ? 1 : -1)
   }
 
@@ -443,6 +446,26 @@ public final class TiebaRouteHostViewController: UIViewController {
   /// 原生页面的协议视图（导航代理要读它的栏隐藏/标题声明）。
   var nativeScreen: TiebaNativeScreen? { nativeChild as? TiebaNativeScreen }
   private var content: UIView?
+  private var showsProfileShortcut = false
+  private lazy var profileShortcut: UIBarButtonItem = {
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "person.crop.circle"),
+      primaryAction: UIAction { _ in TiebaNavigator.shared.navigate(.profile) }
+    )
+    item.accessibilityLabel = "我的"
+    item.accessibilityIdentifier = "tabs.openProfile"
+    return item
+  }()
+
+  func setProfileShortcut(_ visible: Bool) {
+    guard showsProfileShortcut != visible else { return }
+    showsProfileShortcut = visible
+    if let explore = nativeChild as? TiebaExploreViewController {
+      explore.showsProfileShortcut = visible
+    } else {
+      syncNativeScreenChrome()
+    }
+  }
 
   public init(route: TiebaRoute, hostId: Int, nativeChild: UIViewController) {
     self.route = route
@@ -569,7 +592,10 @@ public final class TiebaRouteHostViewController: UIViewController {
     if let style = screen.preferredScreenStatusBarStyle { statusBarStyleOverride = style }
     // 只在真的换了按钮对象时才写：同一份缓存 item 反复赋给 navigationItem 会让
     // UIKit 重建 customView（头像重新 load）——用户反馈「从楼中楼退回帖子时栏内头像闪一下」。
-    let rightItems = screen.screenRightBarItems
+    var rightItems = screen.screenRightBarItems
+    if showsProfileShortcut, !(nativeChild is TiebaExploreViewController) {
+      rightItems = [profileShortcut] + (rightItems ?? [])
+    }
     if !barButtonItemsEqual(navigationItem.rightBarButtonItems, rightItems) {
       navigationItem.rightBarButtonItems = rightItems
     }

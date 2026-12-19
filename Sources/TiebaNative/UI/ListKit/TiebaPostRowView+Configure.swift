@@ -43,17 +43,7 @@ extension TiebaPostRowView {
       applyPalette(model.palette)
     }
     let plan = model.plan
-    // 主贴卡（hero 角色）的柔和 elevation 需要越过行边界一点点；回复仍严格裁切，避免线程串层。
-    clipsToBounds = plan.role != .hero
-
     cardView.frame = plan.cardFrame
-    applyPostRowSurface()
-    // E2 楼层发丝线：几何由 plan 给（reply 行才有），颜色走系统 separator 的极淡描边。
-    hairlineView.isHidden = plan.hairlineFrame == nil
-    if let hairlineFrame = plan.hairlineFrame {
-      hairlineView.frame = hairlineFrame
-      hairlineView.backgroundColor = .separator
-    }
     // E6 父楼「展开全文」：5 行放不下时才出现，右侧对齐。
     // 没有接 onExpandContext 的宿主（例如帖子页/未接线的父楼）不显示按钮，避免出现点了没反应的死按钮。
     contextExpandButton.isHidden = plan.contextExpandFrame == nil || onExpandContext == nil
@@ -69,18 +59,8 @@ extension TiebaPostRowView {
     titleLabel.isHidden = plan.titleFrame == nil
     if let titleFrame = plan.titleFrame {
       titleLabel.frame = titleFrame
-      // 行高与 plan 测量同源；AX 下 titleFont.lineHeight 会随 Dynamic Type 增长，
-      // 不能继续用固定的 28pt titleLineHeight 去压多行标题。
-      titleLabel.attributedText = model.titleText.map { titleText in
-        TiebaSimpleText.makeAttributed(
-          text: titleText.string,
-          font: TiebaPostRowLayout.titleFont,
-          lineHeight: plan.titleLineHeight > 0
-            ? plan.titleLineHeight
-            : TiebaPostRowLayout.titleLineHeight,
-          truncating: false
-        )
-      }
+      // 与后台测量共用字号、段落行高和换行策略，避免上屏时再读一遍全局设置。
+      titleLabel.attributedText = model.titleText
       titleLabel.textColor = model.palette.text
     } else {
       titleLabel.attributedText = nil
@@ -108,9 +88,6 @@ extension TiebaPostRowView {
       : .byTruncatingTail
     nameLabel.text = model.nameText
     nameLabel.textColor = model.palette.text
-    if model.preferences.showBothUsername, !model.post.authorName.isEmpty, model.post.authorName != model.nameText {
-      nameLabel.text = "\(model.nameText) @\(model.post.authorName)"
-    }
     metaLabel.frame = plan.metaFrame
     var displayedMeta = model.metaText
     if plan.role == .reply, model.post.floor > 0 {
@@ -134,19 +111,17 @@ extension TiebaPostRowView {
       levelLabel.frame = frame
       // 文案由 plan 决定（头衔放不下时它已退成「Lv.N」）。
       levelLabel.text = plan.levelRenderText ?? model.levelText
-      // 等级色恢复 Kotlin getIconColorByLevel + greifyColor(0.2) 的分档：
-      // Lv1-3 青 / 4-9 蓝 / 10-15 橙 / 16-18 深橙 / 其余灰，字用等级色、底用 25% 同色。
-      // 上一版统一成中性灰 chip 是把「颜色系统」误用到了语义色上：等级色不是主题色，
-      // 它本身就是信息（一眼分辨老吧友/新号），不能跟着主题走。
+      // 保留等级配色和原始头衔读屏文案，短徽标只影响视觉排版。
+      levelLabel.accessibilityLabel = model.levelText
       let levelTint = model.levelColor ?? model.palette.text
-      levelLabel.textColor = levelTint
+      levelLabel.textColor = badgeTextColor(levelTint)
       levelLabel.backgroundColor = levelTint.withAlphaComponent(0.12)
       applyBadgeBorder(levelLabel, tint: levelTint)
     }
     lzLabel.isHidden = plan.lzFrame == nil
     if let frame = plan.lzFrame {
       lzLabel.frame = frame
-      lzLabel.textColor = model.palette.primary
+      lzLabel.textColor = badgeTextColor(model.palette.primary)
       lzLabel.backgroundColor = model.palette.primary.withAlphaComponent(0.12)
       applyBadgeBorder(lzLabel, tint: model.palette.primary)
     }
@@ -313,7 +288,6 @@ extension TiebaPostRowView {
     floorLabel.backgroundColor = .clear
     hotLabel.textColor = .secondaryLabel
     hotLabel.backgroundColor = .tertiarySystemFill
-    applyPostRowSurface()
     // 楼中楼正文颜色同样烘在 attributed 里（palette.text），与主贴正文一致。
     subPostsMoreLabel.textColor = palette.primary
     // hero masthead 不是卡：底色透明，只用 typography 分组。
@@ -340,36 +314,20 @@ extension TiebaPostRowView {
     }
   }
 
-  /// 帖子内部固定扁平：主贴、父楼摘要、楼层回复共用同一条纯内容表面。
-  /// 首次配置和换主题都走这里，避免两份 role switch 漂移。
-  /// [Alpha 混合] 楼主行（固定扁平）按当前外观档设楼层底色与不透明声明。
-  /// 卡面 cardView 恒为 clear（applyPostRowSurface），因此只声明行自身不透明，
-  /// 不碰 cardView.isOpaque（透明底 + opaque 是无效声明）。
-  func applyFlatSurface() {
-    let flat = TiebaListAppearance.isFlat
-    isOpaque = flat
-    backgroundColor = flat ? .systemBackground : .clear
-  }
-
-  /// 外观档（卡片 ↔ 扁平）切换后由列表容器对在屏行调用（行实例重配复用，
-  /// isOpaque / 行底色不会自动回退）。
-  func refreshFlatSurface() {
-    applyFlatSurface()
-  }
-
   /// VoiceOver 开关后按新开关状态补建/清空正文链接树（此前由每行自己的
   /// 通知触发，现由列表容器统一分发）。
   func refreshForVoiceOverStatusChange() {
     voiceOverStatusDidChange()
   }
 
-  private func applyPostRowSurface() {
-    cardView.backgroundColor = .clear
-    cardView.layer.cornerRadius = 0
-    cardView.layer.borderWidth = 0
-    cardView.layer.borderColor = UIColor.clear.cgColor
-    cardView.layer.shadowOpacity = 0
-    cardView.layer.shadowPath = nil
+  /// 10pt 的浅橙色等级字在白卡上偏淡。只调文字明度，底色与边框沿用等级色。
+  private func badgeTextColor(_ tint: UIColor) -> UIColor {
+    UIColor { traits in
+      let amount: CGFloat = traits.accessibilityContrast == .high
+        ? 0.64
+        : (traits.userInterfaceStyle == .dark ? 0.28 : 0.42)
+      return tint.resolvedColor(with: traits).mixedWith(UIColor.label.resolvedColor(with: traits), alpha: amount)
+    }
   }
 
   /// ROUND2 U2：徽标统一「圆角 + 1px 同色描边」令牌（TiebaPostRowLayout.badgeBorder*）。
@@ -389,8 +347,6 @@ extension TiebaPostRowView {
     //（复制到别人的内容），先撤菜单再清状态。
     rowBlankMenu = nil
     rowBlankMenuInteraction?.dismissMenu()
-    // 复用楼层可能跨越了外观档切换：先按当前档刷不透明声明。
-    applyFlatSurface()
     // 复用复位契约（TiebaEntrance 文件头）：只清自持状态、不清 layer 上的在途入场动画，
     // 首屏入场未播完就滚动时，from 值（opacity 0 / y+12）会压住复用后的新楼层。
     TiebaEntrance.cancel(on: self)
@@ -423,8 +379,6 @@ extension TiebaPostRowView {
     TiebaMotionWiring.resetPressFeedback(subPostsBox)
     floorLabel.isHidden = true
     hotLabel.isHidden = true
-    cardView.layer.shadowOpacity = 0
-    cardView.layer.shadowPath = nil
     imageScrollView.contentOffset = .zero
     assignedText = nil
     gifProbeGenerations.removeAll(keepingCapacity: true)

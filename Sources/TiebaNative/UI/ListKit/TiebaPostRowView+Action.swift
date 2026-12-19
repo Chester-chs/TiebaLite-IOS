@@ -131,6 +131,7 @@ extension TiebaPostRowView {
     // 回复与楼中楼页的父楼卡都支持「长按空白处」菜单：这两类行都不再有 ⋯，
     // 复制内容/分享链接的唯一入口就是长按。
     guard let model, model.plan.role == .reply || model.plan.role == .context else { return false }
+    guard model.plan.cardFrame.contains(point) else { return false }
     guard let hit = hitTest(point, with: nil) else { return false }
     var node: UIView? = hit
     while let current = node, current !== self {

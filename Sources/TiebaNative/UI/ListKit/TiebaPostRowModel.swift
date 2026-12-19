@@ -77,7 +77,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
   /// 主贴卡标题原文（回复行为空）。**必须留**：同步补测要按新宽度用同一份输入重建模型，
   /// 少了它就重建不出同一张卡（原来它只是 init 的形参、用完即弃）。
   let sourceTitle: String
-  /// 楼中楼页子回复紧凑档（头像 30pt / 内容列 56pt）；帖子页回复为 false。
+  /// 楼中楼页子回复紧凑档，帖子页回复为 false。
   let compactReply: Bool
   /// 楼中楼页父楼是否「展开全文」（只对 role == .context 生效；默认 5 行）。
   let contextExpanded: Bool
@@ -296,7 +296,11 @@ final class TiebaPostRowModel: @unchecked Sendable {
         name: sub.displayName, content: build.attributed, palette: palette, scale: subScale)
     }
     self.avatarURL = TiebaSimpleRowParser.avatarURL(post.authorPortrait)
-    self.nameText = post.displayName.isEmpty ? "吧友" : post.displayName
+    // 两个用户名也要先合成再测量，否则徽章会挤占追加的用户名。
+    let displayName = post.displayName.isEmpty ? "吧友" : post.displayName
+    self.nameText = preferences.showBothUsername && !post.authorName.isEmpty && post.authorName != displayName
+      ? "\(displayName) @\(post.authorName)"
+      : displayName
     self.levelShortText =
       preferences.showLevelBadge && post.authorLevel > 0 ? "Lv.\(post.authorLevel)" : nil
     // 头衔（User.level_name，随作者下发）：只在开关打开且徽标在时接在 Lv 后面。
@@ -316,16 +320,19 @@ final class TiebaPostRowModel: @unchecked Sendable {
     self.likeText = post.agreeNum > 0 ? TiebaForumFormat.count(post.agreeNum) : ""
     // 标题字体/行高走独立的 preferences.titleScale；正文 build/plan 仍只读
     // fontScaleClamped。这样标题字号滑杆不会改正文/回复/楼中楼的测量。
-    let titleScale = preferences.titleScaleClamped
-    self.titleText =
-      isMain && !title.isEmpty
-      ? TiebaSimpleText.makeAttributed(
+    if isMain, !title.isEmpty {
+      let titleScale = preferences.titleScaleClamped
+      let font = TiebaPostRowLayout.titleFont(scale: titleScale)
+      let lineHeight = max(TiebaPostRowLayout.titleLineHeight(scale: titleScale), ceil(font.lineHeight))
+      self.titleText = TiebaSimpleText.makeAttributed(
         text: title,
-        font: TiebaPostRowLayout.titleFont(scale: titleScale),
-        lineHeight: TiebaPostRowLayout.titleLineHeight(scale: titleScale),
+        font: font,
+        lineHeight: lineHeight,
         truncating: TiebaPostRowLayout.titleLineLimit > 0
       )
-      : nil
+    } else {
+      self.titleText = nil
+    }
     // plan 只依赖上面这些已就位的值（自身尚未初始化完，不能把 self 传出去）。
     let plan = TiebaPostRowPlan(TiebaPostRowPlanInputs(
       containerWidth: self.containerWidth,
@@ -341,7 +348,6 @@ final class TiebaPostRowModel: @unchecked Sendable {
       contentText: build.attributed,
       subPostTexts: self.cachedSubTexts,
       showsBlockedTip: build.hasBlockedTip,
-      hairline: preferences.hairline,
       fontScale: Double(preferences.fontScaleClamped),
       images: self.images,
       imagesHidden: self.imagesHidden,

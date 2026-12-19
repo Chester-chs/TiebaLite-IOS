@@ -42,7 +42,7 @@ public struct TiebaRouteEntry {
 }
 
 public enum TiebaRouteTable {
-  /// tab 根屏（顺序 = 底栏顺序，与底栏 tab 声明顺序一致）。
+  /// tab 根屏的固定路由号。用户修改显示顺序或隐藏入口时，下标保持不变。
   /// 名字由 TiebaRoute.name 提供，不再另抄一份字符串。
   public static let tabRoots: [TiebaRoute] = [
     .index, .explore, .notifications(initialTab: nil), .profile,

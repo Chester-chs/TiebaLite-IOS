@@ -13,7 +13,9 @@ extension TiebaFeedRowModel {
     let item = input.item
     let options = input.options
     let fontScale = min(max(CGFloat(options.fontScale), 0.7), 1.45)
-    let geometry = TiebaFeedRowLayout.geometry(containerWidth: containerWidth, fontScale: fontScale)
+    let geometry = TiebaFeedRowLayout.geometry(
+      containerWidth: containerWidth, fontScale: fontScale, useCardLayout: options.useCardLayout
+    )
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
     let highlightQuery = input.highlightQuery.trimmingCharacters(in: .whitespacesAndNewlines)

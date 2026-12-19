@@ -36,11 +36,14 @@ extension TiebaExploreFeedViewController {
   func applyPalette() {
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
+    let cards = usesFeedCards
+    stateView.skeletonVariant = cards ? .feedCard : .thread
+    view.backgroundColor = cards ? .systemGroupedBackground : .systemBackground
+    list.usesGroupedBackground = cards
+    if cards { palette.base.card = .secondarySystemGroupedBackground }
     list.palette = palette
-    // D2-3：外观档为扁平（通栏微距流）时去左右内缩，让行真正通栏；
-    // 卡片档保留 16pt 呼吸（与吧页/首页同一口径）。
-    let inset: CGFloat = TiebaListAppearance.isFlat ? 0 : 16
-    if list.horizontalInset != inset { list.horizontalInset = inset }
+    // 卡片外边距已计入行几何。列表只保留自身的宽屏居中策略。
+    list.horizontalInset = 0
   }
 
   /// 入场动画开关（现读偏好；批次判定在列表内，见 endEntranceBatch）。

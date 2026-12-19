@@ -1,0 +1,83 @@
+appId: com.tiebalite.app
+name: 14-tab-layout
+---
+# 用用户要求的三个入口验证保存、重启、排序、恢复。检查隐藏项时停在消息页，
+# 避免把「我的」里的快捷入口也当成底栏按钮。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "首页与导航"
+- tapOn: "自定义底栏"
+- extendedWaitUntil:
+    visible:
+      id: "tabs.toggle.index"
+    timeout: 10000
+- takeScreenshot: 14-1-editor
+- tapOn:
+    id: "tabs.toggle.index"
+- takeScreenshot: 14-2-three-preview
+- tapOn: "完成"
+- extendedWaitUntil:
+    visible: "启动默认页"
+    timeout: 10000
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "消息"
+- assertVisible: "首页"
+- assertVisible: "我的"
+- assertNotVisible: "关注的吧"
+- takeScreenshot: 14-3-three-tabs
+- tapOn: "我的"
+- tapOn: "关注的吧"
+- extendedWaitUntil:
+    visible: "关注你喜欢的吧"
+    timeout: 15000
+- takeScreenshot: 14-4-hidden-forums
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- tapOn: "首页与导航"
+- tapOn: "自定义底栏"
+- tapOn:
+    id: "tabs.row.profile"
+- tapOn: "上移一位"
+- takeScreenshot: 14-5-moved-preview
+- tapOn: "完成"
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "消息"
+- assertNotVisible: "关注的吧"
+- takeScreenshot: 14-6-moved-tabs
+- tapOn: "我的"
+- tapOn: "首页与导航"
+- tapOn: "自定义底栏"
+- tapOn:
+    id: "tabs.toggle.profile"
+- tapOn: "完成"
+- extendedWaitUntil:
+    visible:
+      id: "tabs.openProfile"
+    timeout: 15000
+- takeScreenshot: 14-7-profile-shortcut
+- tapOn:
+    id: "tabs.openProfile"
+- tapOn: "首页与导航"
+- tapOn: "自定义底栏"
+- tapOn: "恢复默认顺序和显示"
+- tapOn: "完成"
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "消息"
+- assertVisible: "关注的吧"
+- assertVisible: "首页"
+- assertVisible: "我的"
+- takeScreenshot: 14-8-restored

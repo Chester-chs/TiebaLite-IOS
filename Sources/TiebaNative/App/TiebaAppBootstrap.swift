@@ -176,7 +176,7 @@ public final class TiebaAppBootstrap {
     TiebaNavigator.shared.applyTabBarScrollBehavior(TiebaTabBarScrollBehavior.current)
     // [P1 冷启 I/O] 图片缓存上限不在这里设：内存档偏低时 setCacheLimits 会同步
     // 触发 DataCache.sweep()（全目录磁盘遍历），已挪进延迟段（runDeferredWork）。
-    applyStartTab()
+    // 安装底栏时就已按可见项选择启动页。这里不能再选一次，否则会盖掉冷启动深链。
   }
 
   /// 主题 → 原生壳（tint/navTint/背景/状态栏/窗口底色）。原生页面各自出现时
@@ -206,15 +206,6 @@ public final class TiebaAppBootstrap {
       ?? window?.traitCollection.userInterfaceStyle
       ?? .light
     return style == .dark
-  }
-
-  /// 启动默认页（设置→使用习惯→首页）。首帧前应用：深链/通知冷启动随后压栈，
-  /// 不会被这次切 tab 顶掉（selectTab 在栈深 > 1 时会 popToRoot）。
-  private func applyStartTab() {
-    let startTab = TiebaPreferences.string("startTab", default: "explore")
-    // 底栏显示顺序可调（默认首页排第一），不能再假设「0 号就是首屏」：一律显式选中。
-    guard let index = TiebaRouteTable.tabNames.firstIndex(of: startTab) else { return }
-    TiebaNavigator.shared.selectTab(index)
   }
 
   /// 图片缓存上限（设置→最大缓存大小，默认 400MB）。内存档口径见

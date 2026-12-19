@@ -58,7 +58,7 @@ extension TiebaHomeViewController {
       if signing { didCelebrateSign = false }
     }
     guard wasSigning, !signing else { return }
-    guard service.lastError == nil, service.progressSuccess > 0, !didCelebrateSign else { return }
+    guard service.shouldCelebrate, !didCelebrateSign else { return }
     // 本页不在屏上时不撒（签到可能是从设置页发起的）：省掉一次 3 秒的全屏动画。
     guard view.window != nil else { return }
     didCelebrateSign = true
@@ -143,8 +143,9 @@ extension TiebaHomeViewController {
     }
     // 空列表 = 还在加载或加载失败，不能当成「全部已签到」：contains 恒 false 会把这个快捷检查
     // 变成提前 return，真实签到流程根本不启动。列表为空时放行，让服务端自己判断。
-    if !forums.isEmpty, !forums.contains(where: { !$0.isSign }) {
-      TiebaStatusPill.shared.show(message: "今天所有关注的吧都已签到过了", style: .info)
+    if loadedDay == TiebaFollowedForums.today(), followedForumsUid == TiebaUserAPI.uid,
+      !forums.isEmpty, !forums.contains(where: { !$0.isSign }) {
+      TiebaStatusPill.shared.show(message: "今日已签 \(forums.count)/\(forums.count) 个吧", style: .info)
       return
     }
     TiebaSceneHaptics.fire("action-success")

@@ -82,7 +82,7 @@ extension TiebaPostRowPlan {
         TiebaSimpleText.singleLineWidth("展开全文", font: expandFont) + 24,
         contentW
       )
-      let expandHeight = max(28, ceil(expandFont.lineHeight) + 12)
+      let expandHeight = max(44, ceil(expandFont.lineHeight) + 12)
       contextExpandFrame = CGRect(
         x: contentX + contentW - expandWidth,
         y: y + 4,
@@ -100,11 +100,9 @@ extension TiebaPostRowPlan {
   mutating func layoutSubPosts(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let isContext = state.isContext
     let isReply = state.isReply
-    let role = state.role
     let contentX = state.contentX
     let contentW = state.contentW
     let cardW = state.cardW
-    let heroInset = state.heroInset
     var y = state.y
     var gap = state.gap
     func flushGap() {
@@ -169,7 +167,7 @@ extension TiebaPostRowPlan {
         )
         subY += subPostsMoreFrame?.height ?? 0
       }
-      let boxHeight = max(subY + boxPadding - boxTop, 0)
+      let boxHeight = max(subY + boxPadding - boxTop, 44)
       subPostsBoxFrame = CGRect(
         x: contentX,
         y: boxTop,
@@ -181,7 +179,7 @@ extension TiebaPostRowPlan {
         subPostsFrame = subPostsBoxFrame
       } else {
         subPostsFrame = CGRect(
-          x: role == .hero ? heroInset : TiebaPostRowLayout.cardMarginH,
+          x: TiebaPostRowLayout.cardMarginH,
           y: boxTop,
           width: cardW,
           height: boxHeight

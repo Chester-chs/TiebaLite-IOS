@@ -1,0 +1,41 @@
+appId: com.tiebalite.app
+name: 13-setting-labels
+---
+# 两处真机反馈的重叠。实际打开选择器并选用较长的值，退出前还原。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "看帖与回复"
+- extendedWaitUntil:
+    visible: "时间显示格式"
+    timeout: 15000
+- takeScreenshot: 13-1-time-relative
+- tapOn: "时间显示格式"
+- tapOn: "绝对时间"
+- takeScreenshot: 13-2-time-absolute
+- tapOn: "时间显示格式"
+- tapOn: "相对时间"
+- swipe:
+    start: "1%, 50%"
+    end: "85%, 50%"
+    duration: 350
+- tapOn: "通用设置"
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+- swipe:
+    start: "50%, 70%"
+    end: "50%, 36%"
+    duration: 650
+- tapOn: "消息通知"
+- extendedWaitUntil:
+    visible: "消息检查频率"
+    timeout: 15000
+- takeScreenshot: 13-3-notification-30
+- tapOn: "消息检查频率"
+- tapOn: "每 120 分钟"
+- takeScreenshot: 13-4-notification-120
+- tapOn: "消息检查频率"
+- tapOn: "每 30 分钟"

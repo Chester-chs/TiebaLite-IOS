@@ -9,7 +9,7 @@
 // 卡片底色、分隔线内缩、行高、表头/脚字体全部由 UIKit 给——SwiftUI 的 Form
 // 在 iOS 16+ 本身就是同一套列表渲染，所以观感是「同一个系统表单」，只是不再
 // 经过 SwiftUI 托管层。系统控件优先：UIListContentConfiguration（行内容/
-// 度量/值对齐）、UISwitch（开关）、UICellAccessory.popUpMenu（选择器菜单）、
+// 度量/值对齐）、UISwitch（开关）、UIButton + UIMenu（选择器菜单）、
 // UIAlertController（确认弹窗）、UIColorWell（取色）、UIListContentConfiguration
 // .groupedHeader/.groupedFooter（表头脚）——唯一合成图形是行首色块图标（见
 // TiebaFormRowCell.squareIconImage，用系统绘图 API 合成，不引图片资源）。
@@ -32,8 +32,7 @@
 //   link    ListItem：色块图标 + 标题 + 副标题（**无 chevron** —— ListItem 的
 //           iOS 实现是 plain Button + HStack，不画 disclosure）
 //   toggle  Toggle：systemImage 图标 + 标题 +（子 Text = 副标题）+ UISwitch
-//   picker  Picker(.menu)：标题 + 当前值 + UICellAccessory.popUpMenu（系统自带
-//           上下箭头，点行内任意处弹 UIMenu，与 SwiftUI 菜单选择器同一系统交互）
+//   picker  Picker(.menu)：标题和说明 + 当前值和上下箭头，点行内任意处弹 UIMenu
 //   button  Button：着色 SF 图标 + 着色标题（Form 内 Button 的默认形态）
 //   confirm ConfirmationDialog：形态同 button，点按弹 UIAlertController.actionSheet
 //           （title/message/确认/取消），确认后才回调
@@ -372,6 +371,7 @@ final class TiebaFormListView: UIView {
   private var accent: UIColor?
   /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
   private var styleRegistration: UITraitChangeRegistration?
+  private var pickerSizeRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -380,6 +380,14 @@ final class TiebaFormListView: UIView {
     styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
       (view: TiebaFormListView, _) in
       view.invalidateIconCache()
+    }
+    // 选择器的富文本含两种字号，系统字号变化时重建可见行的字体和箭头基线。
+    // 只更新选择器，保留正在输入的文本框和拖动中的滑杆。
+    pickerSizeRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaFormListView, _) in
+      let visible = view.tableView.indexPathsForVisibleRows ?? []
+      let pickers = visible.filter { view.row(at: $0)?.kind == .picker }
+      if !pickers.isEmpty { view.tableView.reconfigureRows(at: pickers) }
     }
     setUp()
   }
@@ -839,7 +847,7 @@ class TiebaFormBaseCell: UITableViewCell {
 /// 单行 cell。内容交给系统的 **UIListContentConfiguration**（行高、内边距、字体、
 /// 值对齐、分隔线规则全部由 UIKit 给——与系统设置页/表单同源），本类只做三件事：
 ///   1. 把行模型翻译成配置（.cell / .subtitleCell / .valueCell 三选一）；
-///   2. 附件：UISwitch、UICellAccessory.popUpMenu（选择器）、UIColorWell（取色）——
+///   2. 附件：UISwitch、UIButton + UIMenu（选择器）、UIColorWell（取色）——
 ///      都是系统控件；
 ///   3. 序列：系统菜单（选择器）与受控开关的回弹。
 /// 行图标（RowIcon 形态）是唯一的合成图形：UIListContentConfiguration 的 image

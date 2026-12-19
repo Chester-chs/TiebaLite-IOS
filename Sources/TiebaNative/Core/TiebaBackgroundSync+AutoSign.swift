@@ -1,11 +1,6 @@
 import Foundation
 import UserNotifications
 
-/// Baidu Tieba returns error_code 1101 for a forum that is already signed
-/// today. Both /c/c/forum/msign and /c/c/forum/sign use it. It is a
-/// successful state, never a failure.
-private let alreadySignedErrorCode = 1101
-
 // 与 commonParams 同款：固定 en_US_POSIX + Gregorian，签到"今天"判定
 // 不受地区/日历设置影响。
 private let autoSignDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyyMdd")
@@ -28,8 +23,10 @@ extension TiebaBackgroundSync {
     //    already signed today (by this app or another client). Those are
     //    classified as "已签到" (successful state), NOT as failures, so the
     //    completion notification never misreports "失败 N".
-    var targets = snapshot.forumIds
-    let alreadySignedToday = loadAutoSignSuccessIds(uid: snapshot.uid, day: day)
+    let uid = snapshot.uid
+    var seen = Set<String>()
+    var targets = snapshot.forumIds.filter { !$0.isEmpty && seen.insert($0).inserted }
+    let alreadySignedToday = loadAutoSignSuccessIds(uid: uid, day: day)
     if !alreadySignedToday.isEmpty {
       targets = targets.filter { !alreadySignedToday.contains($0) }
     }
@@ -39,54 +36,25 @@ extension TiebaBackgroundSync {
 
     let list = try await TiebaSignAPI.msign(forumIds: targets)
 
-    var success = 0
-    var fail = 0
-    var alreadySigned = 0
-    var exp = 0
-    var successIds = Set(alreadySignedToday)
-
-    for item in list {
-      let code = int(item["error_code"])
-      if code == alreadySignedErrorCode {
-        alreadySigned += 1
-        recordSignSuccess(item["forum_id"], in: &successIds)
-      } else if code == 0 {
-        success += 1
-        exp += int(item["exp"])
-        recordSignSuccess(item["forum_id"], in: &successIds)
-      } else {
-        fail += 1
-      }
-    }
-
-    saveAutoSignSuccessIds(uid: snapshot.uid, day: day, ids: Array(successIds))
+    guard uid == snapshot.uid, day == dayKey() else { return }
+    // 后台和手动入口展示相同的今日总数，不能把“本次新签 0 个”当作今天没有签到。
+    let outcomes = TiebaSignSummary.batchResults(list, requested: targets)
+    var summary = TiebaSignSummary(total: seen.count, targets: targets)
+    for (id, outcome) in outcomes { summary.record(outcome, for: id) }
+    let confirmed = Set(alreadySignedToday).union(summary.signedIDs)
+    saveAutoSignSuccessIds(uid: uid, day: day, ids: Array(confirmed))
     saveLastAutoSignSummary(
-      uid: snapshot.uid,
-      day: day,
-      success: success,
-      fail: fail,
-      alreadySigned: alreadySigned,
-      exp: exp
+      uid: uid, day: day, success: summary.newlySigned, fail: summary.failed,
+      alreadySigned: summary.signedIDs.count - summary.newlySigned, exp: summary.exp
     )
-
     if !list.isEmpty {
-      let body: String
-      if alreadySigned > 0 {
-        body = "成功签到 \(success) 个吧，已签到 \(alreadySigned) 个，失败 \(fail) 个，获得 \(exp) 经验"
-      } else {
-        body = "成功签到 \(success) 个吧，失败 \(fail) 个，获得 \(exp) 经验"
-      }
       sendNotification(
-        "一键签到完成", body, identifier: "sign_complete",
+        summary.title, summary.resultText, identifier: "sign_complete",
         silent: TiebaPreferenceSnapshot.bool("signSilent", default: false)
       )
     }
   }
 
-  private func recordSignSuccess(_ rawForumId: Any?, in ids: inout Set<String>) {
-    let forumId = string(rawForumId)
-    if !forumId.isEmpty { ids.insert(forumId) }
-  }
 
   // Auto-sign coordination state (day-scoped, uid-namespaced)
 

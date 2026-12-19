@@ -19,8 +19,8 @@ name: 05-settings-tabbar
     visible: "滑动时底栏"
     timeout: 15000
 - takeScreenshot: 05-1-home-and-nav
-# 选择器是「点右侧当前值弹菜单」：默认档显示「收起」。
-- tapOn: "收起"
+# 选中值与说明由同一行排版，点行标题即可展开。
+- tapOn: "滑动时底栏"
 - tapOn: "隐藏"
 - takeScreenshot: 05-2-picked-hide
 # 返回两层（子页 → 设置首页 → 我的）：从左边缘右滑（系统返回手势）。
@@ -63,7 +63,7 @@ name: 05-settings-tabbar
 - extendedWaitUntil:
     visible: "滑动时底栏"
     timeout: 15000
-- tapOn: "隐藏"
+- tapOn: "滑动时底栏"
 - tapOn: "收起"
 - takeScreenshot: 05-5-restored
 # 回到设置首页，滚到底拍一张（存储与高级、关于）。

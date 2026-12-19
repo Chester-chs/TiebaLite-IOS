@@ -389,11 +389,8 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
             // **只预取初始窗口**（可见 + 2 格，口径同 TiebaFeedRowView.extendStripLoadWindow）：
             // 展示侧已经改成懒加载，这里若仍预取全部 9 张，等于把省下的解码又做了一遍。
             // 网格没有横向滚动，stripPrefetchRange 会把 6 格全算进窗口，正好一次取完。
-            // 圆角必须与展示侧同值：展示侧（TiebaFeedRowView+Configure）网格/横滑带/单图
-            // 统一用 TiebaFeedRowLayout.cardMediaCornerRadius（扁平档 = mediaCornerRadius = 10，
-            // 卡片档 = 与外卡面同心）。旧值 grid=TiebaPostRowLayout.imageRadius、strip=0
-            // 都与展示侧不同 ⇒ 处理器不同 ⇒ 缓存键不同 ⇒ 这一趟预取白做。
-            let cellRadius = TiebaFeedRowLayout.cardMediaCornerRadius
+            // 预取与显示取同一行的圆角，页面单独采用卡片布局时也能命中缓存。
+            let cellRadius = row.geometry.surface.mediaCornerRadius
             for index in stripPrefetchRange(row) {
               let media = row.media[index]
               appendDisplay(
@@ -403,19 +400,14 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
               )
             }
           } else {
-            // 改前症状：这里调的是 fill 档 appendDisplay，而展示侧单图走 loadFitDisplay（fit 档）
-            // ⇒ 两键永不相等：预取整趟「下载→解码→fill 裁切→烘焙」白做，fill 位图还以展示永不
-            // 查询的键塞进内存缓存。旧注释自称「同参数 ⇒ 同缓存键」，与实现相反。
-            // 改后行为：单图支按 fit 档预取，尺寸取与展示侧**同一来源** row.bodyColumnWidth，
-            // 圆角同为展示侧的 TiebaFeedRowLayout.cardMediaCornerRadius（旧值 cardRadius 与
-            // 展示侧不一致 ⇒ 处理器/缓存键不一致 ⇒ 预取整趟白做）。
+            // 单图的宽度、圆角、裁切方式与展示侧 loadDisplay 保持一致。
             let columnWidth = row.bodyColumnWidth
             let height = row.singleMediaHeight ?? 0
             if let url = row.media.first?.url, height > 0 {
               appendDisplay(
                 url,
                 size: CGSize(width: columnWidth, height: height),
-                radius: TiebaFeedRowLayout.cardMediaCornerRadius,
+                radius: row.geometry.surface.mediaCornerRadius,
                 fit: false
               )
             } else {

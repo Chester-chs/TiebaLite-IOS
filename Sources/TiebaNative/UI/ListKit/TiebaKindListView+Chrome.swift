@@ -87,11 +87,14 @@ extension TiebaKindListContentView {
 
   /// [Alpha 混合] 按当前外观档重设容器底色与不透明声明（幂等，不触发测量）。
   func applyFlatSurface() {
-    let flat = TiebaListAppearance.isFlat
-    isOpaque = flat
-    backgroundColor = flat ? .systemBackground : .clear
-    collectionView.isOpaque = flat
-    collectionView.backgroundColor = flat ? .systemBackground : .clear
+    let opaque = usesGroupedBackground || TiebaListAppearance.isFlat
+    let color: UIColor = usesGroupedBackground
+      ? .systemGroupedBackground
+      : (opaque ? .systemBackground : .clear)
+    isOpaque = opaque
+    backgroundColor = color
+    collectionView.isOpaque = opaque
+    collectionView.backgroundColor = color
   }
 
   /// 外观档切换后：重刷容器与在屏行的不透明声明（行视图按 cell 内容层直接查找）。
@@ -99,9 +102,6 @@ extension TiebaKindListContentView {
     applyFlatSurface()
     for cell in collectionView.visibleCells {
       for case let row as TiebaFeedRowView in cell.contentView.subviews {
-        row.refreshFlatSurface()
-      }
-      for case let row as TiebaPostRowView in cell.contentView.subviews {
         row.refreshFlatSurface()
       }
     }

@@ -312,6 +312,8 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
   public var imageGridLayout: Bool
   public var cardContextMenu: Bool
   public var hideActions: Bool
+  /// 页面可指定卡片或扁平布局，nil 沿用全局列表外观。
+  public var useCardLayout: Bool?
 
   public init(
     hideMedia: Bool = false,
@@ -323,7 +325,8 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
     imageContextMenu: Bool = true,
     imageGridLayout: Bool = false,
     cardContextMenu: Bool = false,
-    hideActions: Bool = false
+    hideActions: Bool = false,
+    useCardLayout: Bool? = nil
   ) {
     self.hideMedia = hideMedia
     self.showIpLocation = showIpLocation
@@ -335,13 +338,15 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
     self.imageGridLayout = imageGridLayout
     self.cardContextMenu = cardContextMenu
     self.hideActions = hideActions
+    self.useCardLayout = useCardLayout
   }
 
   public static func current(
     closeMenuOptions: [String] = ["dislike", "block", "block-forum", "copy-title"],
     imageContextMenu: Bool = true,
     cardContextMenu: Bool = true,
-    hideActions: Bool = false
+    hideActions: Bool = false,
+    useCardLayout: Bool? = nil
   ) -> TiebaTypedFeedRowOptions {
     TiebaTypedFeedRowOptions(
       hideMedia: TiebaPreferenceSnapshot.bool("hideMedia", default: false),
@@ -353,7 +358,8 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
       imageContextMenu: imageContextMenu,
       imageGridLayout: TiebaPreferenceSnapshot.bool("imageGridLayout", default: false),
       cardContextMenu: cardContextMenu,
-      hideActions: hideActions
+      hideActions: hideActions,
+      useCardLayout: useCardLayout
     )
   }
 }
@@ -439,6 +445,12 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     mix(options.imageContextMenu ? 1 : 0)
     mix(options.cardContextMenu ? 1 : 0)
     mix(options.hideActions ? 1 : 0)
+    // 三种输入有各自的测量身份，避免不同页面复用相同帖子时套错宽度。
+    switch options.useCardLayout {
+    case .none: mix(0)
+    case .some(false): mix(1)
+    case .some(true): mix(2)
+    }
     mixStr(timeType)
     mixStr(highlightQuery)
     mix(searchCard ? 1 : 0)

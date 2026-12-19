@@ -7,17 +7,7 @@
 import UIKit
 import Nuke
 
-//
-// 2026-12-04 二次拆分（S3 千行拆分，1032 行 → 主文件 + 4 分片；逐字搬运，行为不变）：
-//   · TiebaPostRowPlan+Geometry.swift  LayoutContext + 阶段 1/2/3：基础几何、标题、作者行/徽章/meta/操作组
-//   · TiebaPostRowPlan+Text.swift      阶段 4/5/10：正文/屏蔽提示、父楼「展开全文」、楼中楼预览
-//   · TiebaPostRowPlan+Inline.swift    阶段 6/7/8/9：图片块、视频、语音、帖内投票卡
-//   · TiebaPostRowPlan+Actions.swift   阶段 12：hero→回复工具栏 + rowHeight
-// 原 905 行 init 改成「init 驱动 + 按原语句顺序调用的 mutating 阶段方法」：跨阶段局部量装进
-// extension 里的 LayoutContext（inout 传递，不新增实例存储），每个阶段开头从它拷成同名局部量、
-// 结尾写回，阶段体逐字保留 ⇒ 排版结果与原单片 init 完全一致。
-// 唯一的非搬运改动：新增 internal 的 LayoutContext 与 12 个阶段方法（跨文件 init 调用需要）。
-// 卡底 + 发丝线（阶段 11）留在主文件。
+// 基础几何、文字、媒体及工具栏分别在 +Geometry、+Text、+Inline、+Actions 里排版。
 
 struct TiebaPostRowPlanInputs {
   var containerWidth: CGFloat
@@ -34,7 +24,6 @@ struct TiebaPostRowPlanInputs {
   var contentText: NSAttributedString?
   var subPostTexts: [NSAttributedString?]
   var showsBlockedTip: Bool
-  var hairline: CGFloat
   var fontScale: Double
   var images: [TiebaThreadImage]
   var imagesHidden: Bool
@@ -46,7 +35,7 @@ struct TiebaPostRowPlanInputs {
   var toolbar: TiebaPostToolbarModel?
   /// 楼中楼页的父楼是否已展开全文（只在 role == .context 生效）。
   var contextExpanded = false
-  /// 子回复紧凑档（楼中楼页）：头像 30pt、内容列 56pt；帖子页回复仍走 36pt/64pt。
+  /// 楼中楼页子回复使用较小头像和较紧的上下内边距。
   var compactReply = false
 }
 
@@ -62,8 +51,6 @@ struct TiebaPostRowPlan {
   var rowHeight: CGFloat = 0
   var cardFrame: CGRect = .zero
   var titleFrame: CGRect?
-  /// 标题实际行盒（AX 下不能只用固定 titleLineHeight；字体行高更大）。
-  var titleLineHeight: CGFloat = 0
   var avatarFrame: CGRect = .zero
   var nameFrame: CGRect = .zero
   /// 作者名/metadata 在 AX 下允许换行；视图按这两个上限配置 UILabel。
@@ -111,8 +98,6 @@ struct TiebaPostRowPlan {
   var contextExpandFrame: CGRect?
   /// 父楼正文是否被行数上限截断（视图据此决定是否提供展开入口）。
   var contextTextTruncated = false
-  /// 楼层发丝线（reply 行底 1px；扁平档通栏 0…行宽，卡片档内缩到卡面）；hero/context 为 nil。
-  var hairlineFrame: CGRect?
   var toolbarFrame: CGRect?
   var toolbarTextFrame: CGRect?
   var toolbarSeeLzFrame: CGRect?
@@ -153,57 +138,17 @@ struct TiebaPostRowPlan {
     layoutInlineAudio(inputs, &state)
     layoutPollCard(inputs, &state)
     layoutSubPosts(inputs, &state)
-    layoutCardFrame(inputs, &state)
+    layoutCardFrame(state)
     layoutToolbar(inputs, &state)
   }
 
-  /// 阶段 11/12：卡底留白 + cardFrame + 回复发丝线（逐字搬运原件 init 原 885-921 行）。
-  mutating func layoutCardFrame(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
-    let role = state.role
-    let isReply = state.isReply
-    let isCardAppearance = state.isCardAppearance
-    let contentX = state.contentX
-    let cardW = state.cardW
-    let cardTop = state.cardTop
-    let heroInset = state.heroInset
-    let replyInset = state.replyInset
-    let y = state.y
-    let cardBottomPadding: CGFloat
-    switch role {
-    case .hero: cardBottomPadding = 18
-    case .context: cardBottomPadding = TiebaPostRowLayout.replyBottomPadding
-    case .reply:
-      cardBottomPadding = isCardAppearance
-        ? TiebaPostRowLayout.cardPadding
-        : (inputs.compactReply ? TiebaPostRowLayout.subReplyBottomPadding : TiebaPostRowLayout.replyBottomPadding)
-    }
-    let cardBottom = y + cardBottomPadding
+  /// 阶段 11/12：主帖、父楼、各条回复都用同一个边界计算。筛选工具栏留在卡外。
+  mutating func layoutCardFrame(_ state: LayoutContext) {
     cardFrame = CGRect(
-      x: role == .hero ? heroInset : (isReply && isCardAppearance ? TiebaPostRowLayout.cardMarginH : 0),
-      y: cardTop,
-      width: cardW,
-      height: max(cardBottom - cardTop, 0)
+      x: TiebaPostRowLayout.cardMarginH,
+      y: state.cardTop,
+      width: state.cardW,
+      height: max(state.y + state.paddingV - state.cardTop, 0)
     )
-
-    // 楼层发丝线（ROUND2 U2）：扁平档**通栏**（0 … 行宽），卡片档内缩到卡面左右
-    //（x = cardFrame.minX = cardMarginH，宽 = 卡宽）。旧版从 contentX 起画，右侧又留 16pt，
-    // 楼层边界像一条正文下划线；通栏后才是「楼层之间」的分隔。父楼（context）用色阶带
-    // 分层、不画；hero 也不画。
-    if isReply {
-      let line = inputs.hairline
-      // 楼中楼页的子回复（compactReply）保持「缩进发丝线」：从 56pt 内容列起、
-      // 右侧留 16pt，读完像同一段对话的续行边界；帖子页楼层则按 ROUND2 U2
-      // 走通栏（扁平档）/ 卡面内缩（卡片档），是真正的「楼层之间」。
-      let inset = !isCardAppearance && inputs.compactReply
-      hairlineFrame = CGRect(
-        x: inset ? contentX : cardFrame.minX,
-        y: max(cardFrame.maxY - line, cardFrame.minY),
-        width: max(
-          inset ? cardFrame.maxX - contentX - TiebaPostRowLayout.replyInset : cardFrame.width,
-          0
-        ),
-        height: line
-      )
-    }
   }
 }

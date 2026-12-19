@@ -23,8 +23,10 @@ extension TiebaFeedRowView {
       setNeedsLayout()
       return
     }
-    // 行宽变了（旋转/分屏）→ 图片下采样目标也变：按换行复位，重发图片。
-    if sameRow, model?.containerWidth != fetched.containerWidth {
+    // 页面外观、正文缩进或容器宽度变化都会改变图片的目标尺寸或圆角。
+    if sameRow, model?.containerWidth != fetched.containerWidth
+      || model?.bodyColumnWidth != fetched.bodyColumnWidth
+      || model?.geometry.surface != fetched.geometry.surface {
       sameRow = false
     }
     if sameRow {
@@ -117,7 +119,7 @@ extension TiebaFeedRowView {
     // frame 同源，见 TiebaRowMetrics.measure 的 exactHeight）。任一段为 nil 时画布
     // 仍回落旧行为（正确性不变，只是多一趟排版）。
     func add(_ attributed: NSAttributedString?, _ frame: CGRect?, naturalHeight: CGFloat? = nil) {
-      guard let attributed, attributed.length > 0, let rect = Self.cardRect(frame) else { return }
+      guard let attributed, attributed.length > 0, let rect = plan.cardRect(frame) else { return }
       runs.append(.init(attributed: attributed, frame: rect, naturalHeight: naturalHeight))
     }
     // 昵称 / IP：纯文本按当前色板着色（换主题即变）。
@@ -204,7 +206,7 @@ extension TiebaFeedRowView {
   /// 在途图片任务（configureMedia 的 isSameRow 判据）；换主题是低频操作，
   /// 不做逐视图增量改色的复杂度。
   func applyPalette() {
-    cardView.backgroundColor = TiebaListAppearance.isFlat ? .systemBackground : palette.card
+    cardView.backgroundColor = feedSurface.isFlat ? .systemBackground : palette.card
     cardView.layer.borderColor = palette.borderCard.resolvedColor(with: traitCollection).cgColor
     avatarInitialLabel.backgroundColor = palette.avatarFallback
     bannerHairline.backgroundColor = palette.borderCard
@@ -356,7 +358,7 @@ extension TiebaFeedRowView {
       }
       // 网格与横滑带统一 10pt 圆角（卡片档按同心圆 = 外圆角 − 卡内边距）。
       // 之前横滑带写死 0、网格用帖子页的 Radius.small，两套数字。
-      let cellRadius = TiebaFeedRowLayout.cardMediaCornerRadius
+      let cellRadius = model.geometry.surface.mediaCornerRadius
       for (index, item) in stripItems.enumerated() {
         guard index < shown else {
           item.isHidden = true
@@ -391,7 +393,7 @@ extension TiebaFeedRowView {
         media: media,
         isVideoPoster: model.showsVideoPoster,
         remainingCount: 0,
-        cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
+        cornerRadius: model.geometry.surface.mediaCornerRadius,
         contentMode: .scaleAspectFill,
         imageContextMenu: model.showsImageContextMenu,
         contextMenuIndex: 0,
@@ -406,7 +408,7 @@ extension TiebaFeedRowView {
           singleMediaView.loadDisplay(
             url: url,
             targetSize: CGSize(width: model.bodyColumnWidth, height: height),
-            cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
+            cornerRadius: model.geometry.surface.mediaCornerRadius,
             scale: scale
           )
         } else {
@@ -608,7 +610,7 @@ extension TiebaFeedRowView {
       stripItems[index].loadDisplay(
         url: media.url,
         targetSize: frames[index].size,
-        cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
+        cornerRadius: model.geometry.surface.mediaCornerRadius,
         scale: scale
       )
     }

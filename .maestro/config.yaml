@@ -20,3 +20,5 @@ executionOrder:
     - 10-glass-appearance
     - 11-my-settings
     - 12-switch-and-favorites
+    - 13-setting-labels
+    - 14-tab-layout

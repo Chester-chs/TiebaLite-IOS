@@ -15,6 +15,8 @@ import UIKit
 final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselectable, TiebaNativeScreen {
   private let headerView = TiebaMyHeaderView()
   private var canEditProfile = false
+  private var signObserver: UUID?
+  private var layoutObserver: TiebaPreferenceObservation?
 
   override var overview: Overview { .profile(canEdit: canEditProfile) }
   var screenPrefersLargeTitle: Bool { true }
@@ -68,6 +70,10 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
     headerView.onProfileTap = { [weak self] in self?.handleCardTap() }
     headerView.onStatTap = { [weak self] index in self?.handleStatTap(index) }
     headerView.onQuickActionTap = { [weak self] id in self?.handleQuickAction(id) }
+    layoutObserver = TiebaPreferenceChange.observe(key: TiebaTabLayout.key) { [weak self] in
+      self?.applyAccount(animateStats: false)
+      self?.reload()
+    }
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (self: Self, _: UITraitCollection) in
       self.applyDynamicType()
@@ -79,7 +85,21 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
     super.viewWillAppear(animated)
     TiebaUserAPI.refreshLoginSnapshot()
     reload(force: false)
+    if signObserver == nil {
+      signObserver = TiebaSignService.shared.addProgressObserver { [weak self] in
+        guard !TiebaSignService.shared.isSigning else { return }
+        self?.applyAccount(animateStats: false)
+      }
+    }
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if let signObserver {
+      TiebaSignService.shared.removeProgressObserver(signObserver)
+      self.signObserver = nil
+    }
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -274,8 +294,8 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
         tint: resolveColor("#FF9500")
       ),
     ]
-    // 有个人主页时直达主页的吧列表。游客原先与底栏完全相同，不再重复显示。
-    if hasProfile {
+    // 底栏隐藏关注页时，游客也能在这里找到原页面。
+    if hasProfile || TiebaTabLayout.saved.hidden.contains(.index) {
       actions.append(TiebaMyQuickAction(
         id: "forums",
         title: "关注的吧",
@@ -336,7 +356,9 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       TiebaNavigator.shared.navigate(.history())
     case "forums":
       let uid = TiebaUserAPI.uid
-      if TiebaUserAPI.isLoggedIn, !uid.isEmpty, account?.uid == uid {
+      if !TiebaTabLayout.saved.hidden.contains(.index),
+        TiebaUserAPI.isLoggedIn, !uid.isEmpty, account?.uid == uid
+      {
         TiebaNavigator.shared.navigate(.user(uid: uid, tab: "forums"))
       } else {
         TiebaNavigator.shared.navigate(.index)

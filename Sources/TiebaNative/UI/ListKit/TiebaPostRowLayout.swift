@@ -7,51 +7,25 @@ import UIKit
 import Nuke
 
 enum TiebaPostRowLayout {
-  /// 卡面几何**由外观档给**（TiebaListAppearance）：卡片档 = 左右 10 / 上下 4 / 圆角 16，
-  /// 扁平档 = 全 0（通栏、行间只靠发际线）。
-  ///
-  /// 卡片档的 10 来自用户 2026-09-19"帖子卡片与屏幕两边的距离太大"（16 收紧到 10）。
-  /// 这个值同时是已知主贴占位卡的边距（TiebaThreadKnownPostView 引它），两边**同源**
-  /// 才不会在首包落地换卡时横向跳一次 —— 所以这里不再各写各的常量，只做转发。
-  static var cardMarginH: CGFloat { TiebaListAppearance.cardMarginH }
-  static var cardMarginV: CGFloat { TiebaListAppearance.cardMarginV }
-  static let cardPadding: CGFloat = TiebaListAppearance.cardPadding
-  static var cardRadius: CGFloat { TiebaListAppearance.cardRadius }
-  static let avatarSide: CGFloat = 36
-  static let avatarSideMain: CGFloat = 40
-  /// 楼中楼页子回复的头像边长：比父楼摘要（36pt）小一档，形成天然主次差；
-  /// 内容列随之上收到 56pt（16 + 30 + 10），单屏能多装 25% 子回复。
-  static let subReplyAvatarSide: CGFloat = 30
-  /// 子回复之间的净间距 8pt（ROUND2 U2）：上下各半（4 + 4），
-  /// 楼层发丝线正好落在两行内容中间，父楼/子回复形成「松 → 紧」的层级节奏。
-  /// 只在 `compactReply == true`（楼中楼页子回复）时生效；帖子页回复仍走 12 + 12。
-  static let subReplySpacing: CGFloat = 8
-  static let subReplyTopPadding: CGFloat = subReplySpacing / 2
-  static let subReplyBottomPadding: CGFloat = subReplySpacing / 2
+  /// 帖内固定使用分组卡片。边距计入行高，独立于首页/吧列表的外观偏好。
+  static let cardMarginH: CGFloat = 10
+  static let cardMarginV: CGFloat = TiebaDesignSystem.Space.xs
+  static let cardPadding: CGFloat = 12
+  static let cardRadius: CGFloat = TiebaDesignSystem.Radius.card
+  static let heroPaddingV: CGFloat = TiebaDesignSystem.Space.m
+  static let avatarSideMain: CGFloat = 36
+  static let avatarSide: CGFloat = 32
+  static let subReplyAvatarSide: CGFloat = 28
   static let avatarGap: CGFloat = 10
-  /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的 `isCardAppearance = false`）。
-  /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
-  /// 都必须读这里，否则首包落地会横移/换形状。
-  static let replyInset: CGFloat = 16
-  /// 楼层节奏（E 队 2026-12 收紧）：上 12 / 下 12，比旧版 14/20 每楼省 10pt；
-  /// 楼层之间的归属改由 1px 发际线（contentX…宽度-16）交代，不再靠大片白空。
-  static let replyTopPadding: CGFloat = 12
-  static let replyBottomPadding: CGFloat = 12
+  /// 子回复上下各留 8pt，28pt 头像加上命中扩展后仍在卡片内。
+  static let subReplyPadding: CGFloat = TiebaDesignSystem.Space.s
   static let nameRowGap: CGFloat = 3
   static let authorBottom: CGFloat = 12
-  static let levelGap: CGFloat = 6
+  static let levelGap: CGFloat = 5
   static let actionGap: CGFloat = 12
   static let mediaGap: CGFloat = 12
-  /// 媒体统一圆角（ROUND2 U2：与 `TiebaFeedRowLayout.mediaCornerRadius` 同口径）。
-  /// 扁平档（帖子页楼层行恒扁平）= 通栏 media 档 10pt；卡片档与卡面同心
-  ///（外圆角 − 卡内边距）。**不能写成 `static let`**：外观档运行期可切换，
-  /// 旧值会在切档后残留，所以和 feed 行一样按 `TiebaListAppearance.isFlat` 现算。
-  static let mediaCornerRadius: CGFloat = TiebaDesignSystem.Radius.media
-  static var imageRadius: CGFloat {
-    TiebaListAppearance.isFlat
-      ? mediaCornerRadius
-      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPadding)
-  }
+  /// 预取、实际解码和显示使用同一圆角，帖内图片不跟随信息流换档。
+  static let imageRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let stripHeight: CGFloat = 160
   static let stripSpacing: CGFloat = 6
   static let longImageHeight: CGFloat = 300
@@ -84,41 +58,33 @@ enum TiebaPostRowLayout {
   // 而卡内作者名/时间/徽标/操作栏同属这张卡，跟着正文级一起缩放才不会出现
   // "字大了但名字还是小字"的断层。入口统一走 TiebaSimpleText.bodyFont。
   //
-  // 2026 标题字号需求：主贴标题是**独立档**，只从 Snapshot.titleScale 缩放，
-  // 不再读 bodyScale。默认 22pt（titleScale = 1）、行高 28pt；14…34pt 滑杆
-  // 只改标题，正文/回复/楼中楼的 fontSize/lineHeight 仍只读 fontScale。
-  static var nameFont: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
-  static var nameFontMain: UIFont { TiebaSimpleText.bodyFont(size: 16, weight: .semibold) }
+  static var nameFont: UIFont { TiebaSimpleText.bodyFont(size: 14, weight: .semibold) }
+  static var nameFontMain: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
 
-  /// 主贴标题字体。与已知主贴占位卡 knownTitle 共用同一函数，首包落地换卡时
-  /// 标题字号/行盒原地接管；首参 scale 来自 TiebaPostPreferences.titleScaleClamped。
+  /// 只读独立的帖子标题字号，真实标题与设置页实时预览共用。
   static func titleFont(scale: CGFloat) -> UIFont {
     TiebaSimpleText.scaledFont(
       size: CGFloat(TiebaTypography.titleReferenceSize),
-      weight: .medium,
+      weight: .semibold,
       scale: max(scale, 0.1)
     )
   }
-  /// 读全局快照的便捷入口（占位卡等没有 TiebaPostPreferences 的调用点）。
-  static var titleFont: UIFont { titleFont(scale: TiebaTypography.titleScale()) }
-
-  /// 标题行盒基准：默认 22pt 字对应 28pt 行高。**只乘 titleScale** —— 行高不
-  /// 跟着字长会让大字多行标题互相压；但乘错成 bodyScale 又会让正文滑杆越权。
-  static let titleLineHeightBase: CGFloat = 28
+  /// 默认 24pt 字、31pt 行高。模型还会用实际字体行高兜住辅助功能大字号。
+  static let titleLineHeightBase: CGFloat = 31
   static func titleLineHeight(scale: CGFloat) -> CGFloat {
     ceil(titleLineHeightBase * max(scale, 0.1))
   }
   static var titleLineHeight: CGFloat { titleLineHeight(scale: TiebaTypography.titleScale()) }
-  /// 正文摘要行盒（基准 22pt，与 TiebaPostRowPlan 的 22×textScale 同源）。
+  /// 正文摘要行盒（基准 26pt，与 TiebaPostRowPlan 的 26×textScale 同源）。
   /// 注意：这是**正文级**，标题字号滑杆不能影响它。
   static var abstractLineHeight: CGFloat { ceil(26 * TiebaTypography.bodyScale()) }
   /// 标题**不限行**（0 = 不截断）：用户 2026-09-17 报"长标题被截断、显示不全"。
-  /// 占位卡（TiebaThreadKnownPostView）的行数必须与这里一致，换卡才不跳。
   static let titleLineLimit = 0
-  static var metaFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .regular) }
-  static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .bold) }
-  /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
-  static let badgeRadius: CGFloat = 6
+  static var metaFont: UIFont { TiebaSimpleText.bodyFont(size: 12, weight: .regular) }
+  static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 10, weight: .semibold) }
+  static let badgePaddingX: CGFloat = 4
+  static let badgePaddingY: CGFloat = 2
+  static let badgeRadius: CGFloat = TiebaDesignSystem.Radius.micro
   /// 徽标描边令牌（ROUND2 U2）：等级/楼主/高赞共用 1 物理像素、同色 32% 描边，
   /// 与 badgeRadius 一起构成唯一一套「圆角 + 描边」口径。只在填充色外面**加一条线**，
   /// 不再叠第二层外框（去掉「方框套方框」）。
@@ -127,7 +93,7 @@ enum TiebaPostRowLayout {
   static func badgeBorderColor(_ tint: UIColor) -> UIColor {
     tint.withAlphaComponent(badgeBorderAlpha)
   }
-  static var lzFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .semibold) }
+  static var lzFont: UIFont { badgeFont }
   /// 楼层号（「#3」）在 E4 里从灰底小方框改成纯文本：等宽数字 + 12pt + tertiaryLabel，
   /// 宽高都按文本自身算，不再预留胶囊内边距。
   static var floorFont: UIFont {

@@ -7,9 +7,10 @@ extension TiebaFeedRowView {
   /// 卡片档 = palette.card 卡面 + 1 物理像素描边，无 hairline。
   /// 只在布局/主题切换时算一次，不进入滚动逐帧逻辑。
   func updateFeedSurfaceAppearance() {
-    let flat = TiebaListAppearance.isFlat
+    let surface = feedSurface
+    let flat = surface.isFlat
     let scale = max(traitCollection.displayScale, 1)
-    cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
+    cardView.layer.cornerRadius = surface.radius
     if flat {
       cardView.backgroundColor = .systemBackground
       cardView.layer.borderWidth = 0
@@ -20,17 +21,19 @@ extension TiebaFeedRowView {
       // iOS 27 卡片档：高质感白底 + 极细描边 + shadowPath 烘焙柔和阴影（仅布局期更新一次，不逐帧重算）。
       TiebaGlassContainerView.applyTactileSurface(
         to: cardView,
-        cornerRadius: TiebaFeedRowLayout.cardRadius,
+        cornerRadius: surface.radius,
         elevation: .card,
         traits: traitCollection
       )
+      // 与文字位图的不透明底色保持一致，深色模式下不会露出矩形色块。
+      cardView.backgroundColor = palette.card
     }
     rowHairline.backgroundColor = palette.separator
     let hairlineVisible = flat && isCollapsing == false && model != nil
     rowHairline.isHidden = hairlineVisible == false
     guard hairlineVisible else { return }
     let thickness = 1 / scale
-    let inset = TiebaFeedRowLayout.cardMarginH + TiebaFeedRowLayout.cardPaddingX
+    let inset = surface.marginH + surface.paddingX
     rowHairline.frame = CGRect(
       x: inset,
       y: bounds.height - thickness,
@@ -59,10 +62,12 @@ extension TiebaFeedRowView {
     )
     if placedToken == token { return }
     placedToken = token
-    updateFeedSurfaceAppearance()
-    updateAccessibilityElements()
     // 帧计划在测量期已算好（模型不可变），布局期只摆 frame。
     let plan = model.plan
+    // 在应用卡面阴影前落定 bounds，避免拿到上一行的 shadowPath。
+    if !model.isTopBanner { cardView.frame = plan.cardFrame }
+    updateFeedSurfaceAppearance()
+    updateAccessibilityElements()
 
     if model.isTopBanner {
       bannerView.frame = plan.cardFrame
@@ -80,13 +85,6 @@ extension TiebaFeedRowView {
       return
     }
 
-    cardView.frame = plan.cardFrame
-    if !TiebaListAppearance.isFlat, cardView.bounds.width > 1, cardView.bounds.height > 1 {
-      cardView.layer.shadowPath = UIBezierPath(
-        roundedRect: cardView.bounds,
-        cornerRadius: TiebaFeedRowLayout.cardRadius
-      ).cgPath
-    }
     // P0-2（perf.txt 第 30 行）：画布**只覆盖文字区**（头像右侧的昵称/元信息/标题/摘要/
     // 引用帖三段），不再铺满整卡。旧实现 `cardView.bounds` 把最高 420pt 的媒体区与底部
     // 操作栏也包进同一张透明位图：390pt 宽 @3x 单卡 8.42MB，直接超过 Store 的 8MB 单条
@@ -113,7 +111,7 @@ extension TiebaFeedRowView {
     avatarView.frame = avatarContainer.bounds
     place(menuButton, plan.menuButtonFrame)
 
-    if let mediaFrame = Self.cardRect(plan.mediaFrame) {
+    if let mediaFrame = plan.cardRect(plan.mediaFrame) {
       singleMediaView.frame = mediaFrame
       stripScrollView.frame = mediaFrame
       stripScrollView.contentSize = CGSize(width: plan.mediaContentWidth, height: mediaFrame.height)
@@ -175,7 +173,7 @@ extension TiebaFeedRowView {
         break
       }
       let button = plan.actionButtonFrames[index]
-      item.frame = Self.cardRect(button) ?? .zero
+      item.frame = plan.cardRect(button) ?? .zero
       let icon = plan.actionIconFrames[index]
       let label = plan.actionLabelFrames[index]
       item.layout(
@@ -188,7 +186,7 @@ extension TiebaFeedRowView {
     // 优先查 TiebaFeedBitmapStore，命中即 0ms 贴图、完全跳过 makeRuns。
     let canvasOpaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
+      : (model.geometry.surface.isFlat ? .systemBackground : palette.card)
     textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) { [self] in
       let rawRuns = Self.makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
       guard !rawRuns.isEmpty else { return [] }
@@ -220,7 +218,7 @@ extension TiebaFeedRowView {
     let plan = model.plan
     var union: CGRect?
     func include(_ frame: CGRect?, when present: Bool) {
-      guard present, let rect = Self.cardRect(frame) else { return }
+      guard present, let rect = plan.cardRect(frame) else { return }
       union = union.map { $0.union(rect) } ?? rect
     }
     include(plan.displayNameFrame, when: !model.displayName.isEmpty)
@@ -331,7 +329,7 @@ extension TiebaFeedRowView {
     let quoteVisible = isQuoteVisible(model: model)
     let opaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
+      : (model.geometry.surface.isFlat ? .systemBackground : palette.card)
     return TiebaFeedBitmapJob(
       key: key,
       runs: canvas.runs,
@@ -340,16 +338,6 @@ extension TiebaFeedRowView {
       opaque: opaqueBg != nil,
       backgroundColor: opaqueBg,
       epoch: epoch
-    )
-  }
-
-  /// 行坐标 → 卡片坐标。static：静态 makeRuns 也要做这条换算（预取路径没有视图实例），
-  /// 换算只有这一处定义，免得两处各写一遍偏移量。
-  static func cardRect(_ rect: CGRect?) -> CGRect? {
-    guard let rect else { return nil }
-    return rect.offsetBy(
-      dx: -TiebaFeedRowLayout.cardMarginH,
-      dy: -TiebaFeedRowLayout.cardMarginV
     )
   }
 
@@ -451,7 +439,7 @@ extension TiebaFeedRowView {
   }
 
   private func place(_ view: UIView, _ rect: CGRect?) {
-    view.frame = Self.cardRect(rect) ?? .zero
+    view.frame = model?.plan.cardRect(rect) ?? .zero
   }
 
   private func placeBanner(_ view: UIView, _ rect: CGRect?, in bannerFrame: CGRect) {

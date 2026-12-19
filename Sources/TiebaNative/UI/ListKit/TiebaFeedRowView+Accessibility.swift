@@ -174,8 +174,9 @@ extension TiebaFeedRowView {
     to elements: inout [UIAccessibilityElement]
   ) {
     guard model.showsActions else { return }
-    let count = min(plan.actionButtonFrames.count, min(actionItems.count, 3))
-    for index in 0..<count where actionItems[index].isHidden == false {
+    for index in TiebaFeedRowLayout.actionDisplayOrder {
+      guard plan.actionButtonFrames.indices.contains(index), actionItems.indices.contains(index),
+        !actionItems[index].isHidden else { continue }
       guard let element = makeTapAccessibilityElement(
         label: actionAccessibilityLabel(index: index, model: model),
         frame: plan.actionButtonFrames[index],
@@ -191,10 +192,10 @@ extension TiebaFeedRowView {
     case 0:
       return model.replyText.isEmpty ? "回复" : "回复，\(model.replyText)"
     case 1:
-      return model.shareText.isEmpty ? "分享" : "分享，\(model.shareText)"
+      return model.shareText.isEmpty || model.shareText == "分享" ? "分享" : "分享，\(model.shareText)"
     case 2:
       let action = model.isLiked ? "取消点赞" : "点赞"
-      return model.likeText.isEmpty ? action : "\(action)，\(model.likeText)"
+      return model.likeText.isEmpty || model.likeText == "赞" ? action : "\(action)，\(model.likeText)"
     default:
       return "操作"
     }
