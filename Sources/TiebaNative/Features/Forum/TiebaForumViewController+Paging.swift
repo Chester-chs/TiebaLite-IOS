@@ -24,6 +24,7 @@ extension TiebaForumViewController {
     // 板块数由服务端决定（可能 1~3）：越界下标不崩，落回 0 号板块的空壳。
     let index = boards.indices.contains(index) ? index : 0
     let view = TiebaForumBoardListView(boardIndex: index)
+    view.accessibilityElementsHidden = index != currentTab
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
     view.content.entranceAnimationEnabled =

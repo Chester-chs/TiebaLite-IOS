@@ -30,6 +30,13 @@ name: 01-home-feed
 - takeScreenshot: 01-3-hot
 - tapOn: "推荐"
 - takeScreenshot: 01-4-back-to-recommend
+# 网络确实超时时，点击错误页自身的重试按钮。重试可以再次失败，不能要求外部服务永远可用。
+- runFlow:
+    when:
+      visible: "重试"
+    commands:
+      - tapOn: "重试"
+      - takeScreenshot: 01-4a-after-retry
 # 未登录时选择关注动态，继续显示原来的系统推荐，不重复拉取另一份推荐。
 - longPressOn: "推荐"
 - assertVisible: "关注的吧动态"

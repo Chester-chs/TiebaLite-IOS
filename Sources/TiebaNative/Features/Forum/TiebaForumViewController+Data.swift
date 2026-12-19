@@ -158,6 +158,11 @@ extension TiebaForumViewController {
     guard boards.indices.contains(tab), buckets.indices.contains(tab),
       let list = boardLists[tab]
     else { return }
+    // 离屏请求继续完成，但不在下一页背后挂空态。切回时按最新状态重新显示。
+    guard tab == currentTab else {
+      list.hideListState()
+      return
+    }
     let bucketIsEmpty = buckets[tab].isEmpty
     if bucketIsEmpty, inFlightLoads[tab]?.key.page == 1 {
       list.showLoadingState()
@@ -171,7 +176,7 @@ extension TiebaForumViewController {
       return
     }
     // 可看行只能按当前板块算（makeTypedInputs 只认 currentTab）；后台板块切过来时会再算一次。
-    guard tab == currentTab, loadedBoards.contains(tab), makeTypedInputs().isEmpty else {
+    guard loadedBoards.contains(tab), makeTypedInputs().isEmpty else {
       list.hideListState()
       return
     }

@@ -42,7 +42,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 本板块的加载 / 空 / 错提示。分页就绪后吧页不再用全屏状态页（会盖住吧头和板块栏），
   /// 而列表一条都没有时连页脚（转圈、重试）都不显示 —— 不挂这一层，首屏加载中、拿不到帖子、
   /// 加载失败三种情况看上去都是同一片空白，也没有重试入口。贴顶放，不随列表滚动。
-  private var listState: (key: String, overlay: UIContentUnavailableView)?
+  private var listState: (key: String, overlay: UIView)?
 
   init(boardIndex: Int) {
     self.boardIndex = boardIndex
@@ -92,13 +92,17 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 每次发布行都会重算提示，重设同一份配置会让转圈重新开始、按钮闪一下。
   func showListState(_ configuration: UIContentUnavailableConfiguration, key: String) {
     guard listState?.key != key else { return }
+    showOverlay(UIContentUnavailableView(configuration: configuration), key: key)
+  }
+
+  /// 首屏只提供一个可读的「正在加载」。空态、错误态仍用系统视图，保留重试按钮。
+  func showLoadingState() {
+    guard listState?.key != "loading" else { return }
+    showOverlay(TiebaForumLoadingView(frame: .zero), key: "loading")
+  }
+
+  private func showOverlay(_ overlay: UIView, key: String) {
     removeStateOverlay()
-    let overlay = UIContentUnavailableView(configuration: configuration)
-    if key == "loading" {
-      // 转圈与文字只读一次。空白和错误提示按系统默认逐项读，保留重试按钮。
-      overlay.isAccessibilityElement = true
-      overlay.accessibilityLabel = configuration.text
-    }
     overlay.translatesAutoresizingMaskIntoConstraints = false
     addSubview(overlay)
     NSLayoutConstraint.activate([
@@ -108,28 +112,24 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       overlay.heightAnchor.constraint(equalToConstant: 280),
     ])
     listState = (key, overlay)
-    if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
-  }
-
-  /// 首屏在拉、列表还一条没有时的转圈。
-  func showLoadingState() {
-    var configuration = UIContentUnavailableConfiguration.loading()
-    configuration.text = "正在加载"
-    showListState(configuration, key: "loading")
+    notifyStateChange()
   }
 
   func hideListState() {
     guard listState != nil else { return }
     removeStateOverlay()
-    if window != nil { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
+    notifyStateChange()
+  }
+
+  private func notifyStateChange() {
+    guard window != nil, !accessibilityElementsHidden else { return }
+    UIAccessibility.post(notification: .layoutChanged, argument: nil)
   }
 
   private func removeStateOverlay() {
     guard let overlay = listState?.overlay else { return }
-    // 分页器的外层单元格可能仍持有旧读屏节点。先撤掉可访问内容，再卸下提示并释放。
+    (overlay as? TiebaForumLoadingView)?.stop()
     overlay.accessibilityElementsHidden = true
-    overlay.accessibilityLabel = nil
-    overlay.isAccessibilityElement = false
     overlay.isHidden = true
     overlay.removeFromSuperview()
     listState = nil
@@ -177,4 +177,46 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   func listWillDisappear() {}
 
   func listDidDisappear() {}
+}
+
+/// 分页器外层表格可能保留系统占位视图的转圈和标签。用自己持有的两个控件，
+/// 在撤下前清空它们的内容，避免读屏同时报出加载提示和已经显示的帖子。
+private final class TiebaForumLoadingView: UIView {
+  private let spinner = UIActivityIndicatorView(style: .large)
+  private let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    spinner.isAccessibilityElement = false
+    label.text = "正在加载"
+    label.font = .preferredFont(forTextStyle: .body)
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = .secondaryLabel
+    label.numberOfLines = 0
+    label.textAlignment = .center
+    label.isAccessibilityElement = true
+    let stack = UIStackView(arrangedSubviews: [spinner, label])
+    stack.axis = .vertical
+    stack.alignment = .center
+    stack.spacing = 12
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      stack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+    ])
+    spinner.startAnimating()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func stop() {
+    spinner.stopAnimating()
+    label.isAccessibilityElement = false
+    label.accessibilityLabel = nil
+    label.text = nil
+  }
 }

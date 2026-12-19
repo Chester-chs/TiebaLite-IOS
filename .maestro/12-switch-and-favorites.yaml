@@ -66,6 +66,9 @@ name: 12-switch-and-favorites
       - extendedWaitUntil:
           notVisible: "正在加载"
           timeout: 60000
+      - assertVisible:
+          id: "forum-board-1"
+          selected: true
       - takeScreenshot: 12-4-forum-second
       - tapOn:
           id: "forum-board-0"
@@ -74,4 +77,5 @@ name: 12-switch-and-favorites
           timeout: 60000
       - assertVisible:
           id: "forum-board-0"
+          selected: true
       - takeScreenshot: 12-5-forum-return

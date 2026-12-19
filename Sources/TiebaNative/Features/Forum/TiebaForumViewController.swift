@@ -32,7 +32,14 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var buckets: [[TiebaTypedFeedItem]] = [[], [], []]
   var pages = [1, 1, 1]
   var hasMores = [true, true, true]
-  var currentTab = 0
+  var currentTab = 0 {
+    didSet {
+      guard oldValue != currentTab else { return }
+      boardLists[oldValue]?.accessibilityElementsHidden = true
+      boardLists[oldValue]?.hideListState()
+      boardLists[currentTab]?.accessibilityElementsHidden = false
+    }
+  }
 
   // ── F-A：服务端板块 + JXPagingView（吧头 + 吸顶板块栏 + 左右分页）──
   /// 当前生效的板块序（首屏由 frs/page.nav_tab_info 解析；无 navTab 时回退三档）。
