@@ -79,10 +79,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
   var prefToken: TiebaPreferenceObservation?
   var appearanceToken: TiebaPreferenceObservation?
-  /// 推荐流单独默认使用卡片。保留用户主动选过的扁平风格，不改变吧页、搜索等列表。
-  var usesFeedCards: Bool {
-    TiebaPreferenceSnapshot.string(TiebaListAppearance.key) != TiebaListAppearance.Style.flat.rawValue
-  }
+  var usesFeedCards: Bool { TiebaListAppearance.usesFeedCards }
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 

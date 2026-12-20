@@ -175,7 +175,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
             id: TiebaListAppearance.key,
             kind: .picker,
             title: "设计风格",
-            subtitle: "推荐流默认用卡片。选择后统一调整列表风格，帖内楼层保留独立卡片。",
+            subtitle: "首页推荐和吧内帖子默认用卡片。选择扁平后改为通栏，帖内楼层保留独立卡片。",
             icon: "rectangle.split.1x2",
             value: Self.selectedListAppearance,
             options: options(

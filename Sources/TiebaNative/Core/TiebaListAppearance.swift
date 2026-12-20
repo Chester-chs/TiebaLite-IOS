@@ -37,7 +37,7 @@ nonisolated enum TiebaListAppearance {
     }
   }
 
-  /// 通用列表默认扁平。未指定偏好时推荐流单独使用卡片，帖内楼层始终独立成卡。
+  /// 通用列表默认扁平。推荐流与吧内帖子默认使用卡片，帖内楼层始终独立成卡。
   static let defaultStyle: Style = .flat
 
   private struct State {
@@ -56,6 +56,11 @@ nonisolated enum TiebaListAppearance {
   }
 
   static var isFlat: Bool { style() == .flat }
+
+  /// 首页和吧内共用同一档位，只有明确选择扁平风格才取消卡片。
+  static var usesFeedCards: Bool {
+    TiebaPreferenceSnapshot.string(key) != Style.flat.rawValue
+  }
 
   /// 外观档世代：任何一次档位变化 +1（首次解析 nil → .flat 也算一次变化，
   /// 所以任何人取到的 generation 都不是 0；卡片 ↔ 扁平切换必定换号）。

@@ -213,22 +213,31 @@ extension TiebaForumViewController {
   }
 
   func applyPalette() {
-    // 去灰：页面/内容面统一回系统背景，主题色只留给可操作控件与小型状态点。
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    let cards = TiebaListAppearance.usesFeedCards
+    if cards != usesFeedCards {
+      usesFeedCards = cards
+      boardsNeedingLayout.formUnion(loadedBoards)
+      rowCache = nil
+    }
+    view.backgroundColor = feedBackgroundColor
+    stateView.skeletonVariant = cards ? .feedCard : .thread
     var palette = TiebaChromePalette.listPalette()
-    palette.base.card = TiebaAccessibleColors.elevatedSurface
+    palette.base.card = cards ? .secondarySystemGroupedBackground : TiebaAccessibleColors.elevatedSurface
     palette.base.chip = .secondarySystemFill
     palette.base.onChip = TiebaAccessibleColors.metadata
     currentPalette = palette
-    for board in boardLists.values { board.content.palette = palette }
+    for board in boardLists.values {
+      board.content.usesGroupedBackground = cards
+      board.content.palette = palette
+    }
     pagingHeader?.applyPalette(palette)
     boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
     if pagingBuilt {
-      pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
-      pagingView.backgroundColor = TiebaListAppearance.pageBackground
-      pagingBandBackdrop?.backgroundColor = TiebaListAppearance.pageBackground
+      pagingView.mainTableView.backgroundColor = feedBackgroundColor
+      pagingView.backgroundColor = feedBackgroundColor
+      pagingBandBackdrop?.backgroundColor = feedBackgroundColor
     }
     stateHeader?.applyPalette(palette)
   }

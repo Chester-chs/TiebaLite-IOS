@@ -26,6 +26,7 @@ extension TiebaForumViewController {
     let view = TiebaForumBoardListView(boardIndex: index)
     view.accessibilityElementsHidden = index != currentTab
     view.content.horizontalInset = 0
+    view.content.usesGroupedBackground = usesFeedCards
     view.content.palette = currentPalette
     view.content.entranceAnimationEnabled =
       TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
@@ -102,6 +103,7 @@ extension TiebaForumViewController {
     loadedBoards.removeAll()
     drivers.removeAll()
     boardLists.removeAll()
+    boardsNeedingLayout.removeAll()
     currentTab = 0
     boardsBar.setBoards(newBoards.map(\.title))
   }
@@ -139,12 +141,12 @@ extension TiebaForumViewController {
     // 保持可交互：被盖住的关注/签到不能被「隐形地」点到。
     // 以后谁把 pagingView 提到最前，或让列表内容通栏穿到栏下面，必须同时拿掉这一层。
     let backdrop = UIView()
-    backdrop.backgroundColor = TiebaListAppearance.pageBackground
+    backdrop.backgroundColor = feedBackgroundColor
     backdrop.isUserInteractionEnabled = true
     view.insertSubview(backdrop, aboveSubview: pagingView)
     pagingBandBackdrop = backdrop
-    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
-    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    pagingView.mainTableView.backgroundColor = feedBackgroundColor
+    pagingView.backgroundColor = feedBackgroundColor
     pagingView.mainTableView.showsVerticalScrollIndicator = false
     // 吸顶栏回调：底部胶囊点按 → 程序化切页（与横滑共用同一入口）。
     boardsBar.onSelect = { [weak self] index in
@@ -243,7 +245,9 @@ extension TiebaForumViewController {
   }
 
   func loadBoardIfNeeded(_ index: Int) {
-    guard index == currentTab, boards.indices.contains(index), inFlightLoads[index] == nil else { return }
+    guard index == currentTab, boards.indices.contains(index) else { return }
+    if boardsNeedingLayout.contains(index) { publish(fresh: true) }
+    guard inFlightLoads[index] == nil else { return }
     if var pending = pendingBoardPages.removeValue(forKey: index),
       pending.key == loadKey(tab: index, page: pending.key.page)
     {

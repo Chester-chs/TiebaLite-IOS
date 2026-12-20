@@ -61,6 +61,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 盖住状态栏 + 导航栏那条带的页面底色层（见 installPaging）。
   var pagingBandBackdrop: UIView?
   var boardLists: [Int: TiebaForumBoardListView] = [:]
+  var usesFeedCards = TiebaListAppearance.usesFeedCards
+  var feedBackgroundColor: UIColor { usesFeedCards ? .systemGroupedBackground : .systemBackground }
+  /// 已显示过的其他板块在下次切入时更新行几何，避免一次重排全部列表。
+  var boardsNeedingLayout: Set<Int> = []
   var currentPalette = TiebaChromePalette.listPalette()
   /// mainTableView.contentInset 只归 JX 写（它按吸顶状态在 0 / pinSectionHeaderVerticalOffset
   /// 之间切换），本页任何地方都不要再写它。
@@ -126,7 +130,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
     applyPalette()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -146,10 +149,11 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout",
+      "hideMedia", "showIpLocation", "imageGridLayout", TiebaListAppearance.key,
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
     ]) { [weak self] in
       guard let self else { return }
+      if self.usesFeedCards != TiebaListAppearance.usesFeedCards { self.applyPalette() }
       // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。
       self.updateHeader()
       guard self.pagingBuilt else { return }
@@ -158,8 +162,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    // 吧页骨架：thread 卡片（旧实现同款：6 行、thread 变体）
-    stateView.skeletonVariant = .thread
+    // 骨架的外观和板块列表由 applyPalette 一起设置。
     stateView.skeletonCount = 6
     stateView.onButtonPress = { [weak self] _ in self?.load(tab: self?.currentTab ?? 0, page: 1) }
     // 改前症状：加载态骨架从 view 顶边（y=0）起画，被状态栏+玻璃导航栏压住上沿；

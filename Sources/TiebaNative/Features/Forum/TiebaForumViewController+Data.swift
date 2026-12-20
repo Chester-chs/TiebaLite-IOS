@@ -256,7 +256,7 @@ extension TiebaForumViewController {
   /// 行派发的输入版本串（偏好/屏蔽表/字号/网格开关都会让它变）。
   func rowVersionString() -> String {
     let options = TiebaTypedFeedRowOptions.current(closeMenuOptions: ["dislike", "block"])
-    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)|\(TiebaQualityFilter.revision())"
+    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)|\(TiebaQualityFilter.revision())|\(usesFeedCards)"
   }
 
   func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
@@ -265,7 +265,8 @@ extension TiebaForumViewController {
     let options = TiebaTypedFeedRowOptions.current(
       closeMenuOptions: ["dislike", "block"],
       imageContextMenu: true,
-      cardContextMenu: true
+      cardContextMenu: true,
+      useCardLayout: usesFeedCards
     )
     let blockFilter = TiebaPostBlockFilter.load()
     // 「应用到吧内列表」打开时才按质量门槛过滤；屏蔽的吧不在吧内生效（进了这个吧就是想看它）。
@@ -304,6 +305,7 @@ extension TiebaForumViewController {
   }
 
   func publish(fresh: Bool) {
+    boardsNeedingLayout.remove(currentTab)
     let inputs = makeTypedInputs()
     driver(for: currentTab).publishTypedFeed(fresh: fresh) { inputs }
     // 行集合变了（新数据、屏蔽/不感兴趣、过滤设置、字号……）：提示层跟着重算。
