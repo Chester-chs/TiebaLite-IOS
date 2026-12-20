@@ -178,8 +178,8 @@ nonisolated enum TiebaFeedRowLayout {
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
   static let longTextWeightedChars: CGFloat = 120
   static let topTitleMax = 28
-  // 底栏从左到右依次为评论、点赞、分享。保留事件索引 0 回复、1 分享、2 点赞。
-  static let actionDisplayOrder = [0, 2, 1]
+  // 信息流从左到右依次为分享、评论、点赞。保留事件索引 0 回复、1 分享、2 点赞。
+  static let actionDisplayOrder = [1, 0, 2]
   static let actionRowMinHeight: CGFloat = 30
   static let actionIconSize: CGFloat = 19
   static let actionIconGap: CGFloat = 5
