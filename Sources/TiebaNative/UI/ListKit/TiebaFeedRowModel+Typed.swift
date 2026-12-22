@@ -19,11 +19,8 @@ extension TiebaFeedRowModel {
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
     let highlightQuery = input.highlightQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-    let searchStyle = input.searchCard
-      && TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
-    let flushContent = searchStyle || (
-      input.flushContent && TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
-    )
+    let searchStyle = input.searchCard && options.searchTwoLine
+    let flushContent = searchStyle || (input.flushContent && options.alignsContent)
     let textWidth = flushContent ? geometry.contentWidth : geometry.textColumnWidth
 
     // ── 头部 ──

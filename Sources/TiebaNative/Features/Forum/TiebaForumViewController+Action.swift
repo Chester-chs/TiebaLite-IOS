@@ -442,8 +442,14 @@ extension TiebaForumViewController {
       TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
       return
     }
+    guard !isSubmittingSign else { return }
+    isSubmittingSign = true
     TiebaSceneHaptics.fire("action-success")
+    // 换号或跨天后才返回的结果不能记到新账号、新一天名下。
+    let generation = TiebaFollowedForums.generation
+    let day = TiebaFollowedForums.today()
     Task { @MainActor in
+      defer { self.isSubmittingSign = false }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
       do {
@@ -452,23 +458,26 @@ extension TiebaForumViewController {
           tbs: tbs,
           forumId: card.forumId
         )
+        guard generation == TiebaFollowedForums.generation, day == TiebaFollowedForums.today() else { return }
+        // 「我的」、签到页和关注列表共用这份勾号。
+        TiebaFollowedForums.markSigned([card.forumId], generation: generation)
         if result.isSuccess {
           self.markSigned(exp: result.exp)
           TiebaStatusPill.shared.show(
             message: result.exp > 0 ? "签到成功，经验+\(result.exp)" : "签到成功",
             style: .success
           )
-        } else if result.errorCode == 1101 {
-          self.markSigned(exp: result.exp)
-          TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         } else {
-          TiebaStatusPill.shared.show(
-            message: result.errorMessage.isEmpty ? "签到失败，请稍后重试" : result.errorMessage,
-            style: .error
-          )
+          // 别处已经签过：只补勾号，连续天数和经验等下次刷新。
+          self.card?.isSignIn = true
+          self.updateHeader()
+          TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         }
       } catch {
-        TiebaStatusPill.shared.show(message: "签到失败，请稍后重试", style: .error)
+        let reason = (error as? TiebaViewModelError)?.message ?? ""
+        TiebaStatusPill.shared.show(
+          message: reason.isEmpty ? "签到失败，请稍后重试" : "签到失败：\(reason)", style: .error
+        )
       }
     }
   }

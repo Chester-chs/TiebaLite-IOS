@@ -314,6 +314,10 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
   public var hideActions: Bool
   /// 页面可指定卡片或扁平布局，nil 沿用全局列表外观。
   public var useCardLayout: Bool?
+  /// 偏好「卡片正文与头像左对齐」。跟着输入走，切换后旧行模型才不会继续命中缓存。
+  public var alignsContent: Bool
+  /// 偏好「搜索页两行作者信息」，只影响搜索卡。
+  public var searchTwoLine: Bool
 
   public init(
     hideMedia: Bool = false,
@@ -326,7 +330,9 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
     imageGridLayout: Bool = false,
     cardContextMenu: Bool = false,
     hideActions: Bool = false,
-    useCardLayout: Bool? = nil
+    useCardLayout: Bool? = nil,
+    alignsContent: Bool = true,
+    searchTwoLine: Bool = true
   ) {
     self.hideMedia = hideMedia
     self.showIpLocation = showIpLocation
@@ -339,6 +345,8 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
     self.cardContextMenu = cardContextMenu
     self.hideActions = hideActions
     self.useCardLayout = useCardLayout
+    self.alignsContent = alignsContent
+    self.searchTwoLine = searchTwoLine
   }
 
   public static func current(
@@ -359,7 +367,9 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
       imageGridLayout: TiebaPreferenceSnapshot.bool("imageGridLayout", default: false),
       cardContextMenu: cardContextMenu,
       hideActions: hideActions,
-      useCardLayout: useCardLayout
+      useCardLayout: useCardLayout,
+      alignsContent: TiebaPreferenceSnapshot.bool("cardContentFlush", default: true),
+      searchTwoLine: TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
     )
   }
 }
@@ -441,6 +451,10 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     mix(options.showBothUsername ? 1 : 0)
     mix(options.fontScale.bitPattern)
     mixStr(options.timestampStyle)
+    // 「3 分钟前」写在行模型里。只混原始时间戳的话，一小时后刷新仍会命中旧文字。
+    if options.timestampStyle != "absolute" {
+      mixStr(TiebaTimeText.relative(ms: timeType == "last" ? item.lastTime : item.createTime))
+    }
     mix(options.imageGridLayout ? 1 : 0)
     mix(options.imageContextMenu ? 1 : 0)
     mix(options.cardContextMenu ? 1 : 0)
@@ -451,6 +465,8 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     case .some(false): mix(1)
     case .some(true): mix(2)
     }
+    mix(options.alignsContent ? 1 : 0)
+    mix(options.searchTwoLine ? 1 : 0)
     mixStr(timeType)
     mixStr(highlightQuery)
     mix(searchCard ? 1 : 0)

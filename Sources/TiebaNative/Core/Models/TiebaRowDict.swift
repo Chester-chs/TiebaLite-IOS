@@ -89,9 +89,10 @@ nonisolated enum TiebaRowDict {
 
   static func double(_ value: Any?) -> Double? {
     guard let value, !(value is NSNull) else { return nil }
-    if let number = value as? NSNumber { return number.doubleValue }
-    if let string = value as? String { return Double(string) }
-    return nil
+    // 调用方大多接着做 Int(...)：NaN、无穷和超出 Int 的数会直接闪退，按没有这个值处理。
+    let number = (value as? NSNumber)?.doubleValue ?? (value as? String).flatMap { Double($0) }
+    guard let number, number.isFinite, abs(number) < 9e18 else { return nil }
+    return number
   }
 
   static func bool(_ value: Any?) -> Bool? {

@@ -77,6 +77,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var classifies: [TiebaForumClassify] = []
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
+  /// 签到请求在途：连点不重复提交。
+  var isSubmittingSign = false
   /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
   var boardErrors: [Int: String] = [:]
   /// 首屏已落地过的板块：区分「还没拉过」和「拉了但一条没有」（后者才提示没有帖子）。

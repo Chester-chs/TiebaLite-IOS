@@ -309,29 +309,22 @@ enum TiebaForumFeedAPI {
       fields: fields,
       requestId: "native-forum-sign"
     )
-    // 顶层 1101（今日已签到）历史上被统一错误层抛出（TiebaApiError code 1101），
-    // 页面按"已签到"消费——这里等价归一为 SignResult（isSuccess=false + errorCode=1101）。
-    let topError = TiebaViewModelMapper.getTiebaError(body)
-    if let topError, Int(topError.code) == 1101 {
-      let fallback = signFields(in: body["data"] as? [String: Any] ?? [:])
-      return TiebaForumSignResult(
-        isSuccess: false,
-        exp: fallback.exp,
-        errorCode: 1101,
-        errorMessage: fallback.errorMessage
-      )
-    }
-    if let topError { throw topError }
-    let raw = body["data"] as? [String: Any] ?? [:]
+    // 当前接口把 user_info 放在顶层，旧返回包在 data 里。
+    let nested = body["data"] as? [String: Any]
+    let raw = nested ?? body
     let parsed = signFields(in: raw)
-    // 内层 error_code 由 getTiebaError 判定（isSuccess = 无错误）。
-    let innerError = TiebaViewModelMapper.getTiebaError(raw)
-    return TiebaForumSignResult(
-      isSuccess: innerError == nil,
-      exp: parsed.exp,
-      errorCode: innerError.map { Int($0.code) },
-      errorMessage: innerError?.message ?? parsed.errorMessage
-    )
+    if let error = TiebaViewModelMapper.getTiebaError(body) ?? nested.flatMap({ TiebaViewModelMapper.getTiebaError($0) }) {
+      // 错误码不是数字时是 NaN，只能用 exactly 转换。
+      let code = Int(exactly: error.code)
+      guard TiebaSignSummary.isAlreadySigned(code) else { throw error }
+      return TiebaForumSignResult(isSuccess: false, exp: 0, errorCode: code, errorMessage: parsed.errorMessage)
+    }
+    // 没有报错不等于签上了：要有成功码或签到资料，空返回按失败处理。
+    let userInfo = (raw["user_info"] ?? raw["userInfo"]) as? [String: Any]
+    guard TiebaJSON.intValue(body["error_code"]) == 0 || userInfo?.isEmpty == false else {
+      throw TiebaForumAPIError.invalidResponse
+    }
+    return TiebaForumSignResult(isSuccess: true, exp: parsed.exp, errorCode: nil, errorMessage: "")
   }
 
   /// `raw.exp ?? user_info.sign_bonus_point`（双键兜底，否则"经验+0"）。
@@ -341,7 +334,7 @@ enum TiebaForumFeedAPI {
       ?? TiebaSimpleRowParser.double(userInfo["sign_bonus_point"] ?? userInfo["signBonusPoint"])
       ?? 0
     let message = TiebaSimpleRowParser.string(raw["error_msg"] ?? raw["errorMsg"]) ?? ""
-    return (Int(exp), message)
+    return (max(0, Int(exp)), message)
   }
 
   // MARK: - 已关注吧缓存兜底

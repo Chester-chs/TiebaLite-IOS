@@ -1,7 +1,7 @@
 import CoreFoundation
 import Foundation
 
-/// 关注列表中的已签数和本轮实际提交数使用不同的分母。1101 只补齐今日勾号。
+/// 关注列表中的已签数和本轮实际提交数使用不同的分母。已签过的吧只补齐今日勾号。
 struct TiebaSignSummary {
   enum Outcome: Equatable {
     case signed(exp: Int)
@@ -9,12 +9,24 @@ struct TiebaSignSummary {
     case failed
 
     init(code: Int?, exp: Int) {
-      switch code {
-      case 0: self = .signed(exp: max(0, exp))
-      case 1101: self = .alreadySigned
-      default: self = .failed
+      if code == 0 {
+        self = .signed(exp: max(0, exp))
+      } else {
+        self = TiebaSignSummary.isAlreadySigned(code) ? .alreadySigned : .failed
       }
     }
+  }
+
+  /// 批量接口顶层报错。和「返回里漏了几个吧」不同，不能当成空结果。
+  struct BatchError: LocalizedError, Equatable {
+    let code: Int?
+    let message: String
+    var errorDescription: String? { message.isEmpty ? "官方批量签到没有返回结果" : message }
+  }
+
+  /// 服务端用两个码表示「今天已经签过」：单吧签到返回 160002，旧接口返回 1101。
+  static func isAlreadySigned(_ code: Int?) -> Bool {
+    code == 1101 || code == 160002
   }
 
   let total: Int
@@ -41,7 +53,27 @@ struct TiebaSignSummary {
     return TiebaJSON.stringValue(value)
   }
 
+  /// 批量签到的结果列表在 info，旧返回在 sign_list。顶层报错或两者都没有时抛错。
+  static func batchRows(_ response: [String: Any]) throws -> [[String: Any]] {
+    let nested = response["error"] as? [String: Any]
+    let nestedMessage = scalar(nested?["usermsg"]) ?? scalar(nested?["errmsg"])
+    let checks: [(code: Any?, message: String?)] = [
+      (response["error_code"], scalar(response["error_msg"])),
+      (nested?["errno"], nestedMessage),
+    ]
+    for check in checks {
+      guard let raw = check.code, !(raw is NSNull) else { continue }
+      let code = scalar(raw).flatMap { Int($0) }
+      if code != 0 { throw BatchError(code: code, message: check.message ?? "") }
+    }
+    guard let rows = (response["info"] ?? response["sign_list"]) as? [[String: Any]] else {
+      throw BatchError(code: nil, message: "")
+    }
+    return rows
+  }
+
   /// 仅接受本批请求中的吧。遗漏的 ID 走原有单吧补签，缺失或非法状态码不能按 0 处理。
+  /// info 的行用 signed 表示成功，不带本次经验。没签上的不在这里判失败，补签会给出准确原因。
   static func batchResults(_ rows: [[String: Any]], requested: [String]) -> [String: Outcome] {
     let expected = Set(requested)
     var results: [String: Outcome] = [:]
@@ -49,6 +81,15 @@ struct TiebaSignSummary {
       guard let id = scalar(row["forum_id"]) ?? scalar(row["forumId"]),
         expected.contains(id), results[id] == nil
       else { continue }
+      if let signed = row["signed"] {
+        let code = scalar((row["error"] as? [String: Any])?["err_no"]).flatMap { Int($0) }
+        if isAlreadySigned(code) {
+          results[id] = .alreadySigned
+        } else if TiebaJSON.boolValue(signed) == true {
+          results[id] = .signed(exp: 0)
+        }
+        continue
+      }
       let code = scalar(row["error_code"] ?? row["errorCode"]).flatMap { Int($0) }
       results[id] = Outcome(code: code, exp: TiebaJSON.int(row, "exp") ?? 0)
     }
