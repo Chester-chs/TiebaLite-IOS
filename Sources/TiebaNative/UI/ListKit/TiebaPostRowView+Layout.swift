@@ -593,13 +593,15 @@ extension TiebaPostRowView {
     toolbarReplyLabel.numberOfLines = plan.toolbarTextMaxLines
     if let textFrame = plan.toolbarTextFrame {
       toolbarReplyLabel.frame = textFrame
-      let reply = TiebaForumFormat.count(toolbar.replyNum)
       toolbarReplyLabel.attributedText = TiebaPostRowView.toolbarReplyText(
-        count: reply,
+        title: toolbar.title,
+        count: toolbar.seeLz ? nil : TiebaForumFormat.count(toolbar.replyNum),
         pageLabel: toolbar.pageLabel,
         palette: model.palette
       )
-      toolbarReplyLabel.accessibilityLabel = "全部回复，共\(toolbar.replyNum)条"
+      toolbarReplyLabel.accessibilityLabel = toolbar.seeLz
+        ? [toolbar.title, toolbar.pageLabel].compactMap { $0 }.joined(separator: "，")
+        : "全部回复，共\(toolbar.replyNum)条"
     }
     if let lzFrame = plan.toolbarSeeLzFrame { seeLzButton.frame = lzFrame }
     if let sortFrame = plan.toolbarSortFrame { sortButton.frame = sortFrame }

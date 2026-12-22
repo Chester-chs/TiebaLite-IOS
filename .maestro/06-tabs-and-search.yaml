@@ -14,6 +14,10 @@ name: 06-tabs-and-search
 - extendedWaitUntil:
     visible: "通用设置"
     timeout: 15000
+- assertVisible: "一键签到"
+- assertVisible: "我的收藏"
+- assertVisible: "浏览历史"
+- assertVisible: "账号与通知"
 - assertVisible: "体验与浏览"
 - assertVisible: "外观与显示"
 - assertNotVisible: "个人主页|我的帖子|社交与内容|偏好与系统"

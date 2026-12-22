@@ -113,14 +113,13 @@ class TiebaSettingsViewController: TiebaFormPageController {
     let notifications = link(
       Row.notifications, "消息通知", TiebaMoreSettingsViewController.notificationSummary(),
       "bell.badge", "#FF3B30", dark: dark)
-    if overview == .profile(canEdit: true) {
-      sections.append(TiebaFormSection(
-        title: "账号与通知",
-        rows: [
-          link(Row.editProfile, "编辑资料", "昵称、头像与简介", "pencil.line", "#007AFF", dark: dark),
-          notifications,
-        ]
-      ))
+    if case .profile(let canEdit) = overview {
+      // 游客和资料还没取到时没有可编辑的内容，换成账号管理，这一组始终保留。
+      let account = canEdit
+        ? link(Row.editProfile, "编辑资料", "昵称、头像与简介", "pencil.line", "#007AFF", dark: dark)
+        : link(
+          Row.account, "账号管理", Self.accountSummary(), "person.circle", "#4477E0", dark: dark)
+      sections.append(TiebaFormSection(title: "账号与通知", rows: [account, notifications]))
     }
     sections += [
       TiebaFormSection(

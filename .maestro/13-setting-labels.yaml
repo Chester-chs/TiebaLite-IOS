@@ -7,6 +7,16 @@ name: 13-setting-labels
     visible: "推荐"
     timeout: 60000
 - tapOn: "我的"
+- extendedWaitUntil:
+    visible: "账号与通知"
+    timeout: 15000
+# 这一行在首屏下沿，底栏会盖住它。先滚到中间再点，避免点到底栏。
+- scrollUntilVisible:
+    element:
+      text: "看帖与回复"
+    direction: DOWN
+    centerElement: true
+    timeout: 20000
 - tapOn: "看帖与回复"
 - extendedWaitUntil:
     visible: "时间显示格式"

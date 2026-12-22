@@ -166,6 +166,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 原先只改 base.primary 会让话题页与同一壳内的动态页色阶不一致（原 bug：漏调 palette()）。
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
+    palette.base.primary = TiebaChromeTheme.current.tint
     list.palette = palette
   }
 

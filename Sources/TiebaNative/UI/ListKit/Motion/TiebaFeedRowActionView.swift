@@ -61,9 +61,17 @@ final class TiebaFeedRowActionView: UIControl {
   }
 
   /// 帧计划已分配整列热区，并在列内居中图文。再次扣边距会把短数字挤小。
+  ///
+  /// 点赞时图标和计数正处在放大动画里（transform ≠ identity），这时写 frame 会按放大倍数
+  /// 反算出偏小的 bounds，动画结束后计数就一直缩在小一号。bounds + center 不受 transform 影响。
   func layout(iconFrame: CGRect, labelFrame: CGRect) {
-    iconView.frame = iconFrame
-    label.frame = labelFrame
+    Self.place(iconView, in: iconFrame)
+    Self.place(label, in: labelFrame)
+  }
+
+  private static func place(_ view: UIView, in frame: CGRect) {
+    view.bounds = CGRect(origin: .zero, size: frame.size)
+    view.center = CGPoint(x: frame.midX, y: frame.midY)
   }
 
   /// 点赞 pop / 计数跳动的动画载体（旧实现的两层动画视图）。

@@ -303,7 +303,16 @@ final class TiebaUpdateDialogViewController: UIViewController {
       return NSAttributedString(string: markdown, attributes: baseAttributes)
     }
     let output = NSMutableAttributedString()
+    // 系统解析会去掉段落、标题和列表项之间的换行，只留下块级标识。块变了就补一个换行，
+    // 否则整篇说明挤成一段。
+    var lastBlock: Int?
     for run in parsed.runs {
+      let block = run.presentationIntent?.components.first?.identity
+      let startsBlock = output.length == 0 || block != lastBlock
+      if startsBlock, output.length > 0 {
+        output.append(NSAttributedString(string: "\n", attributes: baseAttributes))
+      }
+      lastBlock = block
       var font = baseFont
       if let inline = run.inlinePresentationIntent {
         if inline.contains(.code) {
@@ -319,7 +328,8 @@ final class TiebaUpdateDialogViewController: UIViewController {
       }
       var text = String(parsed[run.range].characters)
       // 列表项补回"· "前缀（UILabel 不渲染块级缩进；旧实现同样用"· "）。
-      if let intent = run.presentationIntent,
+      // 同一项里有加粗、链接时会拆成几段，只在项首补一次。
+      if startsBlock, let intent = run.presentationIntent,
         intent.components.contains(where: { component in
           if case .listItem = component.kind { return true }
           return false

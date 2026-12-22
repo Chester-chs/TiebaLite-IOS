@@ -394,4 +394,6 @@ struct TiebaPostToolbarModel: Sendable {
   var pageLabel: String?
   var seeLz = false
   var sort: TiebaThreadSort = .hot
+
+  var title: String { seeLz ? "楼主的回复" : "全部回复" }
 }

@@ -268,6 +268,8 @@ final class TiebaPostPillButton: UIButton {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // UIButton 首次 setImage 才建 imageView，并插在最底层，会被白色胶囊盖住（排序箭头不见）。
+    if subviews.first !== pill { sendSubviewToBack(pill) }
     let fontLine = titleLabel?.font.lineHeight ?? 16
     let visualHeight = min(bounds.height, max(30, ceil(fontLine) + 10))
     let nextFrame = CGRect(

@@ -102,7 +102,8 @@ final class TiebaHotListCell: UICollectionViewCell {
     let palette = TiebaHotMetrics.palette
     let fonts = TiebaHotMetrics.fonts
 
-    cardView.backgroundColor = palette.card
+    // 热榜是通栏列表，行底色与页面一致。深色下用抬高的卡片色会在黑色页面上切出一条灰带。
+    cardView.backgroundColor = .systemBackground
     cardView.isOpaque = true
     cardView.layer.cornerRadius = 0
     cardView.layer.borderWidth = 0
@@ -134,11 +135,13 @@ final class TiebaHotListCell: UICollectionViewCell {
     authorLabel.lineBreakMode = .byTruncatingTail
     // 昵称弹性压缩：空间不够时先让昵称截断，别再写死 80pt 上限。
     authorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    authorLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    authorLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     dotLabel.text = "·"
     dotLabel.font = fonts.author
     dotLabel.adjustsFontForContentSizeCategory = true
     dotLabel.textColor = palette.textTertiary
+    dotLabel.setContentHuggingPriority(.required, for: .horizontal)
+    dotLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     forumChip.backgroundColor = palette.placeholder
     forumChip.layer.cornerRadius = 8
@@ -148,6 +151,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     forumLabel.textColor = palette.textSecondary
     forumLabel.numberOfLines = 1
     forumLabel.lineBreakMode = .byTruncatingTail
+    forumLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     forumChip.addSubview(forumLabel)
 
     configureActionIcon(replyIcon, systemImage: "bubble.left")
@@ -166,10 +170,18 @@ final class TiebaHotListCell: UICollectionViewCell {
     replyIcon.tintColor = palette.textTertiary
     agreeIcon.tintColor = palette.textTertiary
 
-    let metaRow = UIStackView(arrangedSubviews: [avatarView, authorLabel, dotLabel, forumChip])
+    // 富余宽度只给末尾的空视图。否则昵称、圆点和吧名的抗拉伸优先级相同，自动布局每次
+    // 任选一个拉宽，吧名底色会变成长条，圆点也会离开昵称。
+    let metaSpacer = UIView()
+    metaSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    metaSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    let metaRow = UIStackView(arrangedSubviews: [
+      avatarView, authorLabel, dotLabel, forumChip, metaSpacer,
+    ])
     metaRow.axis = .horizontal
     metaRow.alignment = .center
     metaRow.spacing = 6
+    metaRow.setCustomSpacing(0, after: forumChip)
     let spacer = UIView()
     spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
     let actionRow = UIStackView(arrangedSubviews: [
@@ -276,7 +288,7 @@ final class TiebaHotListCell: UICollectionViewCell {
   func configure(rank: Int, thread: TiebaFeedAPI.Hot.Thread) {
     let palette = TiebaHotMetrics.palette
     titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
-    cardView.backgroundColor = palette.card
+    cardView.backgroundColor = .systemBackground
     cardView.layer.cornerRadius = 0
     cardView.layer.borderWidth = 0
     rowHairline.backgroundColor = palette.separator.withAlphaComponent(0.55)
@@ -295,6 +307,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     )
     forumLabel.text = item.forumName
     forumChip.isHidden = item.forumName.isEmpty
+    dotLabel.isHidden = item.forumName.isEmpty
     forumChip.backgroundColor = palette.placeholder
 
     replyLabel.text = TiebaForumFormat.count(Int(item.replyNum))

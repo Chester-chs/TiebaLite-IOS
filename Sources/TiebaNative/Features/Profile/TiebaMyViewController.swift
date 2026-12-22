@@ -6,7 +6,7 @@
 //     · 72pt 头像 + 同心细环 + 昵称/简介 + 右侧「主页 >」胶囊提示；
 //     · 三列可独立点击的社交统计（关注 / 粉丝 / 帖子），集成 TiebaCountRollLabel 120Hz
 //       数字滚轮与 TiebaLiquidAnimation 弹簧按压，点击直达关注/粉丝列表或我的帖子。
-// - 快捷操作只在有实际数据时显示进度或吧数。游客用底栏进入关注的吧。
+// - 快捷操作固定四项：一键签到、我的收藏、浏览历史、关注的吧。有实际数据时才显示进度或吧数。
 // - 下方直接显示浏览、内容、备份、版本等设置。账号管理和完整设置使用右上角按钮。
 import Nuke
 import NukeExtensions
@@ -271,7 +271,7 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       forumSubtitle = "\(forums.count) 个吧"
     }
 
-    var actions = [
+    return [
       TiebaMyQuickAction(
         id: "oksign",
         title: "一键签到",
@@ -293,18 +293,14 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
         icon: "clock.fill",
         tint: resolveColor("#FF9500")
       ),
-    ]
-    // 底栏隐藏关注页时，游客也能在这里找到原页面。
-    if hasProfile || TiebaTabLayout.saved.hidden.contains(.index) {
-      actions.append(TiebaMyQuickAction(
+      TiebaMyQuickAction(
         id: "forums",
         title: "关注的吧",
         subtitle: forumSubtitle,
         icon: "square.grid.2x2.fill",
         tint: resolveColor("#007AFF")
-      ))
-    }
-    return actions
+      ),
+    ]
   }
 
   // MARK: - 动作

@@ -163,6 +163,21 @@ jobs:
           xcrun simctl spawn "$SIM_UDID" launchctl bootout system/com.apple.apsd 2>&1 || true
           echo "after:"; xcrun simctl spawn "$SIM_UDID" launchctl list 2>&1 | grep -i apsd || echo "  (not listed)"
 
+      # iOS 26 模拟器开机几分钟后，系统会弹一次「Ready for Apple Intelligence」横幅，正好盖住顶部
+      # 分段。run 50660411365 里点「热榜」点在了横幅上，跳进系统设置，01 号流程因此失败。
+      # 横幅由 followupd 投递，测试期间停掉它。停不掉也不影响自测，流程断言不变。
+      - name: Stop the simulator follow-up banners (best effort)
+        run: |
+          for service in com.apple.followupd com.apple.generativeexperiencesd; do
+            for domain in system user/foreground "user/$(id -u)"; do
+              xcrun simctl spawn "$SIM_UDID" launchctl disable "$domain/$service" 2>&1 || true
+              xcrun simctl spawn "$SIM_UDID" launchctl bootout "$domain/$service" 2>&1 || true
+            done
+          done
+          echo "after:"
+          xcrun simctl spawn "$SIM_UDID" launchctl list 2>&1 \
+            | grep -iE "followupd|generativeexperiencesd" || echo "  (not listed)"
+
       # Maestro 2.13 每条流程结束都用 `xcrun simctl spawn <udid> log show --start <流程开始> …`
       # 扫一遍模拟器日志找闪退；它自带的 30 秒超时排在 readText() 之后，等于没有（上游 main
       # 也一样）。日志一多，扫一次就要几分钟、越往后越久（实测第 4 条流程收尾卡了 10 分钟以上，
@@ -288,6 +303,54 @@ jobs:
             echo "no app crash records"
           fi
 
+      # 主流程只在大屏、默认字号、浅色下跑。这里换一台 375pt 宽的小屏，放大字号跑一遍、深色再跑一遍，
+      # 看设置行重叠、数字截断和深色卡片边界。截图在 selftest-results/maestro-compact。
+      - name: Compact screen pass (small phone, large text and dark)
+        id: compact
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 35
+        working-directory: harness
+        run: |
+          if [ ! -f .maestro/variants/15-compact.yaml ]; then
+            echo "skip: 没有小屏流程"
+            exit 0
+          fi
+          xcrun simctl shutdown "$SIM_UDID" 2>/dev/null || true
+          runtime="$(xcrun simctl list devices -j | SIM_UDID="$SIM_UDID" python3 -c '
+          import json, os, sys
+          for runtime, devices in json.load(sys.stdin)["devices"].items():
+              if any(d["udid"] == os.environ["SIM_UDID"] for d in devices):
+                  print(runtime)
+          ')"
+          udid="$(xcrun simctl create tieba-compact \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$APP_PATH"
+          marker="$RUNNER_TEMP/compact-start"; touch "$marker"
+          failed=0
+          for variant in large dark; do
+            if [ "$variant" = large ]; then
+              xcrun simctl ui "$udid" appearance light
+              xcrun simctl ui "$udid" content_size accessibility-medium
+            else
+              xcrun simctl ui "$udid" content_size large
+              xcrun simctl ui "$udid" appearance dark
+            fi
+            maestro --device "$udid" test -e VARIANT="$variant" .maestro/variants/15-compact.yaml \
+              --test-output-dir "$OUT_DIR/maestro-compact/$variant" || failed=1
+          done
+          crashes="$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -name 'tiebalite*' \
+            -newer "$marker" 2>/dev/null)"
+          if [ -n "$crashes" ]; then
+            mkdir -p "$OUT_DIR/crashes-compact"
+            echo "$crashes" | while IFS= read -r f; do cp "$f" "$OUT_DIR/crashes-compact/"; done
+            echo "::error::小屏流程里 App 闪退"
+            failed=1
+          fi
+          exit "$failed"
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
@@ -310,6 +373,10 @@ jobs:
           fi
           if [ "${{ steps.crashflow.outcome }}" = "failure" ]; then
             echo "::error::闪退记录端到端验证失败：故意闪退后 App 没记下来或没提示（截图见 selftest-results/maestro-crash）"
+            exit 1
+          fi
+          if [ "${{ steps.compact.outcome }}" = "failure" ]; then
+            echo "::error::小屏流程失败（截图见 selftest-results/maestro-compact）"
             exit 1
           fi
           echo "自测通过：全部流程走完、无闪退"

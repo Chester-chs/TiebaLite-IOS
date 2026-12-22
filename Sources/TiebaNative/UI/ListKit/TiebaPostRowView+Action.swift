@@ -209,21 +209,27 @@ extension TiebaPostRowView {
 
   // MARK: 工具
 
-  static func toolbarReplyText(count: String, pageLabel: String?, palette: TiebaFeedRowPalette) -> NSAttributedString {
+  /// `count` 为 nil 时不显示条数：只看楼主时服务端的 reply_num 把别人的楼中楼也算进去，
+  /// 写成「楼主回复 8.3k」是错的，只留页码。
+  static func toolbarReplyText(
+    title: String, count: String?, pageLabel: String?, palette: TiebaFeedRowPalette
+  ) -> NSAttributedString {
     let result = NSMutableAttributedString(
-      string: "全部回复",
+      string: title,
       attributes: [
         .font: TiebaPostRowLayout.replyCountFont,
         .foregroundColor: palette.text,
       ]
     )
-    result.append(NSAttributedString(
-      string: " · \(count)",
-      attributes: [
-        .font: TiebaPostRowLayout.replyCountFont,
-        .foregroundColor: palette.primary,
-      ]
-    ))
+    if let count {
+      result.append(NSAttributedString(
+        string: " · \(count)",
+        attributes: [
+          .font: TiebaPostRowLayout.replyCountFont,
+          .foregroundColor: palette.primary,
+        ]
+      ))
+    }
     if let pageLabel, pageLabel.isEmpty == false {
       result.append(NSAttributedString(
         string: " · \(pageLabel)",

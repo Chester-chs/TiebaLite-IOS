@@ -36,6 +36,8 @@ extension TiebaExploreFeedViewController {
   func applyPalette() {
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
+    // 「加载更多」是可点文字，和吧内、搜索一样用主题强调色。
+    palette.base.primary = TiebaChromeTheme.current.tint
     let cards = usesFeedCards
     stateView.skeletonVariant = cards ? .feedCard : .thread
     view.backgroundColor = cards ? .systemGroupedBackground : .systemBackground

@@ -28,9 +28,10 @@ extension TiebaPostRowPlan {
         + TiebaPostRowLayout.pillChevronWidth
       let seeLzWidth = TiebaSimpleText.singleLineWidth("只看楼主", font: pillFont) + 28
       let pageLabel = inputs.toolbar?.pageLabel ?? ""
-      let titleText = pageLabel.isEmpty
-        ? "全部回复 · \(inputs.toolbar?.replyNum ?? 0)"
-        : "全部回复 · \(inputs.toolbar?.replyNum ?? 0) · \(pageLabel)"
+      let count = inputs.toolbar?.seeLz == true ? "" : "\(inputs.toolbar?.replyNum ?? 0)"
+      let titleText = [inputs.toolbar?.title ?? "", count, pageLabel]
+        .filter { !$0.isEmpty }
+        .joined(separator: " · ")
       let titleWidth = TiebaSimpleText.singleLineWidth(titleText, font: replyCountFont)
       let titleLines = max(
         Int(ceil(titleWidth / max(availableWidth, 1))),
