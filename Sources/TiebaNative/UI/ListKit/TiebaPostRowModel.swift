@@ -23,7 +23,7 @@ enum TiebaPostRowIdentity {
     _ post: TiebaThreadPost,
     fingerprint: String? = nil
   ) -> TiebaRowDiff.Entry.Identity {
-    let content = fingerprint ?? postFingerprint(post)
+    let content = fingerprint ?? self.fingerprint(of: post)
     let value = TiebaRowDiff.fingerprint(of: [
       "id": post.id,
       "content": content,
@@ -31,20 +31,24 @@ enum TiebaPostRowIdentity {
     return TiebaRowDiff.Entry.Identity(fingerprint: value, ordinal: 0)
   }
 
-  private nonisolated static func postFingerprint(_ post: TiebaThreadPost) -> String {
+  /// 一层楼的内容指纹：行视图消费的字段都在这里。模型复用和列表身份必须用同一份 ——
+  /// 各写一份时，漏掉的字段会让旧模型盖回新状态，字段顺序不同又会让没变的楼层整页重建。
+  nonisolated static func fingerprint(of post: TiebaThreadPost) -> String {
     var images = ""
     for image in post.images {
       images += "|\(image.src)|\(image.bigSrc)|\(image.originSrc)|\(image.width)|\(image.height)"
     }
-    // 点踩/投票也是行内容态：状态变了 identity 必须变，否则 setPage 的 diffable
-    // 认为这一行没动、不重配（投票/踩就看不到更新）。投票指纹只取"是否已投 + 票数 +
-    // 总参与 + 已选集合"，题目/选项文本本身是帖子级数据、不变。
+    // 投票只取"是否已投 + 票数 + 总参与 + 已选集合"，题目/选项文本是帖子级数据、不变。
     let poll = post.poll.map { poll in
       let options = poll.options.map { "\($0.index):\($0.num)" }.joined(separator: ",")
       return "\(poll.isPolled)|\(poll.totalNum)|\(poll.totalPoll)|"
         + "\(poll.polledIndexes.map(String.init).joined(separator: ","))|\(options)"
     } ?? "-"
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.displayName)|\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(poll)|\(post.subPostNum)|\(post.plainText)|\(images)"
+    let author = "\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|"
+      + "\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)"
+    let counts = "\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(post.subPostNum)"
+    return "\(post.id)|\(post.floor)|\(author)|\(post.createTimeMs)|\(counts)|\(poll)|"
+      + "\(post.content.count)|\(images)|\(post.plainText)"
   }
 }
 
@@ -379,7 +383,8 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: model.palette,
       forumName: model.forumName,
       containerWidth: model.containerWidth,
-      title: model.titleText?.string ?? "",
+      title: model.sourceTitle,
+      heroThreadId: model.heroThreadId,
       compactReply: model.compactReply,
       contextExpanded: model.contextExpanded
     )

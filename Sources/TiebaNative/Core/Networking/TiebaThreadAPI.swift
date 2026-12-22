@@ -168,6 +168,22 @@ struct TiebaThreadPost: Sendable {
     authorNameShow.isEmpty ? authorName : authorNameShow
   }
 
+  /// 赞、踩、投票是用户在本机会直接改的字段，其余字段只随服务端走。
+  func hasSameInteraction(as other: TiebaThreadPost) -> Bool {
+    isAgree == other.isAgree && agreeNum == other.agreeNum
+      && isDisagree == other.isDisagree && disagreeNum == other.disagreeNum
+      && poll?.polledIndexes == other.poll?.polledIndexes
+      && poll?.totalNum == other.poll?.totalNum && poll?.totalPoll == other.poll?.totalPoll
+  }
+
+  mutating func adoptInteraction(from other: TiebaThreadPost) {
+    isAgree = other.isAgree
+    agreeNum = other.agreeNum
+    isDisagree = other.isDisagree
+    disagreeNum = other.disagreeNum
+    if let votes = other.poll { poll = votes }
+  }
+
   var images: [TiebaThreadImage] {
     content.compactMap {
       if case .image(let image) = $0 { return image }
@@ -204,6 +220,8 @@ struct TiebaThreadInfo: Sendable {
   var viewNum = 0
   var zanNum = 0
   var hasAgree = false
+  /// 当前账号是否收藏了这个帖子（ThreadInfo.collect_status）。0 也可能只是服务端没下发。
+  var isCollected = false
   var createTimeMs = 0.0
   var firstPostId = ""
   /// 帖内投票（ThreadInfo.poll_info 的原样映射；首楼行会拷贝一份用于渲染）。
@@ -220,6 +238,8 @@ struct TiebaThreadPage: Sendable {
   var current = 1
   var total = 0
   var hasMore = false
+  /// 这一页是什么时候从服务端取回的（毫秒）。命中缓存时是当初取回的时间，不是现在。
+  var fetchedAt: Int64 = 0
 }
 
 /// 楼中楼一页：floorPost = 目标楼层本体（nil = 服务端未下发）。
@@ -243,13 +263,17 @@ enum TiebaThreadAPI {
   /// 「本进程同一 scope 只 seed 一次」的闸门，导致退出再进（同一 threadId ⇒ 同一
   /// scope）第二次直接短路走网络，用户看到的就是「再进一次反而不能秒开」。
   /// 只有用户主动下拉刷新才传 false（他要的就是最新内容，不能被缓存挡住）。
+  ///
+  /// `cacheNotBefore`：早于这个时间取回的缓存一律不用，失败兜底也不用。翻页时传首页的
+  /// `fetchedAt` —— 首页是新的、下一页是几小时前的，中间会缺一截楼层。
   static func page(
     threadId: String,
     page: Int,
     postId: String?,
     seeLz: Bool,
     sort: TiebaThreadSort,
-    preferCache: Bool = true
+    preferCache: Bool = true,
+    cacheNotBefore: Int64 = 0
   ) async throws -> TiebaThreadPage {
     guard threadId.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
     let scope = cacheScope(
@@ -264,8 +288,10 @@ enum TiebaThreadAPI {
          scope: scope,
          maxStale: TiebaPageCacheKind.thread.maxStale
        ),
+       entry.fetchedAt >= cacheNotBefore,
        TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+       var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+      cached.fetchedAt = entry.fetchedAt
       if entry.isFresh() == false {
         scheduleRevalidate(
           scope: scope,
@@ -279,6 +305,7 @@ enum TiebaThreadAPI {
       return cached
     }
 
+    let cacheMark = TiebaPageCache.shared.invalidationMark
     do {
       let data = try await fetchRawPageData(
         threadId: threadId,
@@ -287,12 +314,16 @@ enum TiebaThreadAPI {
         seeLz: seeLz,
         sort: sort
       )
-      let result = try await decodePageData(data, threadId: threadId, page: page)
+      // 先取时间再解码、落缓存：这一页自己写进缓存的时间不会早于它。
+      let fetchedAt = TiebaPageCache.nowMilliseconds()
+      var result = try await decodePageData(data, threadId: threadId, page: page)
+      result.fetchedAt = fetchedAt
       if TiebaPageCache.isScopeCurrent(scope) {
         TiebaPageCache.shared.storeInBackground(
           scope: scope,
           payload: data,
-          ttl: TiebaPageCacheKind.thread.freshTTL
+          ttl: TiebaPageCacheKind.thread.freshTTL,
+          ifUnchangedSince: cacheMark
         )
       }
       return result
@@ -303,7 +334,9 @@ enum TiebaThreadAPI {
            scope: scope,
            maxStale: TiebaPageCacheKind.thread.maxStale
          ),
-         let cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+         entry.fetchedAt >= cacheNotBefore,
+         var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+        cached.fetchedAt = entry.fetchedAt
         return cached
       }
       throw error
@@ -346,6 +379,7 @@ enum TiebaThreadAPI {
         maxStale: TiebaPageCacheKind.thread.maxStale,
         touch: false
       )?.payload
+      let cacheMark = TiebaPageCache.shared.invalidationMark
       guard TiebaPageCache.isScopeCurrent(scope),
             let data = try? await fetchRawPageData(
         threadId: threadId,
@@ -360,7 +394,8 @@ enum TiebaThreadAPI {
       TiebaPageCache.shared.storeInBackground(
         scope: scope,
         payload: data,
-        ttl: TiebaPageCacheKind.thread.freshTTL
+        ttl: TiebaPageCacheKind.thread.freshTTL,
+        ifUnchangedSince: cacheMark
       )
       // 过期旧值已经先返回给调用方；内容确有变化才广播一次，消费方在同 generation 内
       // 做局部更新（不重建列表、不重出骨架；不订阅也不影响旧值可用）。
@@ -679,6 +714,7 @@ enum TiebaThreadAPI {
     info.viewNum = Int(raw.viewNum)
     info.zanNum = Int(raw.agreeNum)
     info.hasAgree = raw.agree.hasAgree_p == 1
+    info.isCollected = raw.collectStatus != 0
     info.createTimeMs = TiebaViewModelMapper.toMillis(Double(raw.createTime))
     // 服务端实测从不回 first_post_id(40)（连查四帖皆缺）⇒ 这里实际总是兜底成**帖子
     // id**。帖级写接口的 post_id 要的是首楼 post id，把帖子 id 发过去服务端按"楼层

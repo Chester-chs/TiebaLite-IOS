@@ -191,7 +191,7 @@ final class TiebaPostRowView: UIView {
       model: model,
       plan: plan,
       isHotReply: isHotReply,
-      quietActionColor: isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
+      quietActionColor: TiebaAccessibleColors.icon
     )
     layoutPoll(model: model, plan: plan)
   }

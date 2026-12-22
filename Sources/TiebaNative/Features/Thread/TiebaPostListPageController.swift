@@ -64,6 +64,9 @@ class TiebaPostListPageController: UIViewController {
   /// 替换式加载（reload / jump）自增的代际号；在途 loadMore 回来时代际不符即丢。
   /// 否则「只看楼主 / 倒序」替换 posts 后，旧排序页仍以 replacing:false 追加并覆盖 currentPage。
   var loadGeneration = 0
+  /// 本机改过赞 / 踩 / 投票的楼层 → 改动序号（见 markEdited / keepsLocalState）。
+  private var editedRows: [String: Int] = [:]
+  private(set) var editRevision = 0
   /// 页模型复用只比内容与宽度。字号、作者栏和图片排布变化时，还需要整页重测。
   private struct LayoutPreferences: Equatable {
     let textGeneration = TiebaTypography.textGeneration
@@ -265,6 +268,34 @@ class TiebaPostListPageController: UIViewController {
 
   func finishOnce(_ key: String) {
     inFlight.remove(key)
+  }
+
+  // MARK: - 本机改动与在途数据
+
+  /// 记下「这一层刚在本机改过」。请求和整页测量都是先取数据、过一会儿才落地，
+  /// 靠这个序号认出期间改过的楼层，不让旧样子盖回来。
+  func markEdited(_ postId: String) {
+    editRevision += 1
+    editedRows[postId] = editRevision
+  }
+
+  func isEdited(_ postId: String, since revision: Int) -> Bool {
+    (editedRows[postId] ?? 0) > revision
+  }
+
+  /// 服务端数据落地时这一层要不要保留本机状态：请求发出后改过，或者写操作还没有结果。
+  func keepsLocalState(_ postId: String, since revision: Int) -> Bool {
+    isEdited(postId, since: revision)
+      || inFlight.contains("agree:\(postId)") || inFlight.contains("poll:\(postId)")
+  }
+
+  /// 去掉已有的和重复的楼层。列表用楼层内容作标识，同一页出现两条一样的会直接崩溃。
+  static func uniquePosts(
+    _ incoming: [TiebaThreadPost],
+    excluding known: Set<String>
+  ) -> [TiebaThreadPost] {
+    var seen = known
+    return incoming.filter { seen.insert($0.id).inserted }
   }
 
   var presenterViewController: UIViewController { parent ?? self }

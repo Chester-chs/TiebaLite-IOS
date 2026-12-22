@@ -54,6 +54,11 @@ enum TiebaThreadWarmup {
     }
   }
 
+  /// 这个帖子的缓存被作废了：允许再预热一次，否则本次运行里它不会再被提前拉。
+  static func forget(_ id: String) {
+    warmed.remove(id)
+  }
+
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
   static func schedule(_ ids: [String]) {
     let wanted = ids.filter { !$0.isEmpty && !warmed.contains($0) && !inFlight.contains($0) }

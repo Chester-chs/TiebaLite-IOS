@@ -14,8 +14,7 @@ extension TiebaThreadViewController {
       TiebaSceneHaptics.fire("press")
       copyLink(postId: nil)
     case .agree:
-      guard let thread else { return }
-      agreeThread(thread)
+      agreeThread()
     case .collect:
       TiebaSceneHaptics.fire("favorite")
       toggleCollect()
@@ -50,6 +49,11 @@ extension TiebaThreadViewController {
       presentJumpDialog()
     case .share:
       share(post: nil)
+    case .floorAgreed(let postId, let agreed):
+      // 本页同一层正有请求在途时，以本页那次的结果为准。
+      guard !inFlight.contains("agree:\(postId)") else { return }
+      setAgreed(agreed, postId: postId)
+      republishRow(postId: postId)
     }
   }
 
@@ -74,6 +78,7 @@ extension TiebaThreadViewController {
     guard requireLogin(), runOnce("collect") else { return }
     let wasCollected = isCollected
     let next = !wasCollected
+    didToggleCollect = true
     applyCollectedState(next)
     TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
     Task { @MainActor in
@@ -130,10 +135,7 @@ extension TiebaThreadViewController {
     }
     guard requireLogin(), runOnce("agree:\(post.id)") else { return }
     let next = !post.isAgree
-    patchPost(post.id) {
-      $0.isAgree = next
-      $0.agreeNum = max(0, $0.agreeNum + (next ? 1 : -1))
-    }
+    setAgreed(next, postId: post.id)
     republishRow(postId: post.id)
     Task { @MainActor in
       defer { finishOnce("agree:\(post.id)") }
@@ -144,13 +146,19 @@ extension TiebaThreadViewController {
           agree: next,
           objType: 1
         )
+        // 请求期间列表可能刷新过，响应里还是点赞前的样子：以这次成功的结果为准。
+        markEdited(post.id)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
-        patchPost(post.id) {
-          $0.isAgree = !next
-          $0.agreeNum = max(0, $0.agreeNum + (next ? -1 : 1))
+        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
+        if next, TiebaThreadActionAPI.isAlreadyAgreed(error) {
+          markEdited(post.id)
+          TiebaSceneHaptics.fire("action-success")
+          TiebaStatusPill.shared.show(message: "点赞成功", style: .success)
+          return
         }
+        setAgreed(!next, postId: post.id)
         republishRow(postId: post.id)
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
@@ -161,50 +169,83 @@ extension TiebaThreadViewController {
   /// 主贴红心 = 帖级点赞（见 toggleAgree 顶部注释）：与底栏浮条同一条链路，
   /// 额外同步主贴行的 isAgree/agreeNum（两处显示同一个"已赞"状态）。
   private func agreeMainPost(_ post: TiebaThreadPost) {
-    guard requireLogin(), runOnce("threadAgree") else { return }
-    TiebaSceneHaptics.fire("like")
     // 优先信 thread（浮条的数据源）；线程信息还没回来时退回主贴行自己。
-    let next = !(thread?.hasAgree ?? post.isAgree)
-    applyAgreeState(next, toMainPostId: post.id)
+    submitThreadAgree(!(thread?.hasAgree ?? post.isAgree), mainPostId: post.id)
+  }
+
+  /// 底栏浮条点赞。只动浮条：主贴行不画赞，不必为它重建一次主贴卡。
+  private func agreeThread() {
+    guard let thread else { return }
+    submitThreadAgree(!thread.hasAgree, mainPostId: nil)
+  }
+
+  /// 帖级赞的在途标记，也是 markEdited 里代表「整帖」的键。赞和踩共用，两者不会同时在途。
+  static let threadAgreeKey = "threadAgree"
+
+  /// 帖级赞的提交：乐观翻转 → 请求 → 失败退回。
+  private func submitThreadAgree(_ next: Bool, mainPostId: String?) {
+    guard requireLogin(), runOnce(Self.threadAgreeKey) else { return }
+    // 触觉在**触摸回调里同步发**（改前在下面的 Task 体内：主 actor 调度一跳才振，
+    // 且排在乐观更新之后——主线程正忙时这一跳就是可感的延迟）。
+    TiebaSceneHaptics.fire("like")
+    applyThreadAgree(next, mainPostId: mainPostId)
     Task { @MainActor in
-      defer { finishOnce("threadAgree") }
+      defer { finishOnce(Self.threadAgreeKey) }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: threadId,
+          // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
+          // 几乎恒有 mainPost，这条只是兜底）。
           postId: firstFloorPostId.isEmpty ? threadId : firstFloorPostId,
           agree: next,
           objType: 3
         )
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
+        guard next, TiebaThreadActionAPI.isAlreadyAgreed(error) else {
+          applyThreadAgree(!next, mainPostId: mainPostId)
+          TiebaSceneHaptics.fire("action-fail")
+          TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
           return
         }
-        applyAgreeState(!next, toMainPostId: post.id)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
+      // 请求期间列表可能刷新过，响应里还是点赞前的样子：以这次成功的结果为准。
+      markEdited(Self.threadAgreeKey)
+      if let mainPostId { markEdited(mainPostId) }
+      TiebaSceneHaptics.fire("action-success")
+      TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
     }
   }
 
-  /// 帖级赞的显示态写入（乐观态与失败回滚共用）：thread.hasAgree/zanNum + 浮条 +
-  /// 主贴行的 isAgree/agreeNum。两处显示同一计数，必须一起动。
-  private func applyAgreeState(_ agreed: Bool, toMainPostId mainPostId: String) {
-    if var current = thread {
+  /// 帖级赞的显示态写入（乐观态与失败退回同一份）：thread.hasAgree/zanNum + 浮条，
+  /// 从主贴红心点的还要带上主贴行。
+  private func applyThreadAgree(_ agreed: Bool, mainPostId: String?) {
+    setThreadAgreed(agreed)
+    if let mainPostId {
+      setAgreed(agreed, postId: mainPostId)
+      republishRow(postId: mainPostId)
+    }
+  }
+
+  /// 从当前值起算，状态没变就不动计数：拿点击前存下的旧值去加减，失败时会多减一次；
+  /// 期间刷新到新数据，也不该再被退一次。
+  private func setThreadAgreed(_ agreed: Bool) {
+    if var current = thread, current.hasAgree != agreed {
       current.hasAgree = agreed
       current.zanNum = max(0, current.zanNum + (agreed ? 1 : -1))
       thread = current
+      markEdited(Self.threadAgreeKey)
     }
-    patchPost(mainPostId) {
+    syncFloatingBar()
+  }
+
+  /// 楼层赞的显示态写入，规则同 setThreadAgreed。
+  private func setAgreed(_ agreed: Bool, postId: String) {
+    patchPost(postId) {
+      guard $0.isAgree != agreed else { return }
       $0.isAgree = agreed
       $0.agreeNum = max(0, $0.agreeNum + (agreed ? 1 : -1))
     }
-    republishRow(postId: mainPostId)
-    syncFloatingBar()
   }
 
   /// 点赞的单行重建（乐观态与失败回滚同路径）：整页 publish 会把每层楼的富文本
@@ -218,83 +259,40 @@ extension TiebaThreadViewController {
     let key = pageKey
     Task { @MainActor in
       let model = await Task.detached(priority: .userInitiated) {
-        // 显式保留 heroThreadId / sourceTitle / 工具栏：点赞后返回仍要命中原来的
-        // Hero 配对；convenience init 不携带 hero 身份，不能在这条热路径上丢。
-        TiebaPostRowModel(
-          pageKey: current.pageKey,
-          index: current.index,
-          post: updated,
-          isMain: current.isMain,
-          canDelete: current.canDelete,
-          threadAuthorId: current.threadAuthorId,
-          toolbar: current.toolbar,
-          preferences: current.preferences,
-          blockFilter: current.blockFilter,
-          palette: current.palette,
-          forumName: current.forumName,
-          containerWidth: current.containerWidth,
-          title: current.sourceTitle,
-          heroThreadId: current.heroThreadId
-        )
+        TiebaPostRowModel(replacing: current, post: updated)
       }.value
-      guard self.pageKey == key else { return }
-      TiebaPostRowMetrics.shared.replace(pageKey: key, index: index, model: model)
-      self.list.setPage(
-        pageKey: key,
-        identities: self.rowPosts.map { TiebaPostRowIdentity.make($0) }
-      )
-    }
-  }
-
-  private func agreeThread(_ thread: TiebaThreadInfo) {
-    guard requireLogin(), runOnce("threadAgree") else { return }
-    // 触觉在**触摸回调里同步发**（改前在下面的 Task 体内：主 actor 调度一跳才振，
-    // 且排在乐观更新之后——主线程正忙时这一跳就是可感的延迟）。
-    TiebaSceneHaptics.fire("like")
-    let next = !thread.hasAgree
-    var updated = thread
-    updated.hasAgree = next
-    updated.zanNum = max(0, updated.zanNum + (next ? 1 : -1))
-    self.thread = updated
-    syncFloatingBar()
-    // 行内容不读 thread.hasAgree/zanNum（浮条是唯一显示面，已在上面 configure），
-    // 此前这里的 publish 会触发整页重发布：可见行逐行重贴 attributedText（每个
-    // UITextView 一次全文排版，主线程 10-30ms 一卡）——两处 publish 全删。
-    Task { @MainActor in
-      defer { finishOnce("threadAgree") }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId,
-          // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
-          // 几乎恒有 mainPost，这条只是兜底）。
-          postId: firstFloorPostId.isEmpty ? threadId : firstFloorPostId,
-          agree: next,
-          objType: 3
-        )
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-          return
-        }
-        var rollback = thread
-        rollback.hasAgree = !next
-        rollback.zanNum = max(0, rollback.zanNum + (next ? -1 : 1))
-        self.thread = rollback
-        syncFloatingBar()
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+      // 期间这一层又改过：后一次重建会带着最新状态来，这份作废。
+      guard self.pageKey == key,
+            let latest = self.sourcePost(id: postId), latest.hasSameInteraction(as: updated)
+      else { return }
+      let main = model.isMain
+        ? MainRowContext(title: model.sourceTitle, toolbar: self.lastPublishedToolbar)
+        : nil
+      let keys = Self.rowKeys(for: updated, main: main)
+      // 期间整页重发过：可能已经带上这次改动，也可能换了宽度或挪了行号，都要重新对一遍。
+      guard self.lastPublishedFingerprints[postId] != keys.fingerprint else { return }
+      guard let row = self.rowPosts.firstIndex(where: { $0.id == postId }),
+            self.lastPublishedModels.indices.contains(row),
+            self.lastPublishedIdentities.indices.contains(row)
+      else { return }
+      guard TiebaPostRowMetrics.shared.row(pageKey: key, index: row) === current else {
+        self.republishRow(postId: postId)
+        return
       }
+      // 复用缓存跟着一起换，否则下一次翻页会拿改动前的模型盖回来。
+      self.rowPosts[row] = updated
+      self.lastPublishedModels[row] = model
+      self.lastPublishedFingerprints[postId] = keys.fingerprint
+      self.lastPublishedIdentities[row] = keys.identity
+      TiebaPostRowMetrics.shared.replace(pageKey: key, index: row, model: model)
+      self.list.setPage(pageKey: key, identities: self.lastPublishedIdentities)
     }
   }
 
   /// 按 id 取当前楼：主贴钉在 mainPost、回复在 posts。
   /// 主贴被排除出 posts（第 0 行单独发布），只查一个集合会让主贴的乐观更新、
   /// 失败回滚、单行重建三条链路一起空转（点红心不动、失败也不回滚）。
-  private func sourcePost(id: String) -> TiebaThreadPost? {
+  func sourcePost(id: String) -> TiebaThreadPost? {
     if let parent = mainPost, parent.id == id { return parent }
     return posts.first { $0.id == id }
   }
@@ -305,7 +303,10 @@ extension TiebaThreadViewController {
     } else if var parent = mainPost, parent.id == postId {
       patch(&parent)
       mainPost = parent
+    } else {
+      return
     }
+    markEdited(postId)
   }
 
   func share(post: TiebaThreadPost?) {
@@ -447,6 +448,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           threadId: targetThreadId,
           optionIndexes: nextPolled
         )
+        self.markEdited(postId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "投票成功", style: .success)
       } catch {
@@ -462,33 +464,23 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
   /// 不额外发一次取消赞请求），失败把赞态与 thread 浮条一起回滚。
   private func toggleDisagree(postId: String) {
     guard let snapshot = sourcePost(id: postId) else { return }
-    guard requireLogin(), runOnce("disagree:\(postId)") else { return }
-    let next = !snapshot.isDisagree
     let isMain = postId == mainPost?.id
+    // 踩和赞是服务端同一个互斥状态，共用一个在途标记：同时在途时谁先回来都会把另一个退错。
+    let actionKey = isMain ? Self.threadAgreeKey : "agree:\(postId)"
+    guard requireLogin(), runOnce(actionKey) else { return }
+    let next = !snapshot.isDisagree
     // 主贴踩落到首楼 id（与点赞同判据）；objs_type 3 = 帖级、1 = 楼层。
     let targetPostId = isMain && firstFloorPostId.isEmpty == false ? firstFloorPostId : postId
     let objType = isMain ? 3 : 1
-    let threadBefore = thread
+    let clearsAgree = next && snapshot.isAgree
+    let clearsThreadAgree = next && isMain && thread?.hasAgree == true
     TiebaSceneHaptics.fire("toggle")
-    if next, snapshot.isAgree {
-      if isMain, var current = thread {
-        current.hasAgree = false
-        current.zanNum = max(0, current.zanNum - 1)
-        thread = current
-        syncFloatingBar()
-      }
-      patchPost(postId) { post in
-        post.isAgree = false
-        post.agreeNum = max(0, post.agreeNum - 1)
-      }
-    }
-    patchPost(postId) { post in
-      post.isDisagree = next
-      post.disagreeNum = max(0, post.disagreeNum + (next ? 1 : -1))
-    }
+    if clearsThreadAgree { setThreadAgreed(false) }
+    if clearsAgree { setAgreed(false, postId: postId) }
+    setDisagreed(next, postId: postId)
     republishRow(postId: postId)
     Task { @MainActor in
-      defer { self.finishOnce("disagree:\(postId)") }
+      defer { self.finishOnce(actionKey) }
       do {
         try await TiebaThreadActionAPI.setDisagree(
           threadId: self.thread?.id ?? self.threadId,
@@ -496,23 +488,27 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           disagree: next,
           objType: objType
         )
+        self.markEdited(postId)
+        if clearsThreadAgree { self.markEdited(Self.threadAgreeKey) }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已点踩" : "已取消点踩", style: .success)
       } catch {
-        self.patchPost(postId) { post in
-          post.isDisagree = snapshot.isDisagree
-          post.disagreeNum = snapshot.disagreeNum
-          post.isAgree = snapshot.isAgree
-          post.agreeNum = snapshot.agreeNum
-        }
-        if isMain {
-          self.thread = threadBefore
-          self.syncFloatingBar()
-        }
+        if clearsThreadAgree { self.setThreadAgreed(true) }
+        if clearsAgree { self.setAgreed(true, postId: postId) }
+        self.setDisagreed(!next, postId: postId)
         self.republishRow(postId: postId)
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点踩失败，请稍后重试", style: .error)
       }
+    }
+  }
+
+  /// 楼层踩的显示态写入，规则同 setThreadAgreed。
+  private func setDisagreed(_ disagreed: Bool, postId: String) {
+    patchPost(postId) {
+      guard $0.isDisagree != disagreed else { return }
+      $0.isDisagree = disagreed
+      $0.disagreeNum = max(0, $0.disagreeNum + (disagreed ? 1 : -1))
     }
   }
 }

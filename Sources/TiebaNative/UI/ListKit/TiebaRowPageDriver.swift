@@ -29,12 +29,9 @@ public final class TiebaRowPageDriver {
   /// 上次发布带的"落地钩子"（搜索页的 reveal 用它）。与发布路径同生命周期：
   /// 宽度未就位而被推迟的那次发布，补发落地时也要补跑它 —— 否则首屏会停在隐藏状态。
   private var lastOnLanded: (@MainActor () -> Void)?
-  /// 上一次「宿主自建模型」发布的两个闭包：宽度变化 / 缺页自愈时用它以同页键重推。
+  /// 上一次「宿主自建模型」发布的重推入口：宽度变化 / 缺页自愈时用它以同页键重推。
   /// 两条发布路径互斥 —— 同一屏只走一条发布路径，谁发布谁就把另一条清空。
-  private var lastPrepared: (
-    prepare: @Sendable (String, CGFloat) -> Void,
-    land: @MainActor (String) -> Void
-  )?
+  private var replayPrepared: (@MainActor () -> Void)?
 
   /// 发布序号（单调递增）。**回主守卫必须同时比它**：纯追加（loadMore）与 fresh:false
   /// （乐观点赞）都不换页键，只比 pageKey 时两次在途测量的完成闭包会互相覆盖 ——
@@ -107,9 +104,8 @@ public final class TiebaRowPageDriver {
   /// 而且重推现在**很便宜**：行级度量缓存键 = 内容身份，重推是"内容全命中 + 重建页索引"，
   /// 不再是整页 TextKit 重测 —— 这正是这道重复保险可以撤掉的直接原因。
   public func republishCurrentPage() {
-    if let prepared = lastPrepared {
-      publishPrepared(
-        fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
+    if let replay = replayPrepared {
+      replay()
       return
     }
     if !pageKey.isEmpty, let makeTyped = lastMakeTypedInputs {
@@ -129,9 +125,8 @@ public final class TiebaRowPageDriver {
     guard quantized != lastWidth else { return }
     lastWidth = quantized
     guard !pageKey.isEmpty else { return }
-    if let prepared = lastPrepared {
-      publishPrepared(
-        fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
+    if let replay = replayPrepared {
+      replay()
       return
     }
     if let makeTyped = lastMakeTypedInputs {
@@ -156,14 +151,18 @@ public final class TiebaRowPageDriver {
   ///   页键 —— 换键 = 整页 reload，而"滚到底加载下一页"正好发生在这个时刻。
   /// - Parameter prepare: 后台执行（驱动已放到 detached），参数是**本次页键与量化宽度**
   ///   （模型构造要用它们，所以由驱动传进来，宿主不要自己再算）。宿主在这里造模型 + 测量，
-  ///   结果写进宿主持有的属性；**不要**在这里碰列表/UIKit。
-  /// - Parameter land: 双守卫（页键 + 序号）通过后回主调用，参数是本次页键。宿主在这里
-  ///   `setPage` / reveal / 滚动恢复 —— 不需要自己再比 pageKey。
-  public func publishPrepared(
+  ///   把结果**返回**出来；**不要**在这里碰列表/UIKit，也不要写任何共享状态 ——
+  ///   换宽度重推会让同一个闭包同时跑两份。
+  /// - Parameter land: 守卫（页键 + 序号 + 宽度）通过后回主调用，参数是本次页键与这一次
+  ///   测量自己的结果。宿主在这里 `setPage` / reveal / 滚动恢复 —— 不需要自己再比 pageKey。
+  /// - Parameter replay: 换宽度 / 缺页自愈时的重推动作；不传就把这次的闭包原样再跑一遍。
+  ///   发布后还会改数据的宿主（楼层点赞）要自己传，否则重推会把改动前的内容放回来。
+  public func publishPrepared<Prepared: Sendable>(
     fresh: Bool,
     appendOnly: Bool,
-    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Void,
-    land: @escaping @MainActor (_ pageKey: String) -> Void
+    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Prepared,
+    land: @escaping @MainActor (_ pageKey: String, _ prepared: Prepared) -> Void,
+    replay: (@MainActor () -> Void)? = nil
   ) {
     publishSeq += 1
     let seq = publishSeq
@@ -176,8 +175,8 @@ public final class TiebaRowPageDriver {
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
     lastOnLanded = nil
-    lastPrepared = (prepare, land)
-    // 宽度未就位：直接返回，由 updateWidth 用 lastPrepared 以同页键补发（与强类型 feed 通道同款）。
+    armReplay(replay, prepare: prepare, land: land)
+    // 宽度未就位：直接返回，由 updateWidth 用 replayPrepared 以同页键补发（与强类型 feed 通道同款）。
     guard lastWidth > 0 else { return }
     runPrepared(seq: seq, key: pageKey, prepare: prepare, land: land)
   }
@@ -189,11 +188,12 @@ public final class TiebaRowPageDriver {
   /// 判定、绝不换页键（那条路要为主线程 O(行数) 的追加判据负责，这条路的追加语义由
   /// 宿主的调用时机直接表达）。页键、宽度闸门、发布序号、回主双守卫四件事仍归驱动。
   ///
-  /// `lastPrepared` 照常登记：宽度变化 / 缺页自愈时仍以**同页键**重推。宿主的闭包约定
+  /// 重推入口照常登记：宽度变化 / 缺页自愈时仍以**同页键**重推。宿主的闭包约定
   /// 与 `publishPrepared` 相同（按当前数据源造整页、落地幂等），因此重推不会把行数改少。
-  public func appendPrepared(
-    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Void,
-    land: @escaping @MainActor (_ pageKey: String) -> Void
+  public func appendPrepared<Prepared: Sendable>(
+    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Prepared,
+    land: @escaping @MainActor (_ pageKey: String, _ prepared: Prepared) -> Void,
+    replay: (@MainActor () -> Void)? = nil
   ) {
     guard !pageKey.isEmpty else { return }
     publishSeq += 1
@@ -202,31 +202,48 @@ public final class TiebaRowPageDriver {
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
     lastOnLanded = nil
-    lastPrepared = (prepare, land)
+    armReplay(replay, prepare: prepare, land: land)
     guard lastWidth > 0 else { return }
     runPrepared(seq: seq, key: pageKey, prepare: prepare, land: land)
   }
 
-  private func runPrepared(
+  /// 登记重推入口：宿主给了就用宿主的，没给就把这次的两个闭包原样再跑一遍。
+  private func armReplay<Prepared: Sendable>(
+    _ replay: (@MainActor () -> Void)?,
+    prepare: @escaping @Sendable (String, CGFloat) -> Prepared,
+    land: @escaping @MainActor (String, Prepared) -> Void
+  ) {
+    if let replay {
+      replayPrepared = replay
+    } else {
+      replayPrepared = { [weak self] in
+        self?.publishPrepared(fresh: false, appendOnly: true, prepare: prepare, land: land)
+      }
+    }
+  }
+
+  private func runPrepared<Prepared: Sendable>(
     seq: Int,
     key: String,
-    prepare: @escaping @Sendable (String, CGFloat) -> Void,
-    land: @escaping @MainActor (String) -> Void
+    prepare: @escaping @Sendable (String, CGFloat) -> Prepared,
+    land: @escaping @MainActor (String, Prepared) -> Void
   ) {
     let offscreen = list.isOffScreen
     // 宽度在进 Task 前取好：Task 里 self 是 weak，读属性要解包。
     let width = lastWidth
     Task { @MainActor [weak self] in
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+      let prepared = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
         prepare(key, width)
       }.value
       // 与强类型发布通道同一套双守卫：晚到的旧页测量不得覆盖新页。
       guard let self, self.pageKey == key, seq > self.landedSeq else { return }
+      // 测量期间宽度变了，updateWidth 已按新宽度重推；按旧宽度算出的行高不能上屏。
+      guard self.lastWidth == width else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
-      land(key)
+      land(key, prepared)
     }
   }
 
@@ -242,7 +259,7 @@ public final class TiebaRowPageDriver {
     lastMakeTypedInputs = makeInputs
     lastMakeTypedKindRows = nil
     lastOnLanded = onLanded
-    lastPrepared = nil
+    replayPrepared = nil
     guard lastWidth > 0 else {
       let identities = TiebaTypedFeedRowInput.identities(for: inputs)
       let appendOnly = !lastTypedIdentities.isEmpty
@@ -306,7 +323,7 @@ public final class TiebaRowPageDriver {
     lastMakeTypedKindRows = makeRows
     lastMakeTypedInputs = nil
     lastOnLanded = onLanded
-    lastPrepared = nil
+    replayPrepared = nil
     guard lastWidth > 0 else {
       let identities = TiebaTypedKindRow.identities(for: rows)
       let appendOnly = !lastTypedIdentities.isEmpty

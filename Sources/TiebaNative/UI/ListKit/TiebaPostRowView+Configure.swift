@@ -156,8 +156,8 @@ extension TiebaPostRowView {
       lastLikeSymbolName = likeSymbol
       likeIcon.image = TiebaSymbols.image(likeSymbol, pointSize: 18, weight: .regular)
     }
-    // 高赞回复用主色而非更淡的 tertiary 提示"这条值得先读"，只在未点赞时生效。
-    let quietActionColor = isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
+    // 没点过赞的心一律用普通图标色：高赞已有「高赞」标记，再染成主色会像自己已经赞过。
+    let quietActionColor = TiebaAccessibleColors.icon
     likeIcon.tintColor = model.post.isAgree ? model.palette.liked : quietActionColor
     likeControl.frame = plan.likeFrame
     likeLabel.isHidden = !showsLike || plan.likeCountFrame == nil
@@ -308,7 +308,7 @@ extension TiebaPostRowView {
         model: model,
         plan: model.plan,
         isHotReply: model.plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20,
-        quietActionColor: model.palette.primary
+        quietActionColor: TiebaAccessibleColors.icon
       )
       layoutPoll(model: model, plan: model.plan)
     }

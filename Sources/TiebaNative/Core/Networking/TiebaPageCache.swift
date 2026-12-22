@@ -372,6 +372,67 @@ final class TiebaPageCache: @unchecked Sendable {
     store(scope: scope, payload: payload, ttl: ttl)
   }
 
+  /// 发请求前取一次，回来交给 `storeInBackground(…ifUnchangedSince:)`：期间有缓存被作废，
+  /// 这份响应可能就是作废前的内容，不能再写回去。
+  var invalidationMark: Int { memory.withLock { $0.generation } }
+
+  func storeInBackground(
+    scope: TiebaPageCacheScope,
+    payload: Data,
+    ttl: TimeInterval,
+    ifUnchangedSince mark: Int
+  ) {
+    guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return }
+    let entry = Self.makeEntry(payload: payload, ttl: ttl)
+    memory.withLock { state in
+      guard state.generation == mark else { return }
+      if payload.count <= Self.memoryMaxEntryBytes {
+        Self.insertMemoryLocked(&state, scope: scope, entry: entry)
+      }
+      // 落盘也在锁里排队：作废是先改代际再排删除，这样两边的先后在库里不会颠倒。
+      enqueueStore(scope: scope, payload: payload, ttl: ttl)
+    }
+  }
+
+  /// 删掉一个帖子的全部页（各页码、排序、只看楼主、各账号）。点赞、投票、收藏成功后调用：
+  /// 缓存里还是操作前的状态，留着的话退出再进会把已赞、已投盖回去。
+  func removeThread(id threadId: String) {
+    guard threadId.isEmpty == false else { return }
+    let kind = TiebaPageCacheKind.thread.rawValue
+    // 页键以「帖子 id + 分隔符」开头（见 TiebaThreadAPI.cacheScope）。
+    let prefix = "\(threadId)\u{1F}"
+    memory.withLock { state in
+      let stale = state.entries.keys.filter { Self.isThreadKey($0, pagePrefix: prefix) }
+      for key in stale { Self.removeMemoryLocked(&state, key: key) }
+      state.generation += 1
+    }
+    TiebaSQLite.pageCache.enqueue { db in
+      // 上界用分隔符的下一个字符：[prefix, upper) 正好是以 prefix 开头的全部页键。
+      let sql = """
+        DELETE FROM \(TiebaDatabaseSchema.pageCacheTable)
+        WHERE kind = ?1 AND page_key >= ?2 AND page_key < ?3;
+        """
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
+        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+      }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
+      TiebaSQLiteCore.bind(statement, 1, kind)
+      TiebaSQLiteCore.bind(statement, 2, prefix)
+      TiebaSQLiteCore.bind(statement, 3, "\(threadId)\u{20}")
+      guard sqlite3_step(statement) == SQLITE_DONE else {
+        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+      }
+    }
+  }
+
+  /// 存储键 = 种类 + 账号 + 页键（见 TiebaPageCacheScope.storageKey），账号不限。
+  private static func isThreadKey(_ storageKey: String, pagePrefix: String) -> Bool {
+    let parts = storageKey.split(separator: "\u{1F}", maxSplits: 2, omittingEmptySubsequences: false)
+    guard parts.count == 3, parts[0] == TiebaPageCacheKind.thread.rawValue else { return false }
+    return parts[2].hasPrefix(pagePrefix)
+  }
+
   func remove(scope: TiebaPageCacheScope) {
     removeMemory(scope: scope)
     TiebaSQLite.pageCache.enqueue { db in

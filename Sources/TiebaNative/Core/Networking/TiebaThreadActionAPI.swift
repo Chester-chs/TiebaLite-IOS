@@ -54,7 +54,25 @@ enum TiebaThreadActionAPI {
       "tbs": try await TiebaSession.requireTbs(),
     ]
     if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
-    _ = try await TiebaSocialAPI.signedPost(path: "/c/c/agree/opAgree", fields: fields)
+    do {
+      _ = try await TiebaSocialAPI.signedPost(path: "/c/c/agree/opAgree", fields: fields)
+    } catch {
+      // 「已经点过赞」说明缓存里的未赞状态是错的，同样要作废。
+      if isAlreadyAgreed(error) { await discardCachedPages(threadId: threadId) }
+      throw error
+    }
+    await discardCachedPages(threadId: threadId)
+  }
+
+  /// 服务端回「已经点过赞」：目标状态其实已经达成。同一句话在不同通道抛的错误类型不同，按文案认。
+  static func isAlreadyAgreed(_ error: Error) -> Bool {
+    error.localizedDescription.contains("点过赞")
+  }
+
+  /// 写操作成功后作废这个帖子的页面缓存（里面还是操作前的状态），并允许它重新预热。
+  private static func discardCachedPages(threadId: String) async {
+    TiebaPageCache.shared.removeThread(id: threadId)
+    await TiebaThreadWarmup.forget(threadId)
   }
 
   // MARK: - 帖内投票（cmd=309006，aiotieba add_poll 同形）
@@ -94,6 +112,7 @@ enum TiebaThreadActionAPI {
     try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 1)
     // Android 手写 pb 口径：AddPollPostReponse { data(=1){error_code,error_msg}, error(=2) }。
     try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 2)
+    await discardCachedPages(threadId: threadId)
   }
 
   /// 解析帖级写操作（点赞/收藏）真正的首楼 post id。
@@ -110,6 +129,7 @@ enum TiebaThreadActionAPI {
   static func resolveThreadFirstPostId(threadId: String, known: String = "") async -> String? {
     guard !threadId.isEmpty else { return nil }
     if isUsableFirstFloorPostId(known, threadId: threadId) { return known }
+    if let remembered = firstPostIds.withLock({ $0[threadId] }) { return remembered }
     guard let page = try? await TiebaThreadAPI.page(
       threadId: threadId,
       page: 1,
@@ -119,13 +139,25 @@ enum TiebaThreadActionAPI {
     ) else { return nil }
     if let first = page.posts.first(where: { $0.floor == 1 })?.id,
        isUsableFirstFloorPostId(first, threadId: threadId) {
+      rememberFirstPostId(first, threadId: threadId)
       return first
     }
     if let fromThread = page.thread?.firstPostId,
        isUsableFirstFloorPostId(fromThread, threadId: threadId) {
+      rememberFirstPostId(fromThread, threadId: threadId)
       return fromThread
     }
     return nil
+  }
+
+  /// 查到过的首楼 id。它不会变，而点赞成功会作废帖子缓存，不记住的话每点一次都要多拉一页。
+  private static let firstPostIds = TiebaMutex<[String: String]>([:])
+
+  private static func rememberFirstPostId(_ postId: String, threadId: String) {
+    firstPostIds.withLock { known in
+      if known.count >= 200 { known.removeAll(keepingCapacity: true) }
+      known[threadId] = postId
+    }
   }
 
   /// 真首楼 pid 判据：非空、非 "0"、且不等于帖子 id（等于帖子 id 说明是映射层兜底值）。
@@ -152,6 +184,7 @@ enum TiebaThreadActionAPI {
       if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
       _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/rmstore", fields: fields)
     }
+    await discardCachedPages(threadId: threadId)
   }
 
   /// 删除帖子（postId 空）或楼层（isfloor=1）。

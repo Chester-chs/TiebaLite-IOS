@@ -13,6 +13,8 @@ final class TiebaThreadMoreSignal {
     case selectSort(TiebaThreadSort)
     case jump
     case share
+    /// 楼中楼页里给父楼点赞 / 取消已经成功：帖子页同一层跟着变。
+    case floorAgreed(postId: String, agreed: Bool)
   }
 
   static let shared = TiebaThreadMoreSignal()

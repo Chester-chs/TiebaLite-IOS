@@ -58,4 +58,72 @@ extension TiebaThreadViewController {
   func handleScroll(_ scrollView: UIScrollView) {
     floatingBar.handleScroll(scrollView)
   }
+
+  // MARK: - 阅读位置
+
+  /// 屏幕上最靠上、换页后还在列表里的那一行，和它相对滚动位置的偏移。
+  func readingAnchor(within ids: Set<String>) -> (postId: String, offset: CGFloat)? {
+    let collectionView = list.collectionView
+    let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+    for indexPath in collectionView.indexPathsForVisibleItems.sorted() {
+      guard rowPosts.indices.contains(indexPath.item),
+            ids.contains(rowPosts[indexPath.item].id),
+            let frame = collectionView.layoutAttributesForItem(at: indexPath)?.frame,
+            frame.maxY > top
+      else { continue }
+      return (rowPosts[indexPath.item].id, frame.minY - collectionView.contentOffset.y)
+    }
+    return nil
+  }
+
+  /// 裁掉开头的楼层后，把刚才读的那一行放回屏幕上原来的位置。
+  func restoreReading(at anchor: (postId: String, offset: CGFloat)) {
+    guard let index = rowPosts.firstIndex(where: { $0.id == anchor.postId }) else { return }
+    let collectionView = list.collectionView
+    // 旧的滚动量此刻压在新列表的末尾，量布局时会被当成又触底一次、连着翻好几页。
+    list.reachEndArmed = false
+    collectionView.layoutIfNeeded()
+    if let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame {
+      setScrollOffset(frame.minY - anchor.offset)
+    }
+    list.reachEndArmed = true
+    list.reachEndGateDirty = true
+  }
+
+  /// 换了只看楼主 / 排序后从回复开头看起：工具栏已经滚出屏幕顶部才动，停在工具栏上。
+  /// 不动的话，长列表换成短列表会直接停在末尾。
+  func scrollToRepliesIfPassed() {
+    let collectionView = list.collectionView
+    collectionView.layoutIfNeeded()
+    guard let main = lastPublishedModels.first, main.isMain,
+          let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame
+    else {
+      list.scrollToTop(animated: false)
+      return
+    }
+    let repliesY = frame.minY + (main.plan.toolbarFrame?.minY ?? frame.height)
+      - collectionView.adjustedContentInset.top
+    guard collectionView.contentOffset.y > repliesY else { return }
+    setScrollOffset(repliesY)
+  }
+
+  /// 从消息、收到的赞进帖：滚到那条回复。行还没落地、或页面还没进窗口（安全区没定，
+  /// 滚过去会被导航栏盖住）就先留着，落地和 viewDidAppear 各试一次。
+  func scrollToLandingPostIfNeeded() {
+    guard let target = landingPostId, hasLandedFirstPage, view.window != nil else { return }
+    landingPostId = nil
+    guard let index = rowPosts.firstIndex(where: { $0.id == target }), index > 0 else { return }
+    view.layoutIfNeeded()
+    list.scrollToRow(index: index, animated: false)
+  }
+
+  private func setScrollOffset(_ y: CGFloat) {
+    let collectionView = list.collectionView
+    let inset = collectionView.adjustedContentInset
+    let minY = -inset.top
+    let maxY = max(minY, collectionView.contentSize.height + inset.bottom - collectionView.bounds.height)
+    list.withoutScrollCallbacks {
+      collectionView.contentOffset.y = min(max(y, minY), maxY)
+    }
+  }
 }

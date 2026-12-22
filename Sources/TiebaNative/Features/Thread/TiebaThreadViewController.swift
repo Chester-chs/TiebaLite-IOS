@@ -12,10 +12,14 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var screenRightBarItems: [UIBarButtonItem]? { forumBarItems() }
 
   let threadId: String
-  /// 进帖定位锚点（回复 pid）。带锚点取页失败时会清空重试一次（见 reload），
-  /// 所以是 var。
+  /// 进帖定位锚点（回复 pid）。首包落地、或服务端说这条回复取不到，就清空（见 reload / apply）：
+  /// 一直带着它，下拉刷新回不到第 1 页。
   var postId: String?
-  private let fromFavorites: Bool
+  /// 首包里找到的锚点楼层，等行落地后滚过去。
+  var landingPostId: String?
+  /// 锚点被服务端拒绝，正在不带锚点重取；取到了才告诉用户那条回复可能没了。
+  private var isRetryingWithoutAnchor = false
+  let fromFavorites: Bool
   let knownSnapshot: TiebaThreadSnapshot?
   /// 右上角吧名栏的构建缓存：每次 apply/loadMore 都走 syncNativeScreenChrome →
   /// forumBarItems()，若每次都新建 customView，头像会重新走一遍异步加载而闪一下
@@ -26,7 +30,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 回复排序（三档：热门/正序/倒序）。默认热门——服务端三档里热门是"按热度看帖"
   /// 最常用的入口，正/倒序是浏览顺序。
   var sort: TiebaThreadSort = .hot
+  /// 屏上这份列表实际对应的档位。换档成功才跟上；失败时 seeLz / sort 退回到它，
+  /// 不然会拿新条件接着翻旧列表。
+  var landedSeeLz = false
+  var landedSort: TiebaThreadSort = .hot
   var isCollected: Bool
+  /// 用户在本页点过收藏：之后不再用服务端回的状态覆盖星标。
+  var didToggleCollect = false
 
   let floatingBar = TiebaThreadFloatingBar()
   #if DEBUG
@@ -41,6 +51,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 只有整页跳转/首包才更新；否则"切排序"会把主贴卡一起换掉甚至换没。
   var mainPost: TiebaThreadPost?
   var totalPages = 0
+  /// 当前列表的首包是什么时候从服务端取回的。翻页不用比它更早的缓存。
+  var listFetchedAt: Int64 = 0
   var recordedVisit = false
   private var moreSignalToken: UUID?
   /// 长帖保留上限（原 MAX_POSTS）：头楼保留，其余丢弃最早追加的尾部之外的头。
@@ -50,6 +62,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 重造整页（触底加载 400 楼全部重测，后台数百 ms 与滚动抢 CPU）。
   var lastPublishedModels: [TiebaPostRowModel] = []
   var lastPublishedFingerprints: [String: String] = [:]
+  /// 上一轮交给列表的行身份（与行下标对应）：单行重建只换自己那一个，其余行原样交回。
+  var lastPublishedIdentities: [TiebaRowDiff.Entry.Identity] = []
   var lastPublishedWidth: CGFloat = 0
   var lastPublishedToolbar = ""
   /// 首屏尾批任务（B5 两段发布的第二段）。
@@ -59,6 +73,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 首个页面是否已落地：渐进发布只发生在它之前（之后的 fresh 换页说明已有内容、
   /// 骨架早撤了，再做截断只会让已渲染的列表闪一下缺行）。
   var hasLandedFirstPage = false
+  /// 这次换页只是裁掉了开头的楼层：落地后把正在读的那一楼放回原处。
+  var restoresReadingPosition = false
+  /// 换了只看楼主 / 排序：落地后如果回复开头已经滚过去了，就回到那里。
+  var scrollsToReplies = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。
   private var showShortcut = true
   /// 控制浮条入场只在该次 appear 后触发一次，避免 viewWillAppear 的
@@ -83,7 +101,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     self.fromFavorites = fromFavorites
     let collectSeeLz = TiebaPreferenceSnapshot.bool("collectSeeLz", default: true)
     let collectDescSort = TiebaPreferenceSnapshot.bool("collectDescSort", default: false)
-    self.seeLz = seeLz || (fromFavorites && collectSeeLz)
+    let initialSeeLz = seeLz || (fromFavorites && collectSeeLz)
+    self.seeLz = initialSeeLz
+    self.landedSeeLz = initialSeeLz
     // 默认回复排序（issue #10）：偏好键 defaultPostSort，value = TiebaThreadSort.rawValue。
     // 收藏页的"倒序查看"优先于全局默认档。
     let defaultPostSort = TiebaThreadSort(
@@ -91,7 +111,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         TiebaPreferences.string("defaultPostSort", allowed: ["2", "0", "1"], default: "2")
       ) ?? TiebaThreadSort.hot.rawValue
     ) ?? .hot
-    self.sort = (fromFavorites && collectDescSort) ? .desc : defaultPostSort
+    let initialSort: TiebaThreadSort = (fromFavorites && collectDescSort) ? .desc : defaultPostSort
+    self.sort = initialSort
+    self.landedSort = initialSort
     self.isCollected = fromFavorites
     super.init(nibName: nil, bundle: nil)
   }
@@ -162,6 +184,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // Hero 返回/首次落位完成后，浮条再做 10pt 的短浮入；它只动 chrome，
     // 不抢主贴卡目标几何，也不会与导航转场同时抢第一帧。
     floatingBar.playEntranceIfNeeded()
+    scrollToLandingPostIfNeeded()
     if isFirstAppearance, !hasPlayedFirstScreenEntrance {
       hasPlayedFirstScreenEntrance = true
       playFirstScreenEntrance()
@@ -209,9 +232,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       return
     }
     isLoading = true
+    // 在途的翻页到此作废，由这次请求接手翻页标记和页脚。
+    isLoadingMore = false
     loadGeneration += 1
     let generation = loadGeneration
-    if posts.isEmpty { showState(.loading) }
+    let edits = editRevision
+    if !hasContent { showState(.loading) }
     Task { @MainActor in
       defer {
         // 期间被更新的代际（切排序/切只看楼主）接管：它自己收尾 isLoading。
@@ -230,27 +256,34 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           // 只有下拉刷新才绕过缓存。
           preferCache: !self.isUserRefresh
         )
-        self.apply(page, replacing: true, generation: generation)
-        if generation == self.loadGeneration, self.isUserRefresh {
+        guard generation == self.loadGeneration else { return }
+        self.apply(page, replacing: true, generation: generation, editsBefore: edits)
+        if self.isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
+        }
+        if self.isRetryingWithoutAnchor {
+          self.isRetryingWithoutAnchor = false
+          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
         }
       } catch {
         guard generation == self.loadGeneration else { return }
         // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
         // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
         // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
-        // 落不到被推荐的那一楼。
-        if let anchored = self.postId, !anchored.isEmpty {
+        // 落不到被推荐的那一楼。断网、超时不算：锚点留着，重试还能落到那一楼。
+        if let anchored = self.postId, !anchored.isEmpty, Self.isServerRejection(error) {
           self.postId = nil
+          self.isRetryingWithoutAnchor = true
           self.isLoading = false
           self.reload()
-          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
           return
         }
-        if self.posts.isEmpty {
-          self.showState(.error(error.localizedDescription))
-        } else {
+        self.isRetryingWithoutAnchor = false
+        if self.hasContent {
+          self.list.footerState = self.restingFooter
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        } else {
+          self.showState(.error(error.localizedDescription))
         }
       }
     }
@@ -261,12 +294,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     isLoadingMore = true
     list.footerState = .loading
     let generation = loadGeneration
+    let edits = editRevision
     Task { @MainActor in
+      var didFail = false
       defer {
-        self.isLoadingMore = false
-        // 代际不符 = 期间已整页替换（只看楼主/倒序/跳页）：footer 交给新代际的 apply。
+        // 代际不符 = 期间已整页替换（只看楼主/倒序/跳页）：翻页标记和 footer 都归新代际。
+        // 失败时留一颗可点的「重试」：.more 态没有按钮，用户只能来回划着碰运气。
         if generation == self.loadGeneration {
-          self.list.footerState = self.hasMore ? .more : .none
+          self.isLoadingMore = false
+          self.list.footerState = didFail ? .retry : self.restingFooter
         }
       }
       do {
@@ -274,23 +310,33 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           threadId: self.threadId,
           page: self.currentPage + 1,
           postId: nil,
-          seeLz: self.seeLz,
-          sort: self.sort,
-          preferCache: !self.isUserRefresh
+          seeLz: self.landedSeeLz,
+          sort: self.landedSort,
+          cacheNotBefore: self.listFetchedAt
         )
         guard generation == self.loadGeneration else { return }
-        self.apply(page, replacing: false, generation: generation)
+        self.apply(page, replacing: false, generation: generation, editsBefore: edits)
       } catch {
         guard generation == self.loadGeneration else { return }
+        didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
+  }
+
+  /// 已经有东西可看（只有主贴、一条回复都没有也算）：刷新和失败都不能把它换成整页状态。
+  var hasContent: Bool { mainPost != nil || !posts.isEmpty }
+
+  /// 没有请求在途时页脚该有的样子。
+  var restingFooter: TiebaKindFooterState {
+    posts.isEmpty ? .empty : (hasMore ? .more : .none)
   }
 
   /// 字号、作者栏显示偏好或媒体布局变化时，下一趟整页按新几何重测。
   override func discardReuseMemoForAppearance() {
     lastPublishedModels = []
     lastPublishedFingerprints = [:]
+    lastPublishedIdentities = []
     lastPublishedWidth = 0
     lastPublishedToolbar = ""
   }

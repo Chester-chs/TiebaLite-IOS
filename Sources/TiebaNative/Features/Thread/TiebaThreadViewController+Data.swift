@@ -15,7 +15,9 @@ extension TiebaThreadViewController {
     // 药丸已显示新档位、列表还是上一次的内容（用户实证"残留切换前的内容"）。
     loadGeneration += 1
     let generation = loadGeneration
+    let edits = editRevision
     isLoading = true
+    isLoadingMore = false
     // 换档要等一次服务端往返（~1.3s）：期间挂个 spinner 药丸，否则点完界面毫无反应
     //（用户实证"没有加载动画"）。
     pill.show(text: "正在加载", progress: nil)
@@ -35,10 +37,17 @@ extension TiebaThreadViewController {
           // 换排序/只看楼主是用户显式动作，他要的是按新档位重新拉一遍，不吃缓存。
           preferCache: false
         )
-        self.apply(page, replacing: true, generation: generation, keepMain: true)
-        if generation == self.loadGeneration { self.pill.hide() }
+        guard generation == self.loadGeneration else { return }
+        self.apply(
+          page, replacing: true, generation: generation, editsBefore: edits, keepMain: true)
+        self.pill.hide()
       } catch {
         guard generation == self.loadGeneration else { return }
+        // 列表还是上一档的内容：选项退回去，按钮不谎报，同一档也能再点一次。
+        self.seeLz = self.landedSeeLz
+        self.sort = self.landedSort
+        self.pill.hide()
+        self.list.footerState = self.restingFooter
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
@@ -47,8 +56,10 @@ extension TiebaThreadViewController {
   func jump(to page: Int) {
     guard !isLoading else { return }
     isLoading = true
+    isLoadingMore = false
     loadGeneration += 1
     let generation = loadGeneration
+    let edits = editRevision
     Task { @MainActor in
       defer {
         if generation == self.loadGeneration { self.isLoading = false }
@@ -59,10 +70,11 @@ extension TiebaThreadViewController {
           page: page,
           postId: nil,
           seeLz: self.seeLz,
-          sort: self.sort
+          sort: self.sort,
+          cacheNotBefore: self.listFetchedAt
         )
         guard generation == self.loadGeneration else { return }
-        self.apply(result, replacing: true, generation: generation)
+        self.apply(result, replacing: true, generation: generation, editsBefore: edits)
         if result.current == page {
           self.list.scrollToTop(animated: true)
         } else {
@@ -70,41 +82,75 @@ extension TiebaThreadViewController {
         }
       } catch {
         guard generation == self.loadGeneration else { return }
+        self.list.footerState = self.restingFooter
         TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
       }
     }
   }
 
+  /// 服务端明确回了错误码，才说明按这个楼层锚点取不到内容；断网、超时、网关错误都不算。
+  static func isServerRejection(_ error: Error) -> Bool {
+    if error is TiebaViewModelError { return true }
+    if let error = error as? TiebaForumAPIError, case .api = error { return true }
+    return false
+  }
+
   /// keepMain = 只看楼主/正序倒序的"只换回复"：主贴引用与页键都不动（换页键会让
   /// 列表走整页 reload，观感像整页重新加载了一遍——用户实证）。
+  /// editsBefore = 发请求时的 editRevision：之后在本机点的赞、投的票，响应里还没有。
   func apply(
-    _ page: TiebaThreadPage,
+    _ response: TiebaThreadPage,
     replacing: Bool,
     generation: Int,
+    editsBefore: Int,
     keepMain: Bool = false
   ) {
     guard generation == loadGeneration else { return }
+    var page = response
     var trimmed = false
     if replacing {
+      restoreLocalState(in: &page, since: editsBefore)
+      listFetchedAt = page.fetchedAt
+      landedSeeLz = seeLz
+      landedSort = sort
+      let anchor = postId
+      postId = nil
+      // 消息里的 pid 也可能是楼中楼的回复：落到带着它的那一层。
+      landingPostId = anchor.flatMap { anchor in
+        page.posts.first { post in
+          post.id == anchor || post.subPosts.contains { $0.id == anchor }
+        }?.id
+      }
       thread = page.thread ?? thread
+      if !didToggleCollect, let info = page.thread {
+        // 从收藏页进来的一定已收藏；其余以服务端为准。
+        isCollected = info.isCollected || fromFavorites
+      }
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
       // 那就保留上一份钉住的主贴（换掉 = 主贴卡整块消失，用户实证"切排序主贴没了"）。
-      if !keepMain,
-        let op = page.posts.first(where: { $0.floor == 1 }) ?? (postId == nil ? page.posts.first : nil)
-      {
+      // 拿整页第一条顶替只限普通方式打开的第 1 页：带锚点或跳到后面的页，第一条是普通回复。
+      let op = page.posts.first { $0.floor == 1 }
+      if keepMain {
+        if mainPost == nil { mainPost = op }
+      } else if let op = op ?? (anchor == nil && page.current <= 1 ? page.posts.first : nil) {
         mainPost = op
       }
-      posts = page.posts.filter { $0.id != mainPost?.id }
+      posts = Self.uniquePosts(page.posts, excluding: Set([mainPost?.id].compactMap { $0 }))
+      scrollsToReplies = keepMain
+      restoresReadingPosition = false
     } else {
-      thread = page.thread ?? thread
+      // 翻页回来的帖子信息可能比屏上的旧（点赞数、已赞、回复数）：只在还没有时补上。
+      if thread == nil { thread = page.thread }
       // 服务端每页都会回吐楼主楼层：按 id 去重（主贴单独钉着，不进回复数组）。
-      let existing = Set(posts.map(\.id))
-      posts.append(contentsOf: page.posts.filter { !existing.contains($0.id) && $0.id != mainPost?.id })
+      var known = Set(posts.map(\.id))
+      if let mainId = mainPost?.id { known.insert(mainId) }
+      posts.append(contentsOf: Self.uniquePosts(page.posts, excluding: known))
       if posts.count > Self.maxPosts {
         posts = Array(posts.suffix(Self.maxPosts))
         // 裁尾丢头会整体前移既有行下标，而快照标识是位置身份 (pageKey#index)：必须视同
         // 整页替换（换页键重测），否则屏上 cell 还显旧楼、行内事件已指向别的楼。
         trimmed = true
+        restoresReadingPosition = true
       }
     }
     currentPage = page.current
@@ -119,7 +165,7 @@ extension TiebaThreadViewController {
       showState(.empty)
     } else {
       showList()
-      list.footerState = posts.isEmpty ? .empty : (hasMore ? .more : .none)
+      list.footerState = restingFooter
       // ⚠️ 只有"整页替换"才换页键。loadMore 是**追加**：换键 = 快照里所有
       // item 标识 (pageKey#index) 全变 → TiebaKindListView 走 applySnapshotUsingReloadData，
       // 可见楼层 cell 全部回收重建（每行 UITextView 全文重排 10-30ms、图片请求重发、
@@ -149,13 +195,49 @@ extension TiebaThreadViewController {
     #endif
   }
 
-  /// 后台测量结果盒：prepare 在 detached 上写、land 在主线程读；两者在**同一个 Task 内
-  /// 顺序 await**（写在前、读在后），不存在并发访问 —— 这是 @unchecked Sendable 的论据。
-  private final class PreparedThreadPage: @unchecked Sendable {
-    var models: [TiebaPostRowModel] = []
-    var posts: [TiebaThreadPost] = []
-    var identities: [TiebaRowDiff.Entry.Identity] = []
-    var fingerprints: [String: String] = [:]
+  /// 请求在途时本机改过的赞 / 踩 / 投票，响应里还是改之前的样子：这些楼层沿用本机状态。
+  private func restoreLocalState(in page: inout TiebaThreadPage, since revision: Int) {
+    let agreeInFlight = inFlight.contains(Self.threadAgreeKey)
+    for index in page.posts.indices {
+      let id = page.posts[index].id
+      guard keepsLocalState(id, since: revision) || (agreeInFlight && id == mainPost?.id),
+            let local = sourcePost(id: id)
+      else { continue }
+      page.posts[index].adoptInteraction(from: local)
+    }
+    if agreeInFlight || isEdited(Self.threadAgreeKey, since: revision), let local = thread {
+      page.thread?.hasAgree = local.hasAgree
+      page.thread?.zanNum = local.zanNum
+    }
+  }
+
+  /// 一次后台测量的结果。每次测量各返回一份，互不共享。
+  private struct PreparedThreadPage: Sendable {
+    var models: [TiebaPostRowModel]
+    var posts: [TiebaThreadPost]
+    var identities: [TiebaRowDiff.Entry.Identity]
+    var fingerprints: [String: String]
+  }
+
+  /// 主贴行除了楼层内容还要看的两样：标题（改标题会换行）和工具栏（换档要重配按钮）。
+  struct MainRowContext: Sendable {
+    let title: String
+    let toolbar: String
+  }
+
+  /// 一行的内容指纹（模型复用判据）和列表身份。整页发布与单行重建都从这里取，两边必须一致。
+  /// main 只给主贴行传；普通回复的身份与标题、工具栏无关。
+  nonisolated static func rowKeys(
+    for post: TiebaThreadPost,
+    main: MainRowContext?
+  ) -> (fingerprint: String, identity: TiebaRowDiff.Entry.Identity) {
+    let content = TiebaPostRowIdentity.fingerprint(of: post)
+    guard let main else { return (content, TiebaPostRowIdentity.make(post, fingerprint: content)) }
+    let fingerprint = "\(content)|title:\(main.title)"
+    // 切换只看楼主或排序时，正文没变，主帖上的按钮却要跟着新模型重配。
+    let identity = TiebaPostRowIdentity.make(
+      post, fingerprint: "\(fingerprint)|toolbar:\(main.toolbar)")
+    return (fingerprint, identity)
   }
 
   /// publish 的统一实现。
@@ -169,7 +251,10 @@ extension TiebaThreadViewController {
     // [B5] 首屏两段发布（见 scheduleFirstScreenTailAppend）：首次填充整页时第一段只发
     // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层后台测完后经同页增量入口补齐。
     if fresh { cancelFirstScreenStaging() }
-    let staging = fresh && !hasLandedFirstPage && allSource.count > firstScreenHeadCount
+    // 重推（宽度就位 / 换宽度）也可能发生在首屏落地之前，所以不看 fresh。要滚到某一楼时
+    // 不分段：那一楼多半不在头批里。
+    let staging = !samePageAppend && !hasLandedFirstPage && landingPostId == nil
+      && allSource.count > firstScreenHeadCount
     if staging { firstScreenStagingActive = true }
     let source = staging ? Array(allSource.prefix(firstScreenHeadCount)) : allSource
     let generation = loadGeneration
@@ -206,8 +291,9 @@ extension TiebaThreadViewController {
     // 页码**不进**指纹：翻页只改工具栏那行文案，主贴行的行高/plan/正文都不变。
     // 进了指纹就是每翻一页把主贴卡重建 + 重测一次（正文一次完整 CoreText 排版）。
     let toolbarFingerprint = "\(toolbar.replyNum)|\(toolbar.seeLz)|\(toolbar.sort.rawValue)"
-    let box = PreparedThreadPage()
-    let prepare: @Sendable (String, CGFloat) -> Void = { key, width in
+    let mainContext = MainRowContext(title: threadTitle, toolbar: toolbarFingerprint)
+    let editsBefore = editRevision
+    let prepare: @Sendable (String, CGFloat) -> PreparedThreadPage = { key, width in
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
@@ -221,19 +307,15 @@ extension TiebaThreadViewController {
           if blockFilter.isContentBlocked(post.plainText) { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
-        // 标题在 thread 上，单看楼层数据无法识别改标题造成的换行和行高变化。
-        let postContent = Self.postFingerprint(post)
-        let fingerprint = isMain ? "\(postContent)|title:\(threadTitle)" : postContent
-        fingerprints[post.id] = fingerprint
-        // 切换只看楼主或排序时，正文没变，主帖上的按钮却要跟着新模型重配。
-        // 页码仍走下方的局部刷新，普通回复的身份也保持不变。
-        let rowFingerprint = isMain ? "\(fingerprint)|toolbar:\(toolbarFingerprint)" : fingerprint
-        identities.append(TiebaPostRowIdentity.make(post, fingerprint: rowFingerprint))
+        // 页码不在里面，仍走下方的局部刷新。
+        let keys = Self.rowKeys(for: post, main: isMain ? mainContext : nil)
+        fingerprints[post.id] = keys.fingerprint
+        identities.append(keys.identity)
         // 未变行复用：同一 id、行指纹相同、宽度与主贴工具栏未变 → 上一份模型
         // 原样复用（emoji 升级缓存/plan/测量全部继承，零重测）。
         if width == previousWidth,
            let prev = previousById[post.id],
-           previousFingerprints[post.id] == fingerprint,
+           previousFingerprints[post.id] == keys.fingerprint,
            (!isMain || toolbarFingerprint == previousToolbar)
         {
           models.append(prev)
@@ -260,40 +342,78 @@ extension TiebaThreadViewController {
         ))
         kept.append(post)
       }
-      box.models = models
-      box.posts = kept
-      box.identities = identities
-      box.fingerprints = fingerprints
+      return PreparedThreadPage(
+        models: models, posts: kept, identities: identities, fingerprints: fingerprints)
     }
-    let land: @MainActor (String) -> Void = { [weak self] key in
+    let land: @MainActor (String, PreparedThreadPage) -> Void = { [weak self] key, prepared in
       guard let self else { return }
+      var page = prepared
+      // 测量期间点的赞、投的票只改了数据源：先补上再上屏，不然红心会灭一下又亮。
+      if self.editRevision != editsBefore {
+        self.refreshEditedRows(in: &page, since: editsBefore, main: mainContext)
+      }
+      let anchor = self.restoresReadingPosition && self.list.pageKey != key
+        ? self.readingAnchor(within: Set(page.posts.map(\.id)))
+        : nil
       self.hasLandedFirstPage = true
-      self.rowPosts = box.posts
-      self.lastPublishedModels = box.models
-      self.lastPublishedFingerprints = box.fingerprints
+      self.rowPosts = page.posts
+      self.lastPublishedModels = page.models
+      self.lastPublishedFingerprints = page.fingerprints
+      self.lastPublishedIdentities = page.identities
       self.lastPublishedWidth = self.driver.publishedWidth
       self.lastPublishedToolbar = toolbarFingerprint
       // 复用主贴行时把新页码就地写回模型：主贴行沿用同一实例，行视图的 apply 会按身份
       // 提前返回，页码只能走「就地更新 + 只刷工具栏」；写回放在 MainActor 上，
       // 避免后台测量线程去动行视图已经持有的模型。
-      if let main = box.models.first(where: { $0.isMain }) { main.updateToolbar(toolbar) }
-      TiebaPostRowMetrics.shared.prepare(pageKey: key, models: box.models)
+      if let main = page.models.first(where: { $0.isMain }) { main.updateToolbar(toolbar) }
+      TiebaPostRowMetrics.shared.prepare(pageKey: key, models: page.models)
       TiebaKindRowPages.shared.publish(
-        pageKey: key, kinds: Array(repeating: .post, count: box.models.count))
-      self.list.setPage(pageKey: key, identities: box.identities)
+        pageKey: key, kinds: Array(repeating: .post, count: page.models.count))
+      self.list.setPage(pageKey: key, identities: page.identities)
       // 主贴行（下标 0）的模型实例没换，重配时 apply 直接返回 —— 页码必须显式只刷工具栏，
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
+      if let anchor {
+        self.restoresReadingPosition = false
+        self.restoreReading(at: anchor)
+      }
+      if self.scrollsToReplies {
+        self.scrollsToReplies = false
+        self.scrollToRepliesIfPassed()
+      }
+      self.scrollToLandingPostIfNeeded()
       self.refreshMediaVisibility()
       // [B5] 头批（主贴 + 前 4 楼）已上屏：让帧后把其余楼层经同页增量入口补齐。
       if staging {
         self.scheduleFirstScreenTailAppend(headKey: key, generation: generation)
       }
     }
+    // 重推按当前数据重新发布：这次的闭包里装的是旧数据，原样再跑会把之后点的赞退回去。
+    let replay: @MainActor () -> Void = { [weak self] in self?.publish(fresh: false) }
     if samePageAppend {
-      driver.appendPrepared(prepare: prepare, land: land)
+      driver.appendPrepared(prepare: prepare, land: land, replay: replay)
     } else {
-      driver.publishPrepared(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
+      driver.publishPrepared(
+        fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land, replay: replay)
+    }
+  }
+
+  /// 把测量期间改过的楼层换成当前状态（通常只有一两行，直接在主线程补测）。
+  private func refreshEditedRows(
+    in page: inout PreparedThreadPage,
+    since revision: Int,
+    main: MainRowContext
+  ) {
+    for index in page.posts.indices where isEdited(page.posts[index].id, since: revision) {
+      guard let current = sourcePost(id: page.posts[index].id),
+            !current.hasSameInteraction(as: page.posts[index])
+      else { continue }
+      let model = TiebaPostRowModel(replacing: page.models[index], post: current)
+      let keys = Self.rowKeys(for: current, main: model.isMain ? main : nil)
+      page.models[index] = model
+      page.posts[index] = current
+      page.identities[index] = keys.identity
+      page.fingerprints[current.id] = keys.fingerprint
     }
   }
 
@@ -317,8 +437,7 @@ extension TiebaThreadViewController {
   /// 首屏尾批（两段发布的第二段）：头批已上屏、让过一帧后，把**其余楼层**交给
   /// `TiebaRowPageDriver.appendPrepared` 同页增量入口 —— 后台 prepare 按内容指纹/宽度
   /// 复用头批模型（不重测），只测新增行；落地时 diffable 只在尾部 insert，既有行不重建、
-  /// 滚动位置不动。尾批的 prepare/land 就是"按当前数据源造整页"，因此它同时成为 driver
-  /// 的 `lastPrepared`（旋转/分屏的同页重推仍会整页重建，不会只剩头批那几行）。
+  /// 滚动位置不动。旋转/分屏的同页重推按当前数据源造整页，不会只剩头批那几行。
   ///
   /// 为什么不一次发全量：一次 publish 的 prepare 在后台把整页所有行测完才 land，首屏
   /// 16 楼 = 主贴正文 + 15 楼正文的 CoreText 串行排版，几十到上百毫秒；骨架要等它
@@ -356,24 +475,13 @@ extension TiebaThreadViewController {
     driver.updateWidth(containerWidth - inset * 2)
   }
 
-  /// 行模型输入指纹：作者族 + 计数 + 内容段数/纯文本/图片档。不逐字段 Equatable
-  /// （content 枚举带关联值），这些键覆盖行视图消费的一切。
-  nonisolated private static func postFingerprint(_ post: TiebaThreadPost) -> String {
-    var images = ""
-    for segment in post.content {
-      if case .image(let img) = segment {
-        images += "|\(img.src)|\(img.bigSrc)|\(img.originSrc)|\(img.width)|\(img.height)"
-      }
-    }
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)|\(post.createTimeMs)|\(post.agreeNum)|\(post.isAgree)|\(post.subPostNum)|\(post.content.count)|\(images)|\(post.plainText)"
-  }
-
+  /// 档位取列表实际对应的那一档：换档请求还没回来、或者失败了，按钮都不能先变。
   private func toolbarModel() -> TiebaPostToolbarModel {
     TiebaPostToolbarModel(
       replyNum: thread?.replyNum ?? 0,
       pageLabel: totalPages > 1 ? "\(max(currentPage, 1))/\(totalPages)页" : nil,
-      seeLz: seeLz,
-      sort: sort
+      seeLz: landedSeeLz,
+      sort: landedSort
     )
   }
 }
