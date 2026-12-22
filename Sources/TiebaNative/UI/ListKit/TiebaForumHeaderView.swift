@@ -324,6 +324,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 先缩到 85% 字号再换短文案（见 TiebaForumHeaderFittingLabel）。
     metaLabel.adjustsFontSizeToFitWidth = true
     metaLabel.minimumScaleFactor = 0.85
+    // 放不下时让说明文字先缩、再换短文案，不去压「已签到 N 天」按钮。
+    metaLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     levelBadge.font = TiebaSimpleText.font(size: 11, weight: .heavy)
     levelBadge.contentInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
     levelBadge.layer.cornerRadius = 5
@@ -370,6 +372,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       button.heightAnchor.constraint(
         greaterThanOrEqualToConstant: TiebaForumHeaderMetrics.actionButtonHeight
       ).isActive = true
+      // 对外层 stack 设贴紧优先级不生效；按钮默认 250 低于 UILabel 的 251，富余宽度会全给按钮。
+      button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
       buttonRow.addArrangedSubview(button)
     }
 
@@ -617,7 +621,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     followConfig?.imagePadding = 4
     // 主操作跟随 Tieba 品牌色；页面大面积仍是系统白，不铺蓝灰。
     followConfig?.baseBackgroundColor = palette.base.primary
-    followConfig?.baseForegroundColor = .systemBackground
+    // 主题色上的字固定用白色：systemBackground 深色下是黑色，浅色下在玻璃里也会发暗。
+    followConfig?.baseForegroundColor = palette.base.textOnPrimary
     followButton.configuration = followConfig
     followButton.accessibilityLabel = "关注\(forumName)吧"
     var followedConfig = followedChip.configuration

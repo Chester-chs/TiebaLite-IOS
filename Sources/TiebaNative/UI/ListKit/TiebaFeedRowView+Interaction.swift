@@ -83,8 +83,11 @@ extension TiebaFeedRowView {
     alpha = 1
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
-    likeIconPopLayer?.removeAllAnimations()
-    likeCountPopLayer?.removeAllAnimations()
+    // 放大动画把终值写在图层本身，只摘动画会让 1.35 / 1.28 留给下一行。
+    for popLayer in [likeIconPopLayer, likeCountPopLayer] {
+      popLayer?.removeAllAnimations()
+      popLayer?.transform = CATransform3DIdentity
+    }
     menuButton.layer.removeAllAnimations()
     for item in actionItems {
       item.alpha = 1

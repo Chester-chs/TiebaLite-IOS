@@ -137,6 +137,10 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     actionRow.addArrangedSubview(followButton)
     actionRow.addArrangedSubview(blockButton)
     actionRow.setContentHuggingPriority(.required, for: .horizontal)
+    // 按钮默认的贴紧优先级低于左侧文字，不提高就会被拉宽。
+    for button in [followButton, blockButton] {
+      button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    }
 
     introLabel.numberOfLines = 3
     introLabel.lineBreakMode = .byTruncatingTail
