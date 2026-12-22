@@ -107,6 +107,8 @@ enum TiebaMessageAPI {
       requestId: "native-msg-\(tab.rawValue)-\(UUID().uuidString)",
       timeout: 15
     )
+    // 登录过期等报错不能当成空列表，否则会显示「暂无回复」，刷新时还会清掉已有的行。
+    if let error = TiebaViewModelMapper.getTiebaError(response) { throw error }
     let data = (response["data"] as? [String: Any]) ?? response
     let key = tab == .reply ? "reply_list" : (tab == .at ? "at_list" : "agree_list")
     let list = (data[key] as? [[String: Any]]) ?? (response[key] as? [[String: Any]]) ?? []

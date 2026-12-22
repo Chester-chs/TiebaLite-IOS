@@ -757,6 +757,12 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       case "history":
         // 浏览记录：tab=forum 时直接开吧历史分段。
         return navigateDeepLink(query("tab") == "forum" ? "history?tab=forum" : "history")
+      case "settings":
+        // 只给「签到完成」通知留这一条。外部链接也走这里，其他设置页一律不开。
+        guard path == "/oksign" else { break }
+        // 签到多半就是在这一页点的，已经在看就不再叠一张。
+        if case .settingsOKSign? = currentHost()?.route { return true }
+        return navigateDeepLink("settings/oksign")
       default:
         break
       }

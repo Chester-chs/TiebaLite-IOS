@@ -27,6 +27,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     let item: TiebaTypedFeedItem
     var deleted = false
     var undoRequested = false
+    /// 取消或恢复的请求还在路上。
+    var isRequesting = true
 
     init(_ item: TiebaTypedFeedItem) { self.item = item }
   }
@@ -35,6 +37,11 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var undoable: Removal?
   private var displayedItems: [TiebaTypedFeedItem] = []
   private var refreshPending = false
+  /// 首页加载后服务端已确认删除、还没恢复的条数，翻页偏移要扣掉它。
+  private var removedCount = 0
+  /// 取消/恢复期间到达的翻页，等服务端答复后再发。
+  private var loadMorePending = false
+  private var isMutating: Bool { removals.values.contains { $0.isRequesting } }
   private var accountKey: String?
   private var sessionObserver: TiebaPreferenceObservation?
   private var currentAccount: String? {
@@ -135,6 +142,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       isLoadingMore = false
       hasMore = false
       refreshPending = false
+      loadMorePending = false
+      removedCount = 0
       undoable = nil
       undoBar.hide()
       removals.removeAll()
@@ -158,6 +167,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     }
     isLoading = true
     isLoadingMore = false
+    loadMorePending = false
     loadSeq += 1
     let seq = loadSeq
     if items.isEmpty { showState(.loading) }
@@ -174,6 +184,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         guard seq == loadSeq, account == currentAccount else { return }
         items = decorate(result.items)
         page = 1
+        removedCount = 0
         hasMore = result.hasMore
         list.footerState = hasMore ? .more : .none
         publish(fresh: true)
@@ -183,6 +194,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
+          list.footerState = hasMore ? .more : .none
           pill.showResult(success: false, text: "刷新失败")
         }
       }
@@ -192,6 +204,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private func loadMore() {
     guard let account = accountKey, account == currentAccount,
           hasMore, !isLoading, !isLoadingMore else { return }
+    // 取消或恢复还没得到答复时，服务端列表多长不确定，算不出下一页从哪开始。
+    guard !isMutating else {
+      loadMorePending = true
+      list.footerState = .loading
+      return
+    }
     isLoadingMore = true
     list.footerState = .loading
     // 分页不碰 loadSeq（不让自己的结果被别人判丢），但**落地时必须校验**：reload 在飞时
@@ -210,7 +228,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         let target = page + 1
         // 请求发出时已有的行，即使等待期间取消了收藏，也不能被旧分页重新追加。
         var seen = Set(items.map(\.threadId))
-        let result = try await TiebaProfileAPI.favorites(page: target)
+        let result = try await TiebaProfileAPI.favorites(page: target, removed: removedCount)
         // reload 在这段 await 期间完成过 → 这一页属于旧数据集，丢掉（defer 会把页脚收回）。
         guard seq == loadSeq, account == currentAccount else { return }
         page = target
@@ -224,6 +242,27 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         pill.showResult(success: false, text: "加载失败")
       }
     }
+  }
+
+  /// 取消或恢复马上要改动服务端列表，在途的结果会和偏移对不上。先作废，等答复后重来。
+  private func suspendLoading() {
+    guard isLoading || isLoadingMore else { return }
+    loadSeq += 1
+    if isLoading {
+      isLoading = false
+      list.endRefreshing()
+      refreshPending = true
+    } else {
+      isLoadingMore = false
+      loadMorePending = true
+    }
+  }
+
+  private func resumeLoadMoreIfNeeded() {
+    guard loadMorePending, !isMutating else { return }
+    loadMorePending = false
+    list.footerState = hasMore ? .more : .none
+    loadMore()
   }
 
   /// 行补充：本地图片快照（服务端不带图）+ 吧头像（全站统一缓存）。
@@ -409,12 +448,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     removals[tid] = removal
     expireUndo()
     undoable = removal
-    if isLoading {
-      loadSeq += 1
-      isLoading = false
-      list.endRefreshing()
-      refreshPending = true
-    }
+    suspendLoading()
     publish(fresh: true)
     undoBar.show(text: "正在取消收藏")
     Task { @MainActor in
@@ -424,17 +458,22 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       } catch {
         guard isCurrent(removal) else { return }
         finish(removal, keep: true)
+        // 已经点了撤销，没删成就等于撤销成功，不用报错。
+        guard !removal.undoRequested else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "取消收藏失败", style: .error, in: view)
         return
       }
       guard isCurrent(removal) else { return }
       removal.deleted = true
+      removal.isRequesting = false
+      removedCount += 1
       if removal.undoRequested {
         await restore(removal)
       } else if undoable === removal {
         undoBar.show(text: "已取消收藏")
         TiebaSceneHaptics.fire("action-success")
+        resumeLoadMoreIfNeeded()
       } else {
         finish(removal, keep: false)
       }
@@ -466,6 +505,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private func restore(_ removal: Removal) async {
     guard isCurrent(removal) else { return }
+    removal.isRequesting = true
+    suspendLoading()
     let tid = removal.item.threadId
     let postId = removal.item.firstPostId
     do {
@@ -473,6 +514,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         threadId: tid, firstPostId: postId == tid ? "" : postId, store: true
       )
       guard isCurrent(removal) else { return }
+      removedCount -= 1
       finish(removal, keep: true)
       TiebaSceneHaptics.fire("action-success")
     } catch {
@@ -501,6 +543,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       refreshPending = false
       reload()
     }
+    resumeLoadMoreIfNeeded()
   }
 }
 

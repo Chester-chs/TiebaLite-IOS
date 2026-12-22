@@ -17,6 +17,9 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
   private var canEditProfile = false
   private var signObserver: UUID?
   private var layoutObserver: TiebaPreferenceObservation?
+  private var sessionObserver: TiebaPreferenceObservation?
+  /// 正在补拉关注列表的那一代。换号会换代，旧请求回来时对不上就不算数。
+  private var loadingForumsGeneration: UInt?
 
   override var overview: Overview { .profile(canEdit: canEditProfile) }
   var screenPrefersLargeTitle: Bool { true }
@@ -74,11 +77,24 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       self?.applyAccount(animateStats: false)
       self?.reload()
     }
+    // 登录页是弹出的表单，关掉它不会触发 viewWillAppear，登录结果要靠通知刷新。
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.handleSessionChange() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: token)
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (self: Self, _: UITraitCollection) in
       self.applyDynamicType()
     }
     reload(force: true)
+  }
+
+  private func handleSessionChange() {
+    reload(force: true)
+    // 右上角的账号按钮只在登录后出现。
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -156,6 +172,7 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       profile = nil
       profileUid = ""
     }
+    loadForumsIfNeeded()
     applyAccount(animateStats: false)
     guard loggedIn, !uid.isEmpty else {
       profile = nil
@@ -174,6 +191,24 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       profile = result
       profileUid = uid
       applyAccount(animateStats: true)
+    }
+  }
+
+  /// 冷启动直接进本页时内存里还没有关注列表，要取一次才有已签数和吧数（优先用磁盘缓存）。
+  private func loadForumsIfNeeded() {
+    guard TiebaUserAPI.isLoggedIn, TiebaFollowedForums.currentSnapshot() == nil else {
+      loadingForumsGeneration = nil
+      return
+    }
+    let generation = TiebaFollowedForums.generation
+    guard loadingForumsGeneration != generation else { return }
+    loadingForumsGeneration = generation
+    Task { @MainActor [weak self] in
+      _ = try? await TiebaFollowedForums.fetchAll()
+      guard let self, self.loadingForumsGeneration == generation else { return }
+      self.loadingForumsGeneration = nil
+      // 失败也要重画一次，把「加载中」收掉。
+      self.applyAccount(animateStats: false)
     }
   }
 
@@ -269,6 +304,9 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       let signed = forums.filter(\.isSign).count
       signSubtitle = signed >= forums.count ? "今日已全签" : "\(signed)/\(forums.count)"
       forumSubtitle = "\(forums.count) 个吧"
+    } else if hasProfile, loadingForumsGeneration != nil {
+      signSubtitle = "加载中"
+      forumSubtitle = "加载中"
     }
 
     return [

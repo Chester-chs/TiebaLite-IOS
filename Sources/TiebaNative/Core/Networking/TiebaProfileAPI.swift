@@ -321,8 +321,12 @@ enum TiebaProfileAPI {
 
   // MARK: 收藏
 
-  static func favorites(page: Int) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
-    let offset = max(0, page - 1) * favoritePageSize
+  /// removed：首页加载后服务端已经删掉、还没恢复的条数。删掉几条，后面的就整体前移几位，
+  /// 偏移不扣掉它会漏掉同样多的收藏。
+  static func favorites(
+    page: Int, removed: Int = 0
+  ) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
+    let offset = max(0, max(0, page - 1) * favoritePageSize - removed)
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/post/threadstore",
       fields: [

@@ -32,6 +32,9 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 先发后到的旧响应会把较新的 markSeen 基线**覆盖回去**（消息 API 自己注释过这个后果），
   /// 表现为已读增量又被提醒一次、角标回跳（R15-3）。存储属性必须留在类体（extension 不能存）。
   var countsInFlight = false
+  /// 三页里的数据属于哪个账号。换号时靠它判断要不要清空（资料回填也会发同一条通知）。
+  var accountUid = ""
+  private var sessionObserver: TiebaPreferenceObservation?
 
   /// 结构转场占用位：同时只允许一个「会换页」的转场在跑。
   /// 移植自上游 MinimizedContainer.swift:603-657（canStartMutatingTransition /
@@ -109,7 +112,14 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     pager.didMove(toParent: self)
     pager.setViewControllers([pages[0]] as [UIViewController], direction: .forward, animated: false)
     current = pages[0]
+    accountUid = TiebaSession.activeUid
     applyLoginState()
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.handleSessionChange() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: token)
     if let pendingIndex {
       self.pendingIndex = nil
       requestShow(pendingIndex)
@@ -119,6 +129,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     TiebaUserAPI.refreshLoginSnapshot()
+    resetPagesIfAccountChanged()
     applyLoginState()
     if TiebaUserAPI.isLoggedIn { requestShow(activeIndex) }
     refreshCounts()

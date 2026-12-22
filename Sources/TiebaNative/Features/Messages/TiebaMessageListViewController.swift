@@ -149,6 +149,27 @@ final class TiebaMessageListViewController: UIViewController {
     republishIfEvicted()
   }
 
+  func resetForAccountChange() {
+    guard isViewLoaded else { return }
+    // 代际推进后，在途的首屏和翻页都会自己丢弃，也不会再动下面这些标志。
+    listGeneration &+= 1
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
+    reloadRequested = false
+    pn = 0
+    hasMore = true
+    items = []
+    visibleItems = []
+    list.endRefreshing()
+    list.footerState = .none
+    // 旧账号的行可能还在后台测量，挂起的显示动作要一并撤掉，否则落地时会把它们露出来。
+    list.revealWhenReady {}
+    publish(fresh: true)
+    list.scrollToTop(animated: false)
+    showState(.loading)
+  }
+
   // MARK: - 数据
 
   private func load() {
@@ -164,31 +185,30 @@ final class TiebaMessageListViewController: UIViewController {
       list.endRefreshing()
       return
     }
-    // B2：游标重置只发生在「真正开始首屏请求」这条路径上（旧实现在 reload() 里
-    // 提前改 pn/hasMore，请求早退或与在飞请求交错时就留下坏游标）。
-    pn = 0
-    hasMore = true
+    // B2：首页回来之前不动游标。刷新失败时旧列表还在，要能接着往下翻。
     isLoading = true
+    isLoadingMore = false
     reloadRequested = false
     listGeneration &+= 1
     let generation = listGeneration
+    let uid = TiebaSession.activeUid
     if items.isEmpty { showState(.loading) }
-    let target = pn
     Task { @MainActor in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
-        if reloadRequested { load() }
+        if generation == listGeneration {
+          isLoading = false
+          isUserRefresh = false
+          list.endRefreshing()
+          if reloadRequested { load() }
+        }
       }
       do {
-        let result = try await TiebaMessageAPI.list(tab: category, pn: target)
-        guard generation == listGeneration else { return }
+        let result = try await TiebaMessageAPI.list(tab: category, pn: 0)
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         items = result.items
         hasMore = result.hasMore
-        pn = target + 1
+        pn = 1
         lastLoadedAt = Date()
-        isLoadingMore = false
         applyFilter()
         publish(fresh: true)
         if visibleItems.isEmpty {
@@ -199,9 +219,11 @@ final class TiebaMessageListViewController: UIViewController {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
+          list.footerState = hasMore ? .more : .none
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
@@ -220,13 +242,14 @@ final class TiebaMessageListViewController: UIViewController {
     list.footerState = .loading
     let target = pn
     let generation = listGeneration
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
       var didFail = false
       defer {
-        isLoadingMore = false
-        // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
+        // 首屏在翻页期间换代（reload/刷新/换号）时，标志和 footer 归新首屏收尾，旧代不写。
         // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
         if generation == listGeneration {
+          isLoadingMore = false
           list.footerState = didFail ? .retry : (hasMore ? .more : .none)
         }
       }
@@ -234,7 +257,7 @@ final class TiebaMessageListViewController: UIViewController {
         let result = try await TiebaMessageAPI.list(tab: category, pn: target)
         // 旧响应在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧数据会被
         // 拼到新首屏后面，下一页号也会错位）。
-        guard generation == listGeneration else { return }
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         pn = target + 1
         hasMore = result.hasMore
         items.append(contentsOf: result.items)
@@ -242,6 +265,7 @@ final class TiebaMessageListViewController: UIViewController {
         // 分页同页键重推：换页键会整页重测（旧行的度量缓存全白做）。
         publish(fresh: false)
       } catch {
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }

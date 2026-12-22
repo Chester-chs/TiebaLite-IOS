@@ -18,6 +18,8 @@ protocol TiebaMessagePage: UIViewController {
   func resolvedTrackedScrollView() -> UIScrollView?
   /// 主题切换（跟随系统时实时生效）：页内自绘色需重取重刷。
   func screenThemeDidChange()
+  /// 换了账号：作废在途请求并清掉旧账号的行。只清不拉，露出来时由 loadIfNeeded 补。
+  func resetForAccountChange()
 }
 
 extension TiebaMessageListViewController: TiebaMessagePage {}

@@ -69,8 +69,15 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func applyInsets() {
-    list.contentInsetTop = 6
+    // 消息容器铺到屏幕顶、列表又不自动让安全区，导航栏的高度要自己加（与回复/提到两页同口径）。
+    list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    stateView.skeletonInsets = UIEdgeInsets(
+      top: view.safeAreaInsets.top + 8,
+      left: 16,
+      bottom: 24,
+      right: 16
+    )
   }
 
   func screenThemeDidChange() {
@@ -113,6 +120,28 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     republishIfEvicted()
   }
 
+  func resetForAccountChange() {
+    guard isViewLoaded else { return }
+    // 代际推进后，在途的首屏和翻页都会自己丢弃，也不会再动下面这些标志。
+    listGeneration &+= 1
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
+    reloadRequested = false
+    nextAgreeId = 0
+    page = 1
+    hasMore = true
+    items = []
+    visibleItems = []
+    list.endRefreshing()
+    list.footerState = .none
+    // 旧账号的行可能还在后台测量，挂起的显示动作要一并撤掉，否则落地时会把它们露出来。
+    list.revealWhenReady {}
+    publish(fresh: true)
+    list.scrollToTop(animated: false)
+    showState(.loading)
+  }
+
   // MARK: - 数据
 
   private func load() {
@@ -126,21 +155,23 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.endRefreshing()
       return
     }
-    nextAgreeId = 0
-    page = 1
-    hasMore = true
+    // 首页回来之前不动游标。刷新失败时旧列表还在，要能接着往下翻。
     isLoading = true
+    isLoadingMore = false
     reloadRequested = false
     listGeneration &+= 1
     let generation = listGeneration
+    let uid = TiebaSession.activeUid
     if items.isEmpty { showState(.loading) }
-    let targetPage = page
+    let targetPage = 1
     Task { @MainActor in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
-        if reloadRequested { load() }
+        if generation == listGeneration {
+          isLoading = false
+          isUserRefresh = false
+          list.endRefreshing()
+          if reloadRequested { load() }
+        }
       }
       do {
         let result = try await TiebaMessageExtraAPI.agrees(
@@ -148,13 +179,12 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard generation == listGeneration else { return }
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         items = result.items
         hasMore = result.hasMore
         nextAgreeId = result.nextAgreeId ?? items.last?.agreeId ?? 0
         page = targetPage + 1
         lastLoadedAt = Date()
-        isLoadingMore = false
         applyFilter()
         publish(fresh: true)
         if visibleItems.isEmpty {
@@ -165,9 +195,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
+          list.footerState = hasMore ? .more : .none
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
@@ -186,12 +218,13 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let cursor = nextAgreeId
     let targetPage = page
     let generation = listGeneration
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
       var didFail = false
       defer {
-        isLoadingMore = false
         // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
         if generation == listGeneration {
+          isLoadingMore = false
           list.footerState = didFail ? .retry : (hasMore ? .more : .none)
         }
       }
@@ -201,7 +234,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard generation == listGeneration else { return }
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         // 游标翻页只 append；服务端可能因新赞插入而回吐重复 agree_id，去重保序。
         let known = Set(items.map(\.agreeId))
         let fresh = result.items.filter { !known.contains($0.agreeId) }
@@ -213,6 +246,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         applyFilter()
         publish(fresh: false)
       } catch {
+        guard generation == listGeneration, uid == TiebaSession.activeUid else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }

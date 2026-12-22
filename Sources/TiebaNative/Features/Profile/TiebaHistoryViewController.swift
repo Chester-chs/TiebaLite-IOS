@@ -31,6 +31,9 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let entry: TiebaHistoryEntry?
   }
   private var pageRows: [PageRow] = []
+  /// 屏上那一页对应的行。删除或刷新后 pageRows 先变，列表要等后台测量完才换，
+  /// 点击和左滑只能按这一份取，否则会打开或删掉相邻的记录。
+  private var displayedRows: [PageRow] = []
   private var expandedKeys: Set<String> = []
   private var backfillExtra: [String: HistoryBackfill] = [:]
   private var backfillBusy: Set<String> = []
@@ -313,8 +316,11 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] in
-      self?.pageRows.map(\.row) ?? []
+    let rows = pageRows
+    driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
+      self?.displayedRows = rows
+    }) {
+      rows.map(\.row)
     }
   }
 
@@ -335,10 +341,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func backfillVisible(start: Int, end: Int) {
     let lower = max(start, 0)
-    let upper = min(end, pageRows.count - 1)
+    let upper = min(end, displayedRows.count - 1)
     guard lower <= upper else { return }
     for index in lower...upper {
-      guard let entry = pageRows[index].entry, entry.type == "thread", !entry.threadId.isEmpty else {
+      guard let entry = displayedRows[index].entry, entry.type == "thread", !entry.threadId.isEmpty else {
         continue
       }
       backfill(entry)
@@ -410,7 +416,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       handleRowTap(index: index, region: region)
     case .swipeAction(let index, let action):
       guard action == "delete",
-        pageRows.indices.contains(index), let entry = pageRows[index].entry
+        displayedRows.indices.contains(index), let entry = displayedRows[index].entry
       else { return }
       TiebaSceneHaptics.fire("destructive")
       delete(entry)
@@ -424,7 +430,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleRowTap(index: Int, region: String) {
-    guard pageRows.indices.contains(index), let entry = pageRows[index].entry else { return }
+    guard displayedRows.indices.contains(index), let entry = displayedRows[index].entry else { return }
     if entry.type == "forum" {
       openForum(entry.forumName)
       return
@@ -449,8 +455,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let source = TiebaSimpleRowParser.string(originURL)
       ?? TiebaSimpleRowParser.string(url) ?? ""
     guard !source.isEmpty else { return }
-    guard pageRows.indices.contains(index) else { return }
-    let forumName = pageRows[index].entry?.forumName ?? ""
+    guard displayedRows.indices.contains(index) else { return }
+    let forumName = displayedRows[index].entry?.forumName ?? ""
     switch action {
     case "save-image":
       TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
