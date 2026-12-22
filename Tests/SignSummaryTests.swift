@@ -91,4 +91,188 @@ final class SignSummaryTests: XCTestCase {
     XCTAssertFalse(summary.allSigned)
     XCTAssertEqual(summary.resultText, "今日已签 5/8 个吧，失败 1 个，未处理 2 个")
   }
+
+  func testBatchRowsReadsInfoAndBothStringSuccessCodes() throws {
+    let rows = try TiebaSignSummary.batchRows([
+      "error_code": "0",
+      "error": ["errno": "0", "errmsg": "", "usermsg": ""],
+      "info": [["forum_id": "12", "forum_name": "测试", "signed": "1"]],
+    ])
+    XCTAssertEqual(rows.count, 1)
+    XCTAssertEqual(rows.first?["forum_id"] as? String, "12")
+    XCTAssertEqual(rows.first?["signed"] as? String, "1")
+  }
+
+  func testBatchRowsFallsBackToLegacyListOnlyWhenInfoIsMissing() throws {
+    let legacy = [["forum_id": "5", "error_code": "0", "exp": "3"]]
+    let rows = try TiebaSignSummary.batchRows(["sign_list": legacy])
+    XCTAssertEqual(TiebaSignSummary.batchResults(rows, requested: ["5"]), ["5": .signed(exp: 3)])
+    let empty = try TiebaSignSummary.batchRows(["info": [[String: Any]](), "sign_list": legacy])
+    XCTAssertTrue(empty.isEmpty)
+  }
+
+  func testBatchRowsRejectsErrorsEvenWhenRowsLookSuccessful() {
+    let info = [["forum_id": "1", "signed": "1"]]
+    XCTAssertThrowsError(try TiebaSignSummary.batchRows([
+      "error_code": 42, "error_msg": "请求失败", "error": ["errno": "0"], "info": info,
+    ])) { error in
+      XCTAssertEqual(error as? TiebaSignSummary.BatchError,
+        TiebaSignSummary.BatchError(code: 42, message: "请求失败"))
+    }
+    XCTAssertThrowsError(try TiebaSignSummary.batchRows([
+      "error_code": "0", "info": info,
+      "error": ["errno": "17", "errmsg": "错误", "usermsg": "请稍后重试"],
+    ])) { error in
+      XCTAssertEqual(error as? TiebaSignSummary.BatchError,
+        TiebaSignSummary.BatchError(code: 17, message: "请稍后重试"))
+    }
+  }
+
+  func testBatchRowsDistinguishesMissingListsAndInvalidCodesFromEmptySuccess() throws {
+    let info = [[String: Any]]()
+    XCTAssertTrue(try TiebaSignSummary.batchRows(["error_code": 0, "info": info]).isEmpty)
+    let invalid: [[String: Any]] = [
+      ["error_code": "0"],
+      ["error_code": "bad", "info": info],
+      ["error_code": false, "info": info],
+      ["error_code": 0, "error": ["errno": "bad"], "info": info],
+    ]
+    for response in invalid {
+      XCTAssertThrowsError(try TiebaSignSummary.batchRows(response)) { error in
+        XCTAssertEqual(error as? TiebaSignSummary.BatchError,
+          TiebaSignSummary.BatchError(code: nil, message: ""))
+      }
+    }
+  }
+
+  func testSignedRowsCountOnlyRequestedForumsAndLeaveUnsignedPending() {
+    let ids = ["1", "2", "3", "4", "5"]
+    let results = TiebaSignSummary.batchResults([
+      ["forum_id": "1", "signed": "1", "cur_score": "87", "sign_day_count": "4"],
+      ["forum_id": 2, "signed": 1, "cur_score": 32],
+      ["forum_id": "3", "signed": "0", "error": ["err_no": "42"]],
+      ["forum_id": "4", "signed": "0", "error": ["err_no": "160002"]],
+      ["forum_id": "5", "signed": "1", "error": ["err_no": 1101]],
+      ["forum_id": "1", "signed": "0", "error": ["err_no": 160002]],
+      ["forum_id": "4", "signed": 1],
+      ["forum_id": "6", "signed": "1"],
+    ], requested: ids)
+    XCTAssertEqual(results, [
+      "1": .signed(exp: 0), "2": .signed(exp: 0), "4": .alreadySigned, "5": .alreadySigned,
+    ])
+    var summary = TiebaSignSummary(total: ids.count, targets: ids)
+    for (id, outcome) in results { summary.record(outcome, for: id) }
+    XCTAssertEqual(summary.pendingIDs, ["3"])
+    XCTAssertEqual(summary.signedToday, 4)
+    XCTAssertEqual(summary.newlySigned, 2)
+    XCTAssertEqual(summary.failed, 0)
+    XCTAssertEqual(summary.exp, 0)
+  }
+
+  func testAlreadySignedCodesAndSingleForumOutcomes() {
+    for code in [160002, 1101] {
+      XCTAssertTrue(TiebaSignSummary.isAlreadySigned(code))
+      XCTAssertEqual(TiebaSignSummary.Outcome(code: code, exp: 7), .alreadySigned)
+    }
+    XCTAssertFalse(TiebaSignSummary.isAlreadySigned(0))
+    XCTAssertEqual(TiebaSignSummary.Outcome(code: 0, exp: 7), .signed(exp: 7))
+    XCTAssertFalse(TiebaSignSummary.isAlreadySigned(42))
+    XCTAssertEqual(TiebaSignSummary.Outcome(code: 42, exp: 7), .failed)
+    XCTAssertFalse(TiebaSignSummary.isAlreadySigned(nil))
+    XCTAssertEqual(TiebaSignSummary.Outcome(code: nil, exp: 7), .failed)
+  }
+
+  func testTwentyFourForumsInBatchesOfFiveThenAlreadySignedFallback() throws {
+    let ids = (1...24).map { String($0) }
+    var summary = TiebaSignSummary(total: ids.count, targets: ids)
+    XCTAssertEqual(summary.signedToday, 0)
+    // 每批前三个吧新签成功，其余由单吧补签确认。
+    for start in stride(from: 0, to: ids.count, by: 5) {
+      let batch = Array(ids.dropFirst(start).prefix(5))
+      let info: [[String: Any]] = batch.enumerated().map { index, id in
+        ["forum_id": id, "signed": index < 3 ? "1" : "0", "cur_score": "80"]
+      }
+      let rows = try TiebaSignSummary.batchRows(["error_code": "0", "info": info])
+      let results = TiebaSignSummary.batchResults(rows, requested: batch)
+      XCTAssertEqual(Set(results.keys), Set(batch.prefix(3)))
+      for (id, outcome) in results { summary.record(outcome, for: id) }
+    }
+    XCTAssertEqual(summary.pendingIDs, ["4", "5", "9", "10", "14", "15", "19", "20", "24"])
+    XCTAssertEqual(summary.signedToday, 15)
+    XCTAssertEqual(summary.newlySigned, 15)
+    XCTAssertFalse(summary.allSigned)
+    for id in ids where summary.pendingIDs.contains(id) {
+      summary.record(TiebaSignSummary.Outcome(code: 160002, exp: 7), for: id)
+    }
+    XCTAssertEqual(summary.done, 24)
+    XCTAssertEqual(Set(summary.signedIDs), Set(ids))
+    XCTAssertEqual(summary.signedToday, 24)
+    XCTAssertEqual(summary.newlySigned, 15)
+    XCTAssertEqual(summary.signedIDs.count - summary.newlySigned, 9)
+    XCTAssertEqual(summary.failed, 0)
+    XCTAssertEqual(summary.exp, 0)
+    XCTAssertTrue(summary.allSigned)
+    XCTAssertEqual(summary.resultText, "今日已签 24/24 个吧，本次新签 15 个")
+  }
+
+  func testSecondRunWithTwentyFourAlreadySignedHasNoNewSignatures() {
+    let summary = TiebaSignSummary(total: 24, targets: [])
+    XCTAssertEqual(summary.targetCount, 0)
+    XCTAssertEqual(summary.done, 0)
+    XCTAssertEqual(summary.newlySigned, 0)
+    XCTAssertEqual(summary.signedToday, 24)
+    XCTAssertEqual(summary.exp, 0)
+    XCTAssertTrue(summary.allSigned)
+    XCTAssertEqual(summary.title, "今日已全部签到")
+    XCTAssertEqual(summary.resultText, "今日已签 24/24 个吧")
+  }
+
+  func testSignedFlagNeedsAnExplicitOneWithoutARowError() {
+    let results = TiebaSignSummary.batchResults([
+      ["forum_id": "1", "signed": "1", "error": ["err_no": "42"]],
+      ["forum_id": "2", "signed": "1", "error": ["err_no": "bad"]],
+      ["forum_id": "3", "signed": 2],
+      ["forum_id": "4", "signed": true],
+      ["forum_id": "5", "signed": "1", "error": ["err_no": "0"]],
+      ["forum_id": "6", "signed": "1", "error": ["err_no": ""]],
+    ], requested: ["1", "2", "3", "4", "5", "6"])
+    XCTAssertEqual(results, ["5": .signed(exp: 0), "6": .signed(exp: 0)])
+  }
+
+  func testSingleOutcomeReadsBonusFromTopLevelAndNestedUserInfo() throws {
+    let info: [String: Any] = ["is_sign_in": "1", "sign_bonus_point": "8"]
+    XCTAssertEqual(try TiebaSignSummary.singleOutcome(["error_code": "0", "user_info": info]), .signed(exp: 8))
+    XCTAssertEqual(
+      try TiebaSignSummary.singleOutcome(["error_code": 0, "data": [String: Any](), "user_info": info]),
+      .signed(exp: 8))
+    XCTAssertEqual(try TiebaSignSummary.singleOutcome(["data": ["user_info": info]]), .signed(exp: 8))
+    XCTAssertEqual(try TiebaSignSummary.singleOutcome(["error_code": "0"]), .signed(exp: 0))
+    XCTAssertEqual(
+      try TiebaSignSummary.singleOutcome(["error_code": "0", "user_info": ["sign_bonus_point": "nan"]]),
+      .signed(exp: 0))
+  }
+
+  func testSingleOutcomeRecognisesAlreadySignedCodes() throws {
+    XCTAssertEqual(try TiebaSignSummary.singleOutcome(["error_code": "160002"]), .alreadySigned)
+    XCTAssertEqual(try TiebaSignSummary.singleOutcome(["error_code": 1101]), .alreadySigned)
+    XCTAssertEqual(
+      try TiebaSignSummary.singleOutcome(["error_code": "0", "error": ["errno": "160002"]]), .alreadySigned)
+  }
+
+  func testSingleOutcomeNeverTreatsUnconfirmedResponsesAsSuccess() {
+    let responses: [[String: Any]] = [
+      [:],
+      ["error_code": false],
+      ["error_code": "bad"],
+      ["error_code": "340006", "error_msg": "贴吧目录出问题啦"],
+      ["error_code": 0, "error": ["errno": 42]],
+      ["user_info": ["is_sign_in": 0]],
+      ["error_code": "0", "user_info": ["is_sign_in": "0"]],
+      ["user_info": ["sign_bonus_point": "8"]],
+      ["data": ["error_code": "42"], "error_code": "0"],
+    ]
+    for response in responses {
+      XCTAssertThrowsError(try TiebaSignSummary.singleOutcome(response), "\(response)")
+    }
+  }
 }

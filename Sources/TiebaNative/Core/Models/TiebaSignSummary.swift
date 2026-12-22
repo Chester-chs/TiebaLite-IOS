@@ -53,8 +53,14 @@ struct TiebaSignSummary {
     return TiebaJSON.stringValue(value)
   }
 
-  /// 批量签到的结果列表在 info，旧返回在 sign_list。顶层报错或两者都没有时抛错。
-  static func batchRows(_ response: [String: Any]) throws -> [[String: Any]] {
+  /// null 和空串都等于没带错误码。
+  private static func present(_ value: Any?) -> Any? {
+    if value is NSNull || (value as? String)?.isEmpty == true { return nil }
+    return value
+  }
+
+  /// 顶层报错或错误码非法时抛错；没带错误码不算错。
+  private static func checkErrors(_ response: [String: Any]) throws {
     let nested = response["error"] as? [String: Any]
     let nestedMessage = scalar(nested?["usermsg"]) ?? scalar(nested?["errmsg"])
     let checks: [(code: Any?, message: String?)] = [
@@ -62,14 +68,43 @@ struct TiebaSignSummary {
       (nested?["errno"], nestedMessage),
     ]
     for check in checks {
-      guard let raw = check.code, !(raw is NSNull) else { continue }
+      guard let raw = present(check.code) else { continue }
       let code = scalar(raw).flatMap { Int($0) }
       if code != 0 { throw BatchError(code: code, message: check.message ?? "") }
     }
+  }
+
+  /// 批量签到的结果列表在 info，旧返回在 sign_list。顶层报错或两者都没有时抛错。
+  static func batchRows(_ response: [String: Any]) throws -> [[String: Any]] {
+    try checkErrors(response)
     guard let rows = (response["info"] ?? response["sign_list"]) as? [[String: Any]] else {
       throw BatchError(code: nil, message: "")
     }
     return rows
+  }
+
+  /// 单吧签到的返回。没报错不等于签上了：要有成功码或已签标记，空返回按失败抛错。
+  /// 签到资料在顶层 user_info，旧返回包在 data 里。
+  static func singleOutcome(_ response: [String: Any]) throws -> Outcome {
+    let bodies = [response, response["data"] as? [String: Any] ?? [:]]
+    do {
+      for body in bodies { try checkErrors(body) }
+    } catch let error as BatchError where isAlreadySigned(error.code) {
+      return .alreadySigned
+    }
+    let users = bodies.compactMap { ($0["user_info"] ?? $0["userInfo"]) as? [String: Any] }
+    let flags = users.compactMap { scalar($0["is_sign_in"] ?? $0["isSignIn"]) }
+    let hasSuccessCode = bodies.contains { scalar($0["error_code"]).flatMap { Int($0) } == 0 }
+    guard flags.allSatisfy({ $0 == "1" }), !flags.isEmpty || hasSuccessCode else {
+      throw BatchError(code: nil, message: "服务器没有确认签到结果")
+    }
+    let earned = bodies.compactMap { points($0["exp"]) }
+      + users.compactMap { points($0["sign_bonus_point"] ?? $0["signBonusPoint"]) }
+    return .signed(exp: earned.first { $0 > 0 } ?? 0)
+  }
+
+  private static func points(_ value: Any?) -> Int? {
+    scalar(value).flatMap { Double($0) }.flatMap { Int(exactly: $0.rounded()) }
   }
 
   /// 仅接受本批请求中的吧。遗漏的 ID 走原有单吧补签，缺失或非法状态码不能按 0 处理。
@@ -82,10 +117,12 @@ struct TiebaSignSummary {
         expected.contains(id), results[id] == nil
       else { continue }
       if let signed = row["signed"] {
-        let code = scalar((row["error"] as? [String: Any])?["err_no"]).flatMap { Int($0) }
+        let rawCode = present((row["error"] as? [String: Any])?["err_no"])
+        let code = scalar(rawCode).flatMap { Int($0) }
         if isAlreadySigned(code) {
           results[id] = .alreadySigned
-        } else if TiebaJSON.boolValue(signed) == true {
+        } else if scalar(signed) == "1", rawCode == nil || code == 0 {
+          // 标记和错误码互相矛盾时不算签上，留给单吧补签确认。
           results[id] = .signed(exp: 0)
         }
         continue
