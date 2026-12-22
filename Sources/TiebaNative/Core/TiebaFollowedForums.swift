@@ -101,9 +101,11 @@ enum TiebaFollowedForums {
         if let latest = memory, latest.day == today, latest.expiresAt > Date() {
           return latest.forums
         }
-        memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: forums, day: today)
-        if crossedDay { writeDiskCache(forums, expiresAt: disk.expiresAt) }
-        return forums
+        // 列表还没加载时，在吧页单独签到的勾号只记在会话集合里，这里补上。
+        let merged = mergeSignedLocked(forums)
+        memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: today)
+        if crossedDay { writeDiskCache(merged, expiresAt: disk.expiresAt) }
+        return merged
       }
     }
     // 在同一个临界区里取用或创建任务。所有等待者收到同一份已合并签到标记的结果。
@@ -127,8 +129,11 @@ enum TiebaFollowedForums {
       }
     }
     try Task.checkCancellation()
-    let forums = try await fetchAllPages()
+    let day = dayKey()
+    let fetched = try await fetchAllPages()
     try Task.checkCancellation()
+    // 零点前发出的请求带回的是昨天的勾号。
+    let forums = day == dayKey() ? fetched : withoutSigns(fetched)
     let merged = try lock.withLock { () throws -> [TiebaForumInfo] in
       guard generation == cacheGeneration else { throw CancellationError() }
       let merged = mergeSignedLocked(forums)
@@ -187,8 +192,9 @@ enum TiebaFollowedForums {
       }
       entry.expiresAt = Date().addingTimeInterval(memoryTTL)
       memory = entry
-      // 磁盘缓存也跟上：否则同日冷启动后勾号要等网络回来才亮。
-      writeDiskCache(entry.forums, expiresAt: entry.expiresAt)
+      // 磁盘缓存也跟上：否则同日冷启动后勾号要等网络回来才亮。期限用磁盘自己的 24 小时，
+      // 不能写成内存的 5 分钟，否则签完到再冷启动就没有列表可用。
+      writeDiskCache(entry.forums)
     }
   }
 

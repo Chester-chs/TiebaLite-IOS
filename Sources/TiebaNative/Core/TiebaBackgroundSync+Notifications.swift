@@ -5,21 +5,17 @@ extension TiebaBackgroundSync {
   func performNotificationSync() async throws {
     let snapshot = TiebaBackgroundSnapshot.shared
     guard !snapshot.bduss.isEmpty else { return }
-    let response = try await TiebaNativeClient.shared.postForm(
-      urlString: "https://c.tieba.baidu.com/c/s/msg",
-      fields: ["bookmark": "1"],
-      includeCommon: true,
-      includeSign: true,
-      requestId: "background-msg-\(UUID().uuidString)",
-      timeout: 15
-    )
-    let data = response["data"] as? [String: Any] ?? response
-    let reply = int(data["reply"])
-    let at = int(data["at"])
-    let agree = int(data["agree"])
-    let total = reply + at + agree
+    let uid = snapshot.uid
+    // 和消息页读同一份解析，字段名只维护一处。
+    let counts = try await TiebaMessageAPI.counts()
+    // 等待期间换了账号：这份计数不能写进新账号的基线。
+    guard uid == snapshot.uid else { return }
+    let reply = counts.reply
+    let at = counts.at
+    let agree = counts.agree
+    let total = counts.total
 
-    let previous = loadLastCounts(uid: snapshot.uid)
+    let previous = loadLastCounts(uid: uid)
     if let previous {
       let newReply = reply - previous.reply
       let newAt = at - previous.at
@@ -51,7 +47,7 @@ extension TiebaBackgroundSync {
         }
       }
     }
-    saveLastCounts(uid: snapshot.uid, reply: reply, at: at, agree: agree, total: total)
+    saveLastCounts(uid: uid, reply: reply, at: at, agree: agree, total: total)
     // 角标走统一出口（applicationIconBadgeNumber 自 iOS 17 起废弃）；角标失败
     // 不影响未读计数本身。
     await TiebaNotificationCenter.shared.setBadge(total)

@@ -82,6 +82,8 @@ enum TiebaMessageAPI {
       requestId: "native-msg-\(UUID().uuidString)",
       timeout: 15
     )
+    // 出错时没有计数，按 0 处理会清掉角标和提醒基线。
+    if let error = TiebaViewModelMapper.getTiebaError(response) { throw error }
     let raw = (response["message"] as? [String: Any])
       ?? (response["data"] as? [String: Any])
       ?? response
@@ -113,9 +115,9 @@ enum TiebaMessageAPI {
 
   /// 页面出现时把当前计数写成通知基线（旧实现的重置基线：避免
   /// 已读过的增量再次提醒）+ 同步应用角标。
-  static func markSeen(counts: TiebaNotificationCounts) {
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    guard !uid.isEmpty else { return }
+  /// uid 是发起请求时的账号；等待期间换了账号就作废，不能写到新账号名下。
+  static func markSeen(counts: TiebaNotificationCounts, uid: String) {
+    guard !uid.isEmpty, uid == TiebaBackgroundSnapshot.shared.uid else { return }
     let payload: [String: Any] = [
       "reply": counts.reply,
       "at": counts.at,

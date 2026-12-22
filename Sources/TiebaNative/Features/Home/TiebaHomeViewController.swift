@@ -119,6 +119,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var dataSource: UICollectionViewDiffableDataSource<String, String>?
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍撒彩带。
   var wasSigning = false
+  private var signObserverID: UUID?
   /// 本次签到是否已经庆祝过（取消/重试的重复回调在这里去重）。
   var didCelebrateSign = false
   /// B5（报告 37）：签到飞行体 —— 每个签成功的吧把它的吧头像从列表行吸进顶栏签到圆钮。
@@ -171,13 +172,15 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
     buildTopBar()
     buildList()
-    TiebaSignService.shared.onStateChange = { [weak self] in
+    // 隐藏底栏的「关注的吧」后还能从「我的」打开另一个本页，两个实例都要跟着更新。
+    wasSigning = TiebaSignService.shared.isSigning
+    signObserverID = TiebaSignService.shared.addProgressObserver { [weak self] in
       guard let self else { return }
+      let service = TiebaSignService.shared
+      let finished = self.wasSigning && !service.isSigning
       self.applySignButton()
       self.handleSignStateChange()
-    }
-    TiebaSignService.shared.onFinished = { [weak self] in
-      guard let self else { return }
+      guard finished, service.hasCurrentRun, (service.summary?.total ?? 0) > 0 else { return }
       // 签到结果已经写进 store 的内存列表（TiebaSignService 末尾的 markSigned）：
       // 就地换一份，**别再 invalidate + force 全量重拉** —— 那是一次签到最多 20 个
       // forumGuide 请求 + 一次整表重编码，而勾号本来就是本地已知的。等级/经验这类
@@ -233,6 +236,11 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       controller.applyList()
       controller.collectionView.collectionViewLayout.invalidateLayout()
     }
+  }
+
+  isolated deinit {
+    guard let signObserverID else { return }
+    TiebaSignService.shared.removeProgressObserver(signObserverID)
   }
 
   override func viewWillAppear(_ animated: Bool) {

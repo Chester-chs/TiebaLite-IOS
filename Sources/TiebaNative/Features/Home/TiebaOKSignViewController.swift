@@ -15,6 +15,7 @@ final class TiebaOKSignViewController: UIViewController {
   private var statusObservers: [TiebaPreferenceObservation] = []
   private var resultDismissed = false
   private var isScheduled = false
+  private var isLoadingForums = false
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍（进度观察者每个吧都会回调一次，
   /// 不这样判会连给几十次成功触觉）。
   private var wasSigning = false
@@ -35,7 +36,10 @@ final class TiebaOKSignViewController: UIViewController {
     observerID = service.addProgressObserver { [weak self] in self?.reload() }
     for name in [TiebaSession.didChangeNotification, UIApplication.didBecomeActiveNotification] {
       let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.reload() }
+        MainActor.assumeIsolated {
+          self?.reload()
+          self?.loadForumsIfNeeded()
+        }
       }
       statusObservers.append(TiebaPreferenceObservation(observer: token))
     }
@@ -63,6 +67,22 @@ final class TiebaOKSignViewController: UIViewController {
     super.viewWillAppear(animated)
     isScheduled = TiebaBackgroundSync.shared.isAutoSignRegistered()
     reload()
+    loadForumsIfNeeded()
+  }
+
+  /// 冷启动直接进本页时内存里还没有关注列表，要取一次才有今日已签数（优先用磁盘缓存）。
+  private func loadForumsIfNeeded() {
+    guard TiebaUserAPI.isLoggedIn, !isLoadingForums, !service.isSigning,
+      TiebaFollowedForums.currentSnapshot() == nil
+    else { return }
+    isLoadingForums = true
+    reload()
+    Task { @MainActor [weak self] in
+      _ = try? await TiebaFollowedForums.fetchAll()
+      guard let self else { return }
+      self.isLoadingForums = false
+      self.reload()
+    }
   }
 
   // MARK: - 数据
@@ -96,7 +116,8 @@ final class TiebaOKSignViewController: UIViewController {
     // 首屏 hero（D2-2）：一行「今日签到状态汇总」+ 一颗主 CTA。
     // 勾号在整轮结束时才写回，进行中直接展示已确认的当日数字。
     let progress = isSigning ? summary : nil
-    let snapshot: [TiebaForumInfo] = progress == nil ? TiebaFollowedForums.currentSnapshot() ?? [] : []
+    let loaded = TiebaFollowedForums.currentSnapshot()
+    let snapshot: [TiebaForumInfo] = progress == nil ? loaded ?? [] : []
     let signedCount = progress?.signedToday ?? snapshot.filter(\.isSign).count
     let forumCount = progress?.total ?? snapshot.count
     var statusRow = TiebaFormRow(
@@ -112,7 +133,7 @@ final class TiebaOKSignViewController: UIViewController {
         : []
     )
     statusRow.trailingText = loggedIn
-      ? (forumCount == 0 ? "暂无关注吧数据" : nil)
+      ? (forumCount > 0 ? nil : (isLoadingForums ? "加载中" : (loaded == nil ? "暂无关注吧数据" : "还没有关注的吧")))
       : "登录后可用"
     let heroRows: [TiebaFormRow] = [
       statusRow,
@@ -185,7 +206,7 @@ final class TiebaOKSignViewController: UIViewController {
           TiebaFormRow(
             id: "doneSummary",
             kind: .text,
-            title: summary.resultText,
+            title: service.failureReason.map { "\(summary.resultText)\n原因：\($0)" } ?? summary.resultText,
             override: TiebaFormColor.resolve("secondaryLabel"),
             textStyle: "subheadline"
           ),
@@ -373,7 +394,7 @@ final class TiebaOKSignViewController: UIViewController {
         if !registerAutoSign(value) {
           // 原生登记失败回滚为旧值，避免 UI 与定时任务不一致。
           TiebaPreferences.set("autoSignTime", string: previous)
-          isScheduled = false
+          isScheduled = TiebaBackgroundSync.shared.isAutoSignRegistered()
           showError("更新签到时间失败")
         } else {
           isScheduled = true

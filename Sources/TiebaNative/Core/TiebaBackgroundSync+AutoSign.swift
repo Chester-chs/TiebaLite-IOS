@@ -1,70 +1,89 @@
 import Foundation
 import UserNotifications
 
-// 与 commonParams 同款：固定 en_US_POSIX + Gregorian，签到"今天"判定
-// 不受地区/日历设置影响。
-private let autoSignDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyyMdd")
-
 /// 自动签到：BGProcessingTask 工作体、签到协调状态（day-scoped、uid 命名空间）、
 /// 签到提醒本地通知。
 extension TiebaBackgroundSync {
   func performAutoSign() async throws {
     let snapshot = TiebaBackgroundSnapshot.shared
-    guard !snapshot.tbs.isEmpty, !snapshot.forumIds.isEmpty else { return }
-
-    let day = dayKey()
-
-    // Coordination with the foreground sign channel:
-    // 1. Forums a native auto-sign already completed today are persisted under
-    //    `autoSignSuccessKey(uid)`. Skip them so a re-run (or a run that fires
-    //    after the user signed manually in the foreground) does not re-hit the
-    //    server.
-    // 2. The server is idempotent: msign returns error_code 1101 for forums
-    //    already signed today (by this app or another client). Those are
-    //    classified as "已签到" (successful state), NOT as failures, so the
-    //    completion notification never misreports "失败 N".
+    guard !snapshot.bduss.isEmpty else { return }
     let uid = snapshot.uid
-    var seen = Set<String>()
-    var targets = snapshot.forumIds.filter { !$0.isEmpty && seen.insert($0).inserted }
-    let alreadySignedToday = loadAutoSignSuccessIds(uid: uid, day: day)
-    if !alreadySignedToday.isEmpty {
-      targets = targets.filter { !alreadySignedToday.contains($0) }
+    do {
+      try await runAutoSign(uid: uid)
+    } catch {
+      // 失败也要告诉用户，否则会以为今天已经自动签过。
+      if uid == snapshot.uid {
+        let reason = Task.isCancelled ? "系统提前结束了后台任务" : error.localizedDescription
+        notifyAutoSign("自动签到未完成", "\(reason)，打开 App 可手动签到")
+      }
+      throw error
     }
-    if targets.isEmpty {
-      return
+  }
+
+  /// 和手动签到同一套口径：先取最新关注列表，批量签，漏掉的逐个补签。
+  private func runAutoSign(uid: String) async throws {
+    let snapshot = TiebaBackgroundSnapshot.shared
+    // 贴吧按北京时间换日，不能用手机所在时区。
+    let day = TiebaFollowedForums.today()
+    let forums = try await TiebaFollowedForums.fetchAll(force: true)
+    let generation = TiebaFollowedForums.generation
+    // 换号或跨天后不再继续，也不写任何结果。
+    func isCurrent() -> Bool { uid == snapshot.uid && day == TiebaFollowedForums.today() }
+    guard isCurrent() else { return }
+
+    // 服务端列表的勾号有延迟，本机今天确认过的不再重复提交。
+    let confirmedToday = Set(loadAutoSignSuccessIds(uid: uid, day: day))
+    let targets = forums.filter { !$0.isSign && !confirmedToday.contains($0.forumId) }
+    guard !targets.isEmpty else { return }
+
+    var summary = TiebaSignSummary(total: forums.count, targets: targets.map(\.forumId))
+    let slow = TiebaPreferenceSnapshot.bool("slowSignMode", default: false)
+    if !slow, TiebaPreferenceSnapshot.bool("useOfficialSign", default: true) {
+      let ids = targets.map(\.forumId)
+      do {
+        let rows = try await TiebaSignAPI.msign(forumIds: ids)
+        for (id, outcome) in TiebaSignSummary.batchResults(rows, requested: ids) {
+          summary.record(outcome, for: id)
+        }
+      } catch let error as TiebaSignSummary.BatchError {
+        Self.log.error("auto sign batch rejected: \(error.localizedDescription, privacy: .public)")
+      }
     }
 
-    let list = try await TiebaSignAPI.msign(forumIds: targets)
+    let failAutoStop = TiebaPreferenceSnapshot.bool("failAutoStop", default: true)
+    for forum in targets where summary.pendingIDs.contains(forum.forumId) {
+      guard !Task.isCancelled, isCurrent() else { break }
+      let outcome = (try? await TiebaSignAPI.sign(forum)) ?? .failed
+      // 系统收回后台时间时请求会被取消，这个吧算没处理，不算失败。
+      if Task.isCancelled { break }
+      summary.record(outcome, for: forum.forumId)
+      if failAutoStop, outcome == .failed { break }
+      let delay = slow ? Double.random(in: 3.5...8.0) : 1.2
+      try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
 
-    guard uid == snapshot.uid, day == dayKey() else { return }
-    // 后台和手动入口展示相同的今日总数，不能把“本次新签 0 个”当作今天没有签到。
-    let outcomes = TiebaSignSummary.batchResults(list, requested: targets)
-    var summary = TiebaSignSummary(total: seen.count, targets: targets)
-    for (id, outcome) in outcomes { summary.record(outcome, for: id) }
-    let confirmed = Set(alreadySignedToday).union(summary.signedIDs)
-    saveAutoSignSuccessIds(uid: uid, day: day, ids: Array(confirmed))
+    guard isCurrent() else { return }
+    saveAutoSignSuccessIds(uid: uid, day: day, ids: Array(confirmedToday.union(summary.signedIDs)))
     saveLastAutoSignSummary(
       uid: uid, day: day, success: summary.newlySigned, fail: summary.failed,
       alreadySigned: summary.signedIDs.count - summary.newlySigned, exp: summary.exp
     )
-    if !list.isEmpty {
-      sendNotification(
-        summary.title, summary.resultText, identifier: "sign_complete",
-        silent: TiebaPreferenceSnapshot.bool("signSilent", default: false)
-      )
-    }
+    TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation)
+    notifyAutoSign(summary.title, summary.resultText)
   }
 
+  private func notifyAutoSign(_ title: String, _ body: String) {
+    sendNotification(
+      title, body, identifier: "sign_complete", deepLink: "tiebalite://settings/oksign",
+      silent: TiebaPreferenceSnapshot.bool("signSilent", default: false)
+    )
+  }
 
   // Auto-sign coordination state (day-scoped, uid-namespaced)
 
   // getLastAutoSignSummary / clearAutoSignSummary 已于 2026-08-25 删除：
   // 全仓零引用（旧实现侧从未接入，前台签到走自己的协调状态），保留
   // saveLastAutoSignSummary / clearBackgroundSnapshot 的写路径。
-  private func dayKey(_ date: Date = Date()) -> String {
-    autoSignDayFormatter.string(from: date)
-  }
-
   private func loadAutoSignSuccessIds(uid: String, day: String) -> [String] {
     guard let raw = defaults.string(forKey: autoSignSuccessKey(uid)),
           let json = decodeJSON(raw) as? [String: Any],
@@ -108,7 +127,6 @@ extension TiebaBackgroundSync {
       title: "一键签到",
       body: "已安排，将在系统空闲时尝试",
       playSound: true,
-      badge: 1,
       dataType: "auto_sign_reminder",
       trigger: UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
     )

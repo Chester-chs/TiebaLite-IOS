@@ -52,7 +52,6 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     #if targetEnvironment(simulator)
     return
     #endif
-    defaults.set(minutes, forKey: intervalKey)
     let request = BGAppRefreshTaskRequest(identifier: Self.notificationTaskIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60)
     // 如实上抛 + 日志化：系统只允许 ~10 个挂起 BGTask，超出时 submit 抛错，
@@ -65,6 +64,8 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerNotificationPoll submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    // 提交成功后再记：失败时保留上一次有效的计划，重排才不会用错时间。
+    defaults.set(minutes, forKey: intervalKey)
   }
 
   func registerAutoSign(hour: Int, minute: Int) throws {
@@ -72,7 +73,6 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     #if targetEnvironment(simulator)
     return
     #endif
-    defaults.set("\(hour):\(minute)", forKey: autoSignTimeKey)
     let request = BGProcessingTaskRequest(identifier: Self.autoSignTaskIdentifier)
     request.requiresNetworkConnectivity = true
     request.earliestBeginDate = nextAutoSignDate(hour: hour, minute: minute)
@@ -83,6 +83,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerAutoSign submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    defaults.set("\(hour):\(minute)", forKey: autoSignTimeKey)
   }
 
   func cancelAutoSign() {

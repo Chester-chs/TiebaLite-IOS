@@ -55,11 +55,17 @@ final class TiebaForegroundNotifier {
       Task { await TiebaNotificationCenter.shared.setBadge(0) }
       return
     }
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    if uid != lastKnownUid {
+      // 角标还是上一个账号的数量，先清掉再查新账号。没开通知权限也要查：底栏角标不靠它。
+      TiebaAppHooks.setTabBadge(index: TiebaTabIndex.notifications, text: "")
+      Task { await TiebaNotificationCenter.shared.setBadge(0) }
+      poll()
+    }
     Task {
       let status = await TiebaNotificationCenter.shared.permissionStatus()
       guard Self.allowsDelivery(status) else { return }
       try? TiebaBackgroundSync.shared.registerNotificationPoll(minutes: Self.preferredBackgroundMinutes)
-      self.poll()
     }
   }
 
@@ -81,7 +87,12 @@ final class TiebaForegroundNotifier {
     let uid = TiebaBackgroundSnapshot.shared.uid
     if !uid.isEmpty { lastKnownUid = uid }
     Task { @MainActor in
-      defer { self.polling = false }
+      defer {
+        self.polling = false
+        // 查询途中换了账号，新账号的那次查询刚才被挡下了，这里补上。
+        let current = TiebaBackgroundSnapshot.shared.uid
+        if !current.isEmpty, current != uid { self.poll() }
+      }
       do {
         try await TiebaBackgroundSync.shared.performNotificationSync()
       } catch {
