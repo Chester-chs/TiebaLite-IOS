@@ -116,8 +116,8 @@ extension TiebaSearchViewController {
 
   func showState(_ state: TiebaState) {
     if case .loading = state {
-      // 贴 tab 的真实行是信息流卡片 → thread 同形；吧/人 = 通用行
-      stateView.skeletonVariant = activeTab == .thread ? .thread : .row
+      // 贴 tab 的真实行是搜索结果卡；吧/人 = 通用行
+      stateView.skeletonVariant = activeTab == .thread ? .searchCard : .row
     }
     currentState = state
     stateView.state = state

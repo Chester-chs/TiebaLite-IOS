@@ -211,10 +211,7 @@ extension TiebaExploreFeedViewController {
   // MARK: - 强类型发布
 
   func rowSignature() -> String {
-    let options = TiebaTypedFeedRowOptions.current()
-    return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
-      + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
-      + "#\(usesFeedCards)"
+    "\(TiebaTypedFeedRowOptions.current().layoutSignature)#\(expandedIds.count)#\(usesFeedCards)"
   }
 
   func republishIfPreferencesChanged() {
@@ -228,24 +225,28 @@ extension TiebaExploreFeedViewController {
     publishFresh()
   }
 
-  func publishFresh() {
+  func publishFresh() { publish(fresh: true) }
+
+  func publishInPlace() { publish(fresh: false) }
+
+  private func publish(fresh: Bool) {
     lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    let rows = items
+    driver.publishTypedFeed(
+      fresh: fresh,
+      onLanded: { [weak self] in self?.displayedItems = rows },
+      makeInputs: { [weak self] in self?.makeTypedInputs(rows) ?? [] }
+    )
   }
 
-  func publishInPlace() {
-    lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
-  }
-
-  func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
+  private func makeTypedInputs(_ rows: [TiebaTypedFeedItem]) -> [TiebaTypedFeedRowInput] {
     let options = TiebaTypedFeedRowOptions.current(
       closeMenuOptions: ["dislike", "block", "block-forum", "copy-title"],
       imageContextMenu: true,
       cardContextMenu: true,
       useCardLayout: usesFeedCards
     )
-    return items.map { item in
+    return rows.map { item in
       TiebaTypedFeedRowInput(
         item: item,
         options: options,

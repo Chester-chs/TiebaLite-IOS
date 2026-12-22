@@ -686,7 +686,8 @@ public enum TiebaNuke {
 
   private static let gifProbePersistState = TiebaMutex<GIFProbePersistState>(.init())
 
-  /// 冷启动只读一次：首次探测前把磁盘结论合并进内存表（读取在后台 Task，不占主线程）。
+  /// 首次探测前把磁盘结论合并进内存表（读取在后台 Task，不占主线程）。
+  /// 读过一次就不再读；内存告警清空内存表后置回 nil，下次探测重新读。
   private static let gifProbeLoadTask = TiebaMutex<Task<Void, Never>?>(nil)
 
   private static func ensureGIFProbeResultsLoaded() async {
@@ -752,6 +753,8 @@ public enum TiebaNuke {
     guard let scheduledGeneration else { return }
     Task.detached(priority: .utility) {
       try? await Task.sleep(nanoseconds: 1_500_000_000)
+      // 整表覆盖写：排队期间内存表可能被内存告警清空，先把磁盘结论合并回来，否则只剩新探的几条。
+      await ensureGIFProbeResultsLoaded()
       let snapshot = gifProbeResults.withLock { results in
         Dictionary(
           uniqueKeysWithValues: results.map {
@@ -908,19 +911,19 @@ public enum TiebaNuke {
   /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
   public static func clearMemoryCache() {
     pipeline.cache.removeAll(caches: [.memory])
-    // GIF 探测结论：只清内存表（磁盘副本保留，冷启动还能读回）；同时 generation++ 作废
+    // GIF 探测结论：只清内存表（磁盘副本保留，下次探测重新读回）；同时 generation++ 作废
     // 排队中的去抖写回 —— 否则 1.5s 后会把「已清空」写进磁盘，白丢已有结论。
     gifProbeResults.withLock { $0.removeAll(keepingCapacity: false) }
+    gifProbeLoadTask.withLock { $0 = nil }
     gifProbePersistState.withLock { state in
       state.generation &+= 1
       state.dirty = false
     }
   }
 
-  /// 只清 Nuke 的两层缓存（手动"清理缓存"/系统内存告警用）。
+  /// 清 Nuke 的内存与磁盘两层缓存（手动"清理缓存"/启动时自动清理用）。
   ///
-  /// ⚠️ 内存层是已解码位图，只删 Caches 目录清不到它，必须走这个调用释放
-  /// （内存告警时不清会被 watchdog 强杀）。
+  /// ⚠️ 内存层是已解码位图，只删 Caches 目录清不到它，必须走这个调用释放。
   /// ⚠️ 内存告警路径**不要**用它（会连磁盘原图缓存一起清），改用 `clearMemoryCache()`。
   public static func clearCaches() {
     pipeline.cache.removeAll(caches: [.all])

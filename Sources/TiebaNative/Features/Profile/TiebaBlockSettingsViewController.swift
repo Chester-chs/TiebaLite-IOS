@@ -290,6 +290,11 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !raw.isEmpty else { return }
     if activeTab == .keyword {
+      // 屏蔽库按词去重，重复添加会直接返回、不写库：先说清楚，不能当成添加成功。
+      if words.contains(where: { $0.keyword == raw }) {
+        presentAlert("已经添加过", "这个词已经在列表里。想改成正则或白名单，请先删除原来那条。")
+        return
+      }
       if isRegex, (try? NSRegularExpression(pattern: raw)) == nil {
         presentAlert("正则表达式无效", "请输入有效的正则表达式")
         return

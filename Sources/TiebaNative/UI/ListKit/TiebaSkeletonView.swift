@@ -21,6 +21,8 @@ enum TiebaSkeletonVariant: String {
   /// 信息流卡片（旧卡片同形，含媒体块，半数带图交替）
   case thread
   case feedCard
+  /// 搜索结果卡：同 thread，头部按「搜索页两行作者信息」偏好排一行或两行。
+  case searchCard
   /// 帖子详情首行带标题，楼中楼首行展示父楼。
   case post
   case subpost
@@ -37,7 +39,7 @@ enum TiebaSkeletonVariant: String {
     switch self {
     case .card: return 232
     case .row: return 88
-    case .thread, .feedCard, .post, .subpost: return nil
+    case .thread, .feedCard, .searchCard, .post, .subpost: return nil
     }
   }
 }
@@ -50,11 +52,10 @@ private enum TiebaSkeletonMetrics {
   /// 圆角：chip 8 / card / cardLarge 24（连续曲率）。卡面与媒体圆角不在本文件
   /// 另立数字：直接跟随信息流行几何（扁平档无卡面 0 圆角、卡片档 Radius.card）。
   static let chipRadius: CGFloat = 8
-  /// 卡面圆角 = TiebaFeedRowLayout.cardRadius（扁平档 0 / 卡片档 Radius.card=16）。
-  static var cardRadius: CGFloat { TiebaFeedRowLayout.cardRadius }
   static let cardLargeRadius: CGFloat = 24
-  /// 媒体块圆角 = 信息流媒体圆角（扁平档 10 / 卡片档 concentric 推导）。
-  static var mediaRadius: CGFloat { TiebaFeedRowLayout.cardMediaCornerRadius }
+  /// 搜索卡两行头部：昵称、元信息各一行（默认字号行高 18，行间 1）。
+  static let stackedNameRowHeight: CGFloat = 18
+  static let stackedHeaderHeight: CGFloat = stackedNameRowHeight * 2 + 1
   /// 列表行距（SkeletonList list gap = Spacing.md）
   static let listGap: CGFloat = 12
   static let gapSmall: CGFloat = 8
@@ -252,8 +253,9 @@ final class TiebaSkeletonCellView: UIView {
 
   private let placeholderColor: UIColor
   private let cardColor: UIColor
-  private let borderColor: UIColor
-  private var borderSurfaces: [UIView] = []
+  /// 卡片档的卡面（描边、阴影随尺寸和深浅色重画）；扁平档没有卡面，为 nil。
+  private var tactileSurface: UIView?
+  private var tactileSurfaceSize: CGSize = .zero
   private var mediaBlock: UIView?
   private var mediaHeightConstraint: NSLayoutConstraint?
   /// 外观档变化登记（registerForTraitChanges；traitCollectionDidChange 已废弃）。
@@ -271,18 +273,16 @@ final class TiebaSkeletonCellView: UIView {
     isFirst: Bool,
     withMedia: Bool,
     placeholderColor: UIColor,
-    cardColor: UIColor,
-    borderColor: UIColor
+    cardColor: UIColor
   ) {
     self.variant = variant
     self.placeholderColor = placeholderColor
     self.cardColor = cardColor
-    self.borderColor = borderColor
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false
     switch variant {
-    case .thread, .feedCard: buildThread(withMedia: withMedia)
+    case .thread, .feedCard, .searchCard: buildThread(withMedia: withMedia)
     case .post, .subpost: buildPost(isFirst: isFirst)
     case .card: buildCard()
     case .row: buildRow()
@@ -290,10 +290,9 @@ final class TiebaSkeletonCellView: UIView {
     // 动态色转 CGColor 后不随外观走：首帧解析 + trait 真变时重解析。
     styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
       (view: TiebaSkeletonCellView, _) in
-      view.refreshBorderColors()
+      view.refreshTactileSurface()
       view.refreshShimmerColors()
     }
-    refreshBorderColors()
   }
 
   @available(*, unavailable)
@@ -311,6 +310,10 @@ final class TiebaSkeletonCellView: UIView {
       if abs(mediaHeightConstraint.constant - height) > 0.5 {
         mediaHeightConstraint.constant = height
       }
+    }
+    if let tactileSurface, tactileSurface.bounds.size != tactileSurfaceSize {
+      tactileSurfaceSize = tactileSurface.bounds.size
+      refreshTactileSurface()
     }
   }
 
@@ -346,32 +349,57 @@ final class TiebaSkeletonCellView: UIView {
     return view
   }
 
-  /// 卡片面（背景 card + hairline 描边；layer 色随外观在 trait 变化时刷新）。
-  private func makeSurface(radius: CGFloat) -> UIView {
+  /// 卡面与真实信息流卡片（TiebaFeedRowView.updateFeedSurfaceAppearance）同一口径：
+  /// 扁平档 = 系统底色、无描边；卡片档 = 触感卡面。否则数据落地时卡面会变色、多出或少掉一圈边。
+  private func makeSurface(style: TiebaFeedRowLayout.Surface) -> UIView {
     let view = UIView()
-    view.backgroundColor = cardColor
-    view.layer.cornerRadius = radius
+    view.backgroundColor = style.isFlat ? .systemBackground : cardColor
+    view.layer.cornerRadius = style.radius
     view.layer.cornerCurve = .continuous
-    view.layer.borderWidth = TiebaSkeletonMetrics.hairline(for: traitCollection)
     view.translatesAutoresizingMaskIntoConstraints = false
-    borderSurfaces.append(view)
+    if !style.isFlat { tactileSurface = view }
     return view
   }
 
-  /// layer 的 CGColor 不跟随动态色：外观档变化（styleRegistration）时重解析。
-  private func refreshBorderColors() {
-    let color = borderColor.resolvedColor(with: traitCollection).cgColor
-    for surface in borderSurfaces {
-      surface.layer.borderColor = color
-    }
+  /// 描边是 CGColor、阴影路径跟尺寸走，两者都不会自己更新：尺寸或深浅色变化时重画。
+  private func refreshTactileSurface() {
+    guard let tactileSurface else { return }
+    TiebaGlassContainerView.applyTactileSurface(
+      to: tactileSurface,
+      cornerRadius: tactileSurface.layer.cornerRadius,
+      elevation: .card,
+      traits: traitCollection
+    )
+    tactileSurface.backgroundColor = cardColor
+  }
+
+  /// 扁平档的行底发丝线，左右缩进与真实行一致。
+  private func addRowHairline(inset: CGFloat) {
+    let line = UIView()
+    line.backgroundColor = TiebaFeedRowPalette.default.separator
+    line.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(line)
+    NSLayoutConstraint.activate([
+      line.leadingAnchor.constraint(equalTo: leadingAnchor, constant: inset),
+      line.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -inset),
+      line.bottomAnchor.constraint(equalTo: bottomAnchor),
+      line.heightAnchor.constraint(
+        equalToConstant: TiebaSkeletonMetrics.hairline(for: traitCollection)),
+    ])
   }
 
   // MARK: thread（旧卡片同形）
 
   private func buildThread(withMedia: Bool) {
     let style = TiebaFeedRowLayout.Surface(useCardLayout: variant == .feedCard ? true : nil)
-    let surface = makeSurface(radius: style.radius)
+    // 两个偏好的判法与 TiebaFeedRowModel 的强类型构造一致：两行头部的搜索卡总是左对齐。
+    let stacksHeader = variant == .searchCard
+      && TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
+    let alignsContent = stacksHeader
+      || TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
+    let surface = makeSurface(style: style)
     addSubview(surface)
+    if style.isFlat { addRowHairline(inset: style.marginH + style.paddingX) }
     let inner = UIView()
     inner.translatesAutoresizingMaskIntoConstraints = false
     surface.addSubview(inner)
@@ -398,10 +426,25 @@ final class TiebaSkeletonCellView: UIView {
       avatar.widthAnchor.constraint(equalToConstant: TiebaFeedRowLayout.avatarSize),
       avatar.heightAnchor.constraint(equalToConstant: TiebaFeedRowLayout.avatarSize),
       nameBar.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaFeedRowLayout.avatarGap),
-      nameBar.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
-      timeBar.leadingAnchor.constraint(equalTo: nameBar.trailingAnchor, constant: TiebaFeedRowLayout.avatarGap),
-      timeBar.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
     ])
+    if stacksHeader {
+      let nameRow = TiebaSkeletonMetrics.stackedNameRowHeight
+      NSLayoutConstraint.activate([
+        nameBar.centerYAnchor.constraint(equalTo: inner.topAnchor, constant: nameRow / 2),
+        timeBar.leadingAnchor.constraint(equalTo: nameBar.leadingAnchor),
+        timeBar.centerYAnchor.constraint(equalTo: inner.topAnchor, constant: nameRow * 1.5 + 1),
+      ])
+    } else {
+      NSLayoutConstraint.activate([
+        nameBar.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
+        timeBar.leadingAnchor.constraint(
+          equalTo: nameBar.trailingAnchor, constant: TiebaFeedRowLayout.avatarGap),
+        timeBar.centerYAnchor.constraint(equalTo: avatar.centerYAnchor),
+      ])
+    }
+    let headerHeight = stacksHeader
+      ? max(TiebaFeedRowLayout.avatarSize, TiebaSkeletonMetrics.stackedHeaderHeight)
+      : TiebaFeedRowLayout.avatarSize
 
     let content = UIStackView()
     content.axis = .vertical
@@ -413,14 +456,15 @@ final class TiebaSkeletonCellView: UIView {
     NSLayoutConstraint.activate([
       content.leadingAnchor.constraint(
         equalTo: inner.leadingAnchor,
-        constant: TiebaFeedRowLayout.contentIndent
+        constant: alignsContent ? 0 : TiebaFeedRowLayout.contentIndent
       ),
       content.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
       content.topAnchor.constraint(
         equalTo: inner.topAnchor,
-        constant: TiebaFeedRowLayout.avatarSize + TiebaFeedRowLayout.contentColumnTopOffset
+        constant: headerHeight + (alignsContent
+          ? TiebaFeedRowLayout.flushContentTopGap
+          : TiebaFeedRowLayout.contentColumnTopOffset)
       ),
-      content.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
     ])
 
     let title = makeBar(height: 16)
@@ -434,7 +478,6 @@ final class TiebaSkeletonCellView: UIView {
     line1.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
     line2.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.72).isActive = true
 
-    var lastBodyBlock: UIView = line2
     if withMedia {
       let media = makeBlock(radius: style.mediaCornerRadius)
       content.addArrangedSubview(media)
@@ -443,17 +486,23 @@ final class TiebaSkeletonCellView: UIView {
       height.isActive = true
       mediaBlock = media
       mediaHeightConstraint = height
-      lastBodyBlock = media
     }
 
+    // 操作栏占满卡片内宽，不跟着正文缩进（与真实卡片的 actionRowFrame 一致）。
     let actions = makeActionsRow()
-    content.addArrangedSubview(actions)
-    actions.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
-    // 操作栏 marginTop 2（叠加 contentCol gap 6）
-    content.setCustomSpacing(TiebaFeedRowLayout.contentColumnGap + 2, after: lastBodyBlock)
+    inner.addSubview(actions)
+    NSLayoutConstraint.activate([
+      actions.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      actions.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      actions.topAnchor.constraint(
+        equalTo: content.bottomAnchor,
+        constant: TiebaFeedRowLayout.contentColumnGap + TiebaFeedRowLayout.actionRowTopGap
+      ),
+      actions.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
+    ])
   }
 
-  /// 操作栏：三等分，每组 17 圆图标 + 30×9 文本条（水平居中）。
+  /// 操作栏：三等分，每组一个圆图标 + 30×9 文本条（水平居中）。
   private func makeActionsRow() -> UIView {
     let row = UIStackView()
     row.axis = .horizontal
@@ -659,10 +708,6 @@ final class TiebaSkeletonList: UIView {
   var cardColor: UIColor = TiebaFeedRowPalette.default.card {
     didSet { if cardColor != oldValue { rebuild() } }
   }
-  /// 卡片 hairline 描边（默认 theme.borderCard）。
-  var borderColor: UIColor = TiebaFeedRowPalette.default.borderCard {
-    didSet { if borderColor != oldValue { rebuild() } }
-  }
   /// 应用内深浅（调用方语义输入）。**不再写 overrideUserInterfaceStyle**：骨架
   /// 全是动态色（占位/卡片面 + 描边走 registerForTraitChanges 重解析），trait
   /// 由窗口级 override 与宿主子页下发，变了自己就跟着变。属性保留是因为页面
@@ -682,6 +727,8 @@ final class TiebaSkeletonList: UIView {
   /// 每格一个扫光开关（动画在渲染服务器侧，主线程零参与）。
   private var pulseHosts: [TiebaSkeletonCellView] = []
   private var isPulsing = false
+  /// 设计风格、正文对齐、搜索两行头部都会改骨架几何，切换后要按新样子重建。
+  private var styleObservation: TiebaPreferenceObservation?
 
   init(
     variant: TiebaSkeletonVariant = .thread,
@@ -721,6 +768,11 @@ final class TiebaSkeletonList: UIView {
       UIAccessibility.reduceMotionStatusDidChangeNotification,
     ] {
       center.addObserver(self, selector: #selector(handleVisibilitySignal), name: name, object: nil)
+    }
+    styleObservation = TiebaPreferenceChange.observe(
+      keys: [TiebaListAppearance.key, "cardContentFlush", "searchCardTwoLine"]
+    ) { [weak self] in
+      self?.rebuild()
     }
     rebuild()
   }
@@ -788,8 +840,7 @@ final class TiebaSkeletonList: UIView {
         // 真实信息流图文混排：骨架按半数带图交替，首格即含图片占位
         withMedia: index % 2 == 0,
         placeholderColor: placeholderColor,
-        cardColor: cardColor,
-        borderColor: borderColor
+        cardColor: cardColor
       )
       if let height {
         cell.heightAnchor.constraint(equalToConstant: height).isActive = true

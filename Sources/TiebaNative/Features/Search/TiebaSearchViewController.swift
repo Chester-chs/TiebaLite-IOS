@@ -54,9 +54,23 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var threadHits: [TiebaSearchAPI.ThreadHit] = []
   var forumHits: [TiebaSearchAPI.ForumHit] = []
   var userHits: [TiebaSearchAPI.UserHit] = []
+  /// 屏上这一页的行，下标与列表行一一对应。切 tab / 重搜后新页要先在后台测量，
+  /// 这段时间点到的仍是旧页，所以点击和菜单只按它取，不看 activeTab。
+  enum DisplayedRow {
+    case thread(TiebaSearchAPI.ThreadHit)
+    case forum(name: String)
+    case user(uid: String)
+  }
+  var displayedRows: [DisplayedRow] = []
+  /// 新页落地后要露出列表。记成状态而不是跟着某一次发布走：
+  /// 落地前又有别的重发（如偏好变化）时，露出动作不会跟着旧发布一起丢掉。
+  var revealPending = false
+  /// 上次发布时的排版偏好签名，与 preferenceObservation 配合判断要不要重发。
+  var lastRowSignature = ""
+  private var preferenceObservation: TiebaPreferenceObservation?
   var history: [TiebaSearchHistory.Item] = []
   var expandedIds: Set<String> = []
-  var likeMirror: [String: Bool] = [:]
+  let likeSubmitter = TiebaThreadLikeSubmitter()
   var keyword = ""
   /// 深链带进来的初始关键词（只消费一次，见 viewDidAppear）。
   private var initialKeyword: String
@@ -107,8 +121,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     }
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.runSearch(reset: true) }
-    // 搜索骨架：贴 tab = thread、吧/人 tab = row（旧实现同款：6 行）
-    stateView.skeletonVariant = .thread
+    // 搜索骨架：贴 tab = 搜索结果卡、吧/人 tab = row（旧实现同款：6 行）
+    stateView.skeletonVariant = .searchCard
     stateView.skeletonCount = 6
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     // 缺页自愈：页记录/度量被别的屏的整页 LRU 挤掉时用同一页键重推（结果仍在
@@ -135,6 +149,13 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     ])
     list.isHidden = true
     stateView.isHidden = true
+    preferenceObservation = TiebaPreferenceChange.observe(
+      keys: TiebaTypedFeedRowOptions.layoutPreferenceKeys
+    ) { [weak self] in
+      guard let self else { return }
+      view.backgroundColor = TiebaListAppearance.pageBackground
+      republishIfPreferencesChanged()
+    }
     refreshHistory()
     updateChrome()
   }

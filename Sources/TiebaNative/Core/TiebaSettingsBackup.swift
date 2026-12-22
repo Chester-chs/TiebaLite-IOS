@@ -43,7 +43,7 @@ enum TiebaSettingsBackupError: LocalizedError, Equatable {
     case .unsupportedVersion(let version):
       return "备份格式版本（v\(version)）比当前 App 新，请先更新 App 再导入。"
     case .nothingToExport: return "现在还没有可以导出的内容（设置都还是默认值）。"
-    case .nothingToImport: return "备份文件里没有可以恢复的设置。"
+    case .nothingToImport: return "备份文件里没有可以恢复的内容，或者这台手机上都已经有了。"
     }
   }
 }
@@ -55,7 +55,7 @@ enum TiebaSettingsBackup {
     var blockedWords = 0
     var blockedUsers = 0
     var dislikedForums = 0
-    /// 因为键或值不合格而跳过的项数。
+    /// 因为键或值不合格、或者屏蔽词重复而跳过的项数。
     var skipped = 0
 
     var total: Int { preferences + blockedWords + blockedUsers + dislikedForums }
@@ -79,10 +79,11 @@ enum TiebaSettingsBackup {
     case bool, number, string, container
   }
 
-  /// 一项过了校验之后的归类；kind 只有偏好有。
+  /// 一项过了校验之后的归类；kind 只有偏好有，word 只有屏蔽词有。
   private struct Classified {
     let category: Category
     let kind: ValueKind?
+    var word: TiebaBlockedWord? = nil
   }
 
   private static let preferencePrefix = "tiebalite_preferences:"
@@ -233,6 +234,12 @@ enum TiebaSettingsBackup {
   /// 逐项过校验。summarize 与 apply 共用，确认框里的数字和实际写入的一定一致。
   private static func accept(_ archive: TiebaSettingsBackupArchive, forImport: Bool) -> Accepted {
     var accepted = Accepted()
+    // 词 → 占用它的 id。屏蔽词的键是添加时的时间戳，同一个词在两台手机上键不同：
+    // 照键写回会多出一行，删掉一行后仍在屏蔽。所以和手动添加一样按词去重。
+    var wordOwners: [String: String] = [:]
+    if forImport {
+      for word in TiebaBlockStore.words() { wordOwners[word.keyword] = word.id }
+    }
     // 按键排序：超出条数上限时丢掉哪些是确定的。
     for key in archive.entries.keys.sorted() {
       guard accepted.writes.count < maxEntries,
@@ -242,6 +249,13 @@ enum TiebaSettingsBackup {
       else {
         accepted.summary.skipped += 1
         continue
+      }
+      if forImport, let word = item.word {
+        if let owner = wordOwners[word.keyword], owner != word.id {
+          accepted.summary.skipped += 1
+          continue
+        }
+        wordOwners[word.keyword] = word.id
       }
       accepted.writes.append((key: key, value: Optional(value)))
       switch item.category {
@@ -283,7 +297,7 @@ enum TiebaSettingsBackup {
         !word.keyword.isEmpty, word.keyword.count <= maxKeywordLength
       else { return nil }
       if forImport, word.isRegex == true, !isSafeRegex(word.keyword) { return nil }
-      return Classified(category: .blockedWord, kind: nil)
+      return Classified(category: .blockedWord, kind: nil, word: word)
     case .blockedUser:
       guard let user = try? JSONDecoder().decode(TiebaBlockedUser.self, from: data),
         user.uid.utf8.elementsEqual(name.utf8)

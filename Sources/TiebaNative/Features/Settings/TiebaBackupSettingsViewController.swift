@@ -168,7 +168,7 @@ final class TiebaBackupSettingsViewController: TiebaFormPageController, UIDocume
     if summary.blockedUsers > 0 {
       lines.append("导入的屏蔽用户，之后手动「同步账号黑名单」时会一并推送到你的百度账号。")
     }
-    if summary.skipped > 0 { lines.append("另有 \(summary.skipped) 项不认识或不合格的内容会被跳过。") }
+    if summary.skipped > 0 { lines.append("另有 \(summary.skipped) 项重复、不认识或不合格的内容会被跳过。") }
     let alert = UIAlertController(
       title: "导入这份备份？", message: lines.joined(separator: "\n"), preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "取消", style: .cancel))

@@ -403,12 +403,14 @@ public final class TiebaKindListContentView: UIView {
 
   private lazy var simpleCellRegistration =
     UICollectionView.CellRegistration<TiebaKindListViewCell, TiebaKindItem> {
-      [weak self] cell, indexPath, item in
+      [weak self] cell, _, item in
       // 同 dataSource cellProvider：注册闭包由 UIKit 侧持有，宿主析构后仍可能被调一次。
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onTap = { [weak self] point in
-        self?.handleTap(at: indexPath, point: point)
+      // 前面增删行时，内容没变的 cell 只移动、不重配。按点击时的位置派发。
+      cell.onTap = { [weak self, weak cell] point in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.handleTap(at: path, point: point)
       }
       cell.applyPalette(self.palette)
       let model = self.simpleModel(at: item.index)
@@ -426,20 +428,25 @@ public final class TiebaKindListContentView: UIView {
   /// 信息流行 cell（TiebaFeedRowView；行内菜单回传 + 整卡点击上报）。
   private lazy var feedCellRegistration =
     UICollectionView.CellRegistration<TiebaKindListFeedCell, TiebaKindItem> {
-      [weak self] cell, indexPath, item in
+      [weak self] cell, _, item in
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onTap = { [weak self] point in
-        self?.handleTap(at: indexPath, point: point)
+      // 前面增删行时，内容没变的 cell 只移动、不重配。按操作时的位置派发。
+      cell.onTap = { [weak self, weak cell] point in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.handleTap(at: path, point: point)
       }
-      cell.onRowMenuAction = { [weak self] action in
-        self?.handleRowMenuAction(action, at: indexPath)
+      cell.onRowMenuAction = { [weak self, weak cell] action in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.handleRowMenuAction(action, at: path)
       }
-      cell.onMediaMenuAction = { [weak self] mediaIndex, action in
-        self?.handleMediaMenuAction(action, mediaIndex: mediaIndex, at: indexPath)
+      cell.onMediaMenuAction = { [weak self, weak cell] mediaIndex, action in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.handleMediaMenuAction(action, mediaIndex: mediaIndex, at: path)
       }
-      cell.onMediaOpen = { [weak self] mediaIndex in
-        self?.openViewerFromPreview(at: indexPath, mediaIndex: mediaIndex)
+      cell.onMediaOpen = { [weak self, weak cell] mediaIndex in
+        guard let self, let cell, let path = self.collectionView.indexPath(for: cell) else { return }
+        self.openViewerFromPreview(at: path, mediaIndex: mediaIndex)
       }
       cell.applyPalette(self.palette.base)
       // [精简] 族内下标改从**自持页记录**取（subIndex(at:)）：共享存储的页记录被整页淘汰

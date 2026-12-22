@@ -35,7 +35,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
   var expandedKeys: Set<String> = []
-  var likeMirror: [String: Bool] = [:]
+  let likeSubmitter = TiebaThreadLikeSubmitter()
+  /// 排版偏好的观察句柄（持有即订阅、释放即注销）与上次发布时的签名。
+  private var preferenceObservation: TiebaPreferenceObservation?
+  var lastRowSignature = ""
   /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
   var avatarRepublishWork: DispatchWorkItem?
   /// F-F：带吧上下文的入口（收到的赞等）进来时可选项展示该用户「在本吧等级」。
@@ -43,8 +46,17 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var forumCard: TiebaUserCardAPI.ForumUserCard?
   var forumCardRequested = false
 
-  /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
+  /// 行源数据（与 rows 严格同序）。
   var rowItems: [ProfileRowItem] = []
+
+  /// 屏上每一行是什么。首行可能是吧名片、空列表有占位行，下标和 rows 对不上；
+  /// 切 tab 后新页要先测量，这段时间点到的也仍是旧页。所以点击和菜单只按它取。
+  enum DisplayedRow {
+    case forumCard
+    case placeholder
+    case content(ProfileRowItem)
+  }
+  var displayedRows: [DisplayedRow] = []
 
   static let tabs: [(label: String, value: String)] = [
     ("贴子", "threads"), ("回复", "replies"), ("关注的吧", "forums"),
@@ -96,6 +108,13 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    preferenceObservation = TiebaPreferenceChange.observe(
+      keys: TiebaTypedFeedRowOptions.layoutPreferenceKeys
+    ) { [weak self] in
+      guard let self else { return }
+      syncHeader()
+      republishIfPreferencesChanged()
+    }
     reload()
   }
 

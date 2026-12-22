@@ -173,10 +173,10 @@ final class TiebaFormRowCell: UITableViewCell {
     } else if row.kind == .link || row.kind == .toggle || row.kind == .button
       || row.kind == .confirm || row.kind == .menu {
       config.secondaryText = row.subtitle
-      // 开关列占用固定宽度，其说明允许完整换行。
+      // 说明都是短文案，允许完整换行：窄屏或大字号下限两行会截掉后半句。
       config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .footnote)
       config.secondaryTextProperties.color = row.disabled ? disabledColor : .secondaryLabel
-      config.secondaryTextProperties.numberOfLines = row.kind == .toggle ? 0 : 2
+      config.secondaryTextProperties.numberOfLines = 0
     }
     if row.kind == .text {
       // 颜色规则与 SwiftUI 的 foregroundStyle 一致：调用方给了就用调用方的，

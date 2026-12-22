@@ -60,10 +60,13 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var topAnchorGeneration = 0
   weak var observedListScrollView: UIScrollView?
 
-  /// 强类型信息流条目（零 [String: Any] 字典装箱），index 与列表行一一对应。
+  /// 强类型信息流条目（零 [String: Any] 字典装箱）。改动后要等后台测量完才上屏。
   var items: [TiebaTypedFeedItem] = []
+  /// 屏上这一页的条目，index 与列表行一一对应。点击和菜单只按它取帖，
+  /// 否则刷新/删行还没上屏时点到的会是另一条。
+  var displayedItems: [TiebaTypedFeedItem] = []
   var expandedIds: Set<String> = []
-  var likeMirror: [String: Bool] = [:]
+  let likeSubmitter = TiebaThreadLikeSubmitter()
   var pageTag = ""
   var page = 1
   var hasMore = false
@@ -110,7 +113,9 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
       MainActor.assumeIsolated { self?.applyEntrancePreference() }
     }
-    appearanceToken = TiebaPreferenceChange.observe(key: TiebaListAppearance.key) { [weak self] in
+    appearanceToken = TiebaPreferenceChange.observe(
+      keys: [TiebaListAppearance.key, "cardContentFlush"]
+    ) { [weak self] in
       guard let self else { return }
       applyPalette()
       republishIfPreferencesChanged()

@@ -34,6 +34,10 @@ struct TiebaForumFeedPage: Sendable {
   /// 仅 page == 1 且有 forum 时非空。
   var card: TiebaForumCard?
   var classifies: [TiebaForumClassify] = []
+  /// 来自本地旧缓存（冷启动首屏，或断网回退），不是刚从服务端拿到的。
+  var isFromCache = false
+  /// 冷启动先给的缓存已经过期：调用方落地后应再请求一次（`refresh: true`）换成新内容。
+  var needsRefresh = false
 }
 
 struct TiebaForumLikeResult {
@@ -54,15 +58,18 @@ struct TiebaForumSignResult {
 enum TiebaForumFeedAPI {
   /// 吧帖子列表。sortType：-1 = 吧默认列表（热门/精品），0 = 按回复，1 = 按发帖（最新）。
   ///
-  /// 持久缓存 + SWR：同一进程内每个 pageKey 第一次调用先给缓存（最多 24 小时），
+  /// 持久缓存 + SWR：同一进程内每个首屏第一次调用先给缓存（最多 24 小时），
   /// 过期则在后台 revalidate；同进程后续刷新/重进直接走网络，避免下拉刷新被
   /// 缓存挡住。网络成功写原始 protobuf Data，失败回退最近缓存。
+  /// 第 2 页起直接走网络：旧的第 2 页接在新的第 1 页后面会重复，也会漏掉中间的新帖。
+  /// `refresh` = 跳过「先给缓存」，用于下拉刷新和旧首屏的补拉。
   static func page(
     forumName: String,
     page: Int,
     sortType: Int,
     isGood: Bool,
-    classifyId: String?
+    classifyId: String?,
+    refresh: Bool = false
   ) async throws -> TiebaForumFeedPage {
     let scope = cacheScope(
       forumName: forumName,
@@ -71,14 +78,19 @@ enum TiebaForumFeedAPI {
       isGood: isGood,
       classifyId: classifyId
     )
-    if TiebaPageCache.shared.takeInitialSeed(scope: scope),
+    if page == 1, !refresh,
+       TiebaPageCache.shared.takeInitialSeed(scope: scope),
        let entry = await TiebaPageCache.shared.load(
          scope: scope,
          maxStale: TiebaPageCacheKind.forum.maxStale
        ),
        TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName) {
+       var cached = try? await decodePageData(
+         entry.payload, page: page, forumName: forumName, cachedAt: entry.fetchedAt
+       ) {
+      cached.isFromCache = true
       if entry.isFresh() == false {
+        cached.needsRefresh = true
         scheduleRevalidate(
           scope: scope,
           forumName: forumName,
@@ -115,7 +127,10 @@ enum TiebaForumFeedAPI {
            scope: scope,
            maxStale: TiebaPageCacheKind.forum.maxStale
          ),
-         let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName) {
+         var cached = try? await decodePageData(
+           entry.payload, page: page, forumName: forumName, cachedAt: entry.fetchedAt
+         ) {
+        cached.isFromCache = true
         return cached
       }
       throw error
@@ -230,10 +245,12 @@ enum TiebaForumFeedAPI {
     }
   }
 
+  /// `cachedAt`：数据来自缓存时传写入时间（毫秒）。
   private static func decodePageData(
     _ data: Data,
     page: Int,
-    forumName: String
+    forumName: String,
+    cachedAt: Int64? = nil
   ) async throws -> TiebaForumFeedPage {
     let started = DispatchTime.now().uptimeNanoseconds
     let result = try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumFeedPage in
@@ -243,6 +260,8 @@ enum TiebaForumFeedAPI {
         forumName: forumName
       )
       if var card = decoded.page.card {
+        // 隔天的缓存里签到位是昨天的，会挡住今天的签到。先清掉，当天签过的再由下面补上。
+        if let cachedAt, !isSignDayCurrent(cachedAt) { card.isSignIn = false }
         applyFollowedCacheFallback(
           to: &card,
           rawIsLike: decoded.rawIsLike,
@@ -338,6 +357,14 @@ enum TiebaForumFeedAPI {
   }
 
   // MARK: - 已关注吧缓存兜底
+
+  /// 签到按北京时间换日，与 `TiebaFollowedForums.today()` 同一口径。
+  private static func isSignDayCurrent(_ milliseconds: Int64) -> Bool {
+    let formatter = TiebaDateFormats.fixed(
+      "yyyy-MM-dd", timeZone: TimeZone(identifier: "Asia/Shanghai") ?? .current)
+    let date = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+    return formatter.string(from: date) == TiebaFollowedForums.today()
+  }
 
   /// 关注列表写进同一 KV 表（followed_forums_cache_v1，TTL 24h）。
   /// 只补服务端没下发的字段：is_like 缺失 → 视为已关注；等级缺失 → 补等级；

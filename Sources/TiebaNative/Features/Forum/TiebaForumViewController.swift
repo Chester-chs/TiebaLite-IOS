@@ -29,6 +29,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
   var card: TiebaForumCard?
+  /// 当前名片是旧缓存里的（进吧那次请求失败时才会用上）：首屏补拉时要换成新的。
+  var cardIsFromCache = false
   var buckets: [[TiebaTypedFeedItem]] = [[], [], []]
   var pages = [1, 1, 1]
   var hasMores = [true, true, true]
@@ -77,6 +79,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var classifies: [TiebaForumClassify] = []
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
+  /// 点赞请求在途的帖子（同一帖一次只提交一个）。
+  var likesInFlight: Set<String> = []
   /// 签到请求在途：连点不重复提交。
   var isSubmittingSign = false
   /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
@@ -87,12 +91,20 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     let page: Int
     let sort: Int
     let classifyId: String?
+    /// 发起时的账号：换号后，旧账号的在途结果和暂存结果都对不上。
+    let uid: String
   }
   /// 每个板块各自保留最新请求。序号只用于区分同一板块先后发出的同名请求。
   var loadSeq = 0
-  var inFlightLoads: [Int: (key: LoadKey, seq: Int)] = [:]
+  var inFlightLoads: [Int: (key: LoadKey, seq: Int, userRefresh: Bool)] = [:]
   /// 列表行按 currentTab 生成。离屏时只暂存数据，回到该板块再交给对应列表。
   var pendingBoardPages: [Int: (key: LoadKey, result: TiebaForumFeedPage)] = [:]
+  /// 首屏先用了过期缓存、还要再请求一次的板块。
+  var boardsToRefresh: Set<Int> = []
+  /// 当前请求收尾后要自动接着拉下一页的板块（上一页没有可看的帖子，或首屏请求期间滑到了底）。
+  var boardsToAutoFill: Set<Int> = []
+  /// 连续几页没有可看的帖子。到上限就停，等用户再拖动列表或点「继续加载」。
+  var stalledPages: [Int: Int] = [:]
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
   var drivers: [Int: TiebaRowPageDriver] = [:]
   var recordedVisit = false
@@ -144,22 +156,21 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       controller.stateHeader?.setNeedsLayout()
       controller.view.setNeedsLayout()
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-      controller.publish(fresh: true)
+      controller.republishAfterLayoutChange()
     }
     // 偏好广播订阅（设置页改隐藏媒体/显示 IP/图片网格/正文字号/界面字号时本页可能
     // 就在屏或在栈里）：重推列表行与页头，不等到下次 viewWillAppear。
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout", TiebaListAppearance.key,
+      "hideMedia", "showIpLocation", "imageGridLayout", "cardContentFlush", TiebaListAppearance.key,
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
     ]) { [weak self] in
       guard let self else { return }
       if self.usesFeedCards != TiebaListAppearance.usesFeedCards { self.applyPalette() }
       // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。
       self.updateHeader()
-      guard self.pagingBuilt else { return }
-      self.publish(fresh: true)
+      self.republishAfterLayoutChange()
     }
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
@@ -209,6 +220,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 偏好可能在本屏离开期间被改（设置页）：每次出现现读。
     applyPreferences()
     applyInsets()
+    // 离开期间可能屏蔽了人、改了过滤条件。
+    republishIfStale()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -283,11 +296,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   // makeRows 的调用面：driver.publish 主线程同步回调、apply 的空判、tap/菜单
   // 处理器各一次——此前每次都是全量重派（SQLite 屏蔽表扫描 + 正则编译 + 逐行
   // 字典拷贝 + 逐行屏蔽匹配）。输入版本不变时直接复用上次数组；版本由所有
-  // 变更点 bump（apply/换 tab/切排序/展开/不感兴趣/点赞 patch/屏蔽/精品重置），
-  // 偏好与屏蔽表变更则进版本串（读侧现已是内存缓存，廉价）。
+  // 变更点 bump（apply/切排序/展开/不感兴趣/点赞 patch/屏蔽/精品重置），
+  // 板块下标、偏好与屏蔽表变更则进版本串（读侧现已是内存缓存，廉价）。
   var rowInputsVersion = 0
   var rowCache: (version: String, inputs: [TiebaTypedFeedRowInput])?
-
+  /// 每个板块最近一次发布的行和版本：回到本页、切回板块时据此判断列表是不是过时了。
+  var publishedRows: [Int: (version: String, inputs: [TiebaTypedFeedRowInput])] = [:]
+  /// 每个板块屏幕上正显示的行（发布要等后台测量，落地才更新）。列表事件只带行号，
+  /// 点击、菜单、看图和预热都从这里取帖子，不能用按最新数据重算的行。
+  var landedInputs: [Int: [TiebaTypedFeedRowInput]] = [:]
 }
 
 // MARK: - 精品分类选择 sheet（原 ClassifyPickerSheet：系统 insetGrouped 列表 + 勾选）

@@ -200,9 +200,11 @@ extension TiebaForumViewController {
       let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: CGFloat(top))
       if backdrop.frame != frame { backdrop.frame = frame }
     }
+    // 悬浮按钮高 50、离安全区 12，会盖住末卡的操作栏：有按钮时把它的位置也留出来。
+    let bottomGap: CGFloat = fab.isHidden ? 20 : 74
     for board in boardLists.values {
       board.content.contentInsetTop = 0
-      board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
+      board.content.contentInsetBottom = view.safeAreaInsets.bottom + bottomGap
     }
   }
 

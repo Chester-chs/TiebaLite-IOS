@@ -172,7 +172,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         icon: "arrow.counterclockwise",
         destructive: true,
         confirmTitle: "重置所有设置",
-        confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
+        confirmMessage: "将恢复默认主题和各项设置，并删除本机的全部屏蔽词、屏蔽用户和屏蔽的吧，不可恢复。"
+          + "建议先到「设置备份与恢复」导出一份。重启应用后完全生效。",
         confirmLabel: "确定重置"
       ),
       TiebaFormRow(
@@ -346,6 +347,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       // 删了标记会让旧 MMKV 在下次启动被重新灌回来、或重跑孤儿登录态清理。
       try TiebaKvStore.shared.clear(prefix: nil, preserveKeys: [Self.migrationKey])
       TiebaPreferenceSnapshot.invalidateCache()
+      TiebaBlockStore.clearMemoryCache()
       try TiebaSQLite.shared.exec(
         database: TiebaSQLite.mainDatabase,
         sql: "DELETE FROM search_history; DELETE FROM visit_history;"
@@ -376,6 +378,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     }
     guard !keys.isEmpty else { return }
     try TiebaKvStore.shared.batchWrite(keys.map { (key: $0, value: nil) })
+    // 这里绕过屏蔽库直接删键：不作废内存副本的话，旧屏蔽继续生效，重新添加同一个词也写不进去。
+    TiebaBlockStore.clearMemoryCache()
   }
 
   private func removeLegacyStorage() throws {

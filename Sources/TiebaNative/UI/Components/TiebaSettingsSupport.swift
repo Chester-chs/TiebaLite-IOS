@@ -170,5 +170,6 @@ enum TiebaToast {
       ),
     ])
     pill.showResult(success: success, text: text)
+    TiebaAccessibilityAnnouncer.announce(text)
   }
 }

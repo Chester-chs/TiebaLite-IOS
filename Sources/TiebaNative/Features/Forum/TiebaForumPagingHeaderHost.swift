@@ -37,4 +37,25 @@ final class TiebaForumPagingHeaderHost: UIView {
     guard let padConstraint, padConstraint.constant != pad else { return }
     padConstraint.constant = pad
   }
+
+  /// 名片上滑时，过半已经藏到导航栏后面的文字和按钮对读屏隐藏。
+  /// `line` 是遮挡线在本视图里的纵坐标；nil = 名片完全展开，全部恢复。
+  func hideCoveredElements(above line: CGFloat?) {
+    if line != nil { layoutIfNeeded() }
+    updateCoveredElements(in: header, above: line)
+  }
+
+  private func updateCoveredElements(in parent: UIView, above line: CGFloat?) {
+    for child in parent.subviews {
+      guard
+        child is UIControl || child is UILabel || child is TiebaForumAvatarView
+          || child.isAccessibilityElement
+      else {
+        updateCoveredElements(in: child, above: line)
+        continue
+      }
+      let covered = line.map { child.convert(child.bounds, to: self).midY < $0 } ?? false
+      if child.accessibilityElementsHidden != covered { child.accessibilityElementsHidden = covered }
+    }
+  }
 }

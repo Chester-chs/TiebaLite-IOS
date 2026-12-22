@@ -64,6 +64,10 @@ extension TiebaUserProfileViewController {
       handleHeaderAction(action: action, payload: payload)
     case .rowTap(let index, let region, let actionIndex):
       handleRowTap(index: index, region: region, actionIndex: actionIndex)
+    case .menuAction(let index, let action):
+      handleMenuAction(index: index, action: action)
+    case .mediaAction(let index, _, let action, let url, let originURL):
+      handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .reachEnd, .footerTap:
       loadMore()
     case .refreshRequested:
@@ -144,21 +148,28 @@ extension TiebaUserProfileViewController {
   }
 
   func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    if forumCardRow != nil {
-      guard index != 0 else {
-        openForumCard()
-        return
-      }
-    }
-    let contentIndex = index - (forumCardRow == nil ? 0 : 1)
-    guard rows.indices.contains(contentIndex) else { return }
-    if activeTab == "forums" {
-      guard case .forum(let forum) = rowItems[safe: contentIndex] else { return }
+    guard displayedRows.indices.contains(index) else { return }
+    switch displayedRows[index] {
+    case .forumCard:
+      openForumCard()
+    case .placeholder:
+      break
+    case .content(.forum(let forum)):
       openForum(forum.forumName)
-      return
+    case .content(.post(let item)):
+      handlePostTap(item, region: region, actionIndex: actionIndex)
     }
-    guard case .feed(var input) = rows[contentIndex] else { return }
-    let item = input.item
+  }
+
+  /// 屏上第 index 行的帖子；吧名片、占位行和吧行返回 nil。
+  func displayedPost(at index: Int) -> TiebaTypedFeedItem? {
+    guard displayedRows.indices.contains(index),
+      case .content(.post(let item)) = displayedRows[index]
+    else { return nil }
+    return item
+  }
+
+  func handlePostTap(_ item: TiebaTypedFeedItem, region: String, actionIndex: Int?) {
     switch region {
     case "chip":
       openForum(item.forumName)
@@ -168,13 +179,15 @@ extension TiebaUserProfileViewController {
       let key = rowKey(item)
       guard expandedKeys.insert(key).inserted else { return }
       TiebaSceneHaptics.fire("toggle")
-      input.expanded = true
-      rows[contentIndex] = .feed(input)
-      publish(fresh: false)
+      updatePosts { input in
+        guard !input.expanded, rowKey(input.item) == key else { return false }
+        input.expanded = true
+        return true
+      }
     case "action":
       switch actionIndex {
       case 1: shareThread(item)
-      case 2: toggleLike(contentIndex)
+      case 2: toggleLike(item)
       default: openThread(item)
       }
     case "quote":
@@ -187,6 +200,61 @@ extension TiebaUserProfileViewController {
     default:
       openThread(item)
     }
+  }
+
+  func handleMenuAction(index: Int, action: String) {
+    guard let item = displayedPost(at: index) else { return }
+    switch action {
+    case "block":
+      blockAuthor(item)
+    case "copy-title":
+      guard !item.title.isEmpty else { return }
+      TiebaClipboard.setString(item.title)
+    default:
+      break
+    }
+  }
+
+  /// 行内图片长按菜单（保存照片 / 分享照片），取原图优先。
+  func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
+    guard let item = displayedPost(at: index) else { return }
+    let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
+    guard !source.isEmpty else { return }
+    if action == "save-image" {
+      TiebaFeedImageActions.save(url: source, forumName: item.forumName, presenter: self)
+    } else {
+      TiebaFeedImageActions.share(
+        url: source,
+        forumName: item.forumName,
+        presenter: self,
+        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.maxY - 40, width: 1, height: 1)
+      )
+    }
+  }
+
+  /// 本机屏蔽，与信息流的「屏蔽作者」同一张表。主页上全是这个人的帖子，
+  /// 删行会只剩空页，所以保留内容，只把页头切到已拉黑并提示。
+  func blockAuthor(_ item: TiebaTypedFeedItem) {
+    let authorId = item.authorId
+    guard !authorId.isEmpty else { return }
+    let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
+    do {
+      try TiebaBlockStore.add(user: TiebaBlockedUser(
+        id: String(Int(Date().timeIntervalSince1970 * 1000)),
+        uid: authorId,
+        username: name.isEmpty ? nil : name
+      ))
+    } catch {
+      TiebaSceneHaptics.fire("action-fail")
+      TiebaStatusPill.shared.show(message: "屏蔽失败，请稍后重试", style: .error)
+      return
+    }
+    if authorId == uid {
+      isBlocked = true
+      syncHeader()
+    }
+    TiebaSceneHaptics.fire("action-success")
+    TiebaStatusPill.shared.show(message: "已屏蔽该作者", style: .success)
   }
 
   func openThread(_ item: TiebaTypedFeedItem) {
@@ -214,54 +282,57 @@ extension TiebaUserProfileViewController {
     TiebaShareSheet.present(text: item.title.isEmpty ? url : "\(item.title)\n\(url)", from: self)
   }
 
-  func toggleLike(_ index: Int) {
-    guard rows.indices.contains(index), case .feed(let input) = rows[index] else { return }
-    let item = input.item
+  func toggleLike(_ item: TiebaTypedFeedItem) {
     let id = item.threadId
-    guard !id.isEmpty else { return }
+    // 屏上这一行可能还没换成最新数据：点赞态以当前数据为准。
+    guard !id.isEmpty, let current = currentPost(threadId: id) else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[id] ?? item.hasAgree
-    let next = !latest
-    likeMirror[id] = next
+    let next = !current.hasAgree
     TiebaSceneHaptics.fire("like")
-    applyLike(index, next)
-    let postId = item.firstPostId
-    Task { @MainActor in
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: id,
-          postId: postId.isEmpty ? id : postId,
-          agree: next
-        )
+    applyLike(threadId: id, liked: next)
+    likeSubmitter.submit(
+      threadId: id,
+      // 回复 tab 里这个字段是回复自己的楼层 id，拿它点赞会点到别的楼：传空串去现查首楼。
+      knownFirstPostId: activeTab == "threads" ? current.firstPostId : "",
+      liked: next
+    ) { [weak self] outcome in
+      switch outcome {
+      case .done(let liked):
+        self?.applyLike(threadId: id, liked: liked)
         TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          return
-        }
+        TiebaStatusPill.shared.show(message: liked ? "点赞成功" : "已取消点赞", style: .success)
+      case .alreadyDone(let liked):
+        self?.applyLike(threadId: id, liked: liked)
+        TiebaSceneHaptics.fire("action-success")
+      case .failed(let restore):
+        self?.applyLike(threadId: id, liked: restore)
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[id] = latest
-        if let current = rows.firstIndex(where: {
-          if case .feed(let r) = $0 { return r.item.threadId == id }
-          return false
-        }) {
-          applyLike(current, latest)
-        }
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+      case .accountChanged(let restore):
+        self?.applyLike(threadId: id, liked: restore)
       }
     }
   }
 
-  func applyLike(_ index: Int, _ liked: Bool) {
-    guard rows.indices.contains(index), case .feed(var input) = rows[index] else { return }
-    input.item.hasAgree = liked
-    input.item.zanNum = max(0, input.item.zanNum + (liked ? 1 : -1))
-    rows[index] = .feed(input)
-    publish(fresh: false)
+  private func currentPost(threadId: String) -> TiebaTypedFeedItem? {
+    for row in rows {
+      if case .feed(let input) = row, input.item.threadId == threadId { return input.item }
+    }
+    return nil
+  }
+
+  /// 点赞是帖子级的：回复 tab 里同一帖可能占好几行，要一起变。
+  /// 已经是这个状态的行不动，计数才不会重复加减。
+  func applyLike(threadId: String, liked: Bool) {
+    updatePosts { input in
+      guard input.item.threadId == threadId, input.item.hasAgree != liked else { return false }
+      input.item.hasAgree = liked
+      input.item.zanNum = max(0, input.item.zanNum + (liked ? 1 : -1))
+      return true
+    }
   }
 
   // MARK: - 动作
@@ -339,10 +410,4 @@ extension TiebaUserProfileViewController {
     present(nav, animated: true)
   }
 
-}
-
-private extension Array {
-  subscript(safe index: Int) -> Element? {
-    indices.contains(index) ? self[index] : nil
-  }
 }

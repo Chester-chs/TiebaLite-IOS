@@ -1,7 +1,8 @@
 // TiebaStatusPill.swift —— 全局顶部状态胶囊（M-A 新增组件）
 //
 // 📚 用途：全 App 通用的"一句话反馈"（发送失败 / 签到成功 / 网络提示…）。挂在 keyWindow 顶部安全区下沿，
-//   出现 → 说清楚 → 1.8s 后自己走开，不挡内容、不需要用户点。
+//   出现 → 说清楚 → 自己走开（一行 1.8s；折行的长文案按字数延长，最多 5s），不挡内容、不需要用户点。
+//   长文案最多三行，同时发一条 VoiceOver 播报。
 //   入场手感：玻璃胶囊先"弹"出来（scale 0.82→1 + y −10→0 的 Fluid 弹簧），
 //   图标用 SF Symbols 的 .drawOn 现画（iOS 26+）/ 错误态再加 .wiggle（iOS 18+），
 //   随后文案**横向展开**（scaleX 0.72→1 + 淡入）——三段错开约 0.1s，看起来是"图标画完、字跟上"。
@@ -19,9 +20,22 @@
 //   TiebaStatusPill.shared.show(message: "签到成功", style: .success)
 //   TiebaStatusPill.shared.show(message: "已复制", style: .info, in: viewController.view) // 指定宿主（可选）
 //   TiebaStatusPill.shared.dismiss()                         // 手动提前收起
-// 注意：全局单例，同一时刻只显示一条；连续 show 会更新文案并重新计时 1.8s。
+// 注意：全局单例，同一时刻只显示一条；连续 show 会更新文案并重新计时。
 import UIKit
 import Symbols // UIImageView.addSymbolEffect + .drawOn / .wiggle 的 effect 类型（系统 Symbols 框架，iOS 17+）
+
+/// 自己出现又自己消失的提示（状态胶囊、签到结果）没有焦点，VoiceOver 不会主动念，统一从这里播报。
+@MainActor
+enum TiebaAccessibilityAnnouncer {
+    static func announce(_ message: String) {
+        // 排队播报：提示常跟在点按或弹窗关闭之后，不排队会被焦点切换的朗读打断。
+        let text = NSAttributedString(
+            string: message,
+            attributes: [.accessibilitySpeechQueueAnnouncement: true]
+        )
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+}
 
 @MainActor
 public final class TiebaStatusPill {
@@ -47,8 +61,11 @@ public final class TiebaStatusPill {
 
     public static let shared = TiebaStatusPill()
 
-    /// 自动收起时间：1.8s（≈ 一眼看清 + 一个词的阅读时间；再长挡内容，再短读不完）。
+    /// 一行文案的自动收起时间：1.8s（≈ 一眼看清 + 一个词的阅读时间；再长挡内容，再短读不完）。
     public static let autoHideDelay: TimeInterval = 1.8
+    /// 折行文案按字数加时，封顶 5s。
+    private static let extraDelayPerCharacter: TimeInterval = 0.06
+    private static let maxAutoHideDelay: TimeInterval = 5.0
 
     /// 当前是否有胶囊在屏幕上。
     public var isVisible: Bool { pillView.superview != nil }
@@ -81,6 +98,9 @@ public final class TiebaStatusPill {
         if isNewlyAdded {
             pillView.removeFromSuperview()
             container.addSubview(pillView)
+        } else {
+            // 胶囊还在时又弹出了面板：不提到最前，新文案会被面板盖住。
+            container.bringSubviewToFront(pillView)
         }
 
         // 尺寸在动画之前一次算好（动画块里绝不改约束/不触发布局）。
@@ -101,7 +121,12 @@ public final class TiebaStatusPill {
         } else {
             pillView.playContentUpdate()
         }
-        scheduleAutoHide()
+        scheduleAutoHide(
+            after: pillView.isMultiline
+                ? min(Self.maxAutoHideDelay, Self.autoHideDelay + Self.extraDelayPerCharacter * Double(text.count))
+                : Self.autoHideDelay
+        )
+        TiebaAccessibilityAnnouncer.announce(text)
     }
 
     /// 手动收起（提前隐藏 / 页面退出时清理）。
@@ -120,13 +145,13 @@ public final class TiebaStatusPill {
 
     // MARK: 私有
 
-    private func scheduleAutoHide() {
+    private func scheduleAutoHide(after delay: TimeInterval) {
         autoHideWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
             self?.dismiss(animated: true)
         }
         autoHideWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.autoHideDelay, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     /// 找当前 keyWindow（前台活跃场景优先）。不依赖已废弃的 `UIApplication.keyWindow`，多场景安全。
@@ -156,6 +181,12 @@ private final class TiebaStatusPillView: UIView {
     private let iconSize: CGFloat = 18.0
     private let iconSpacing: CGFloat = 8.0
     private let minimumHeight: CGFloat = 36.0
+    private let maximumLines = 3
+
+    /// fittingSize 量出的文字高度与行数，layoutSubviews 用它摆图标、定圆角。
+    private var measuredTextHeight: CGFloat = 0
+    private var lineCount = 1
+    var isMultiline: Bool { lineCount > 1 }
 
     // MARK: 初始化
 
@@ -188,7 +219,7 @@ private final class TiebaStatusPillView: UIView {
         )
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
-        titleLabel.numberOfLines = 1
+        titleLabel.numberOfLines = maximumLines
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.textAlignment = .left
         titleLabel.isUserInteractionEnabled = false
@@ -230,7 +261,10 @@ private final class TiebaStatusPillView: UIView {
         let maxWidth = max(minimumHeight, containerWidth - 32.0)
         let textMaxWidth = max(1, maxWidth - contentInset * 2.0 - iconSize - iconSpacing)
         let textSize = titleLabel.sizeThatFits(CGSize(width: textMaxWidth, height: .greatestFiniteMagnitude))
-        let height = max(minimumHeight, ceil(textSize.height) + 12.0)
+        measuredTextHeight = ceil(textSize.height)
+        lineCount = min(maximumLines, max(1, Int((textSize.height / titleLabel.font.lineHeight).rounded())))
+        // 多行时上下多留一点：圆角不再是半圆，文字贴边会显得挤。
+        let height = max(minimumHeight, measuredTextHeight + (isMultiline ? 20.0 : 12.0))
         let width = min(maxWidth, contentInset + iconSize + iconSpacing + ceil(textSize.width) + contentInset)
         return CGSize(width: max(width, height), height: height)
     }
@@ -240,9 +274,14 @@ private final class TiebaStatusPillView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         glassBackground.frame = bounds
-        glassBackground.layer.cornerRadius = bounds.height / 2.0
+        // 一行是标准胶囊；多行用固定圆角，否则两端的半圆会切到首末行文字。
+        glassBackground.layer.cornerRadius = isMultiline ? min(20.0, bounds.height / 2.0) : bounds.height / 2.0
 
-        let iconY = (bounds.height - iconSize) / 2.0
+        // 多行时图标对齐第一行，不悬在整段文字中间。
+        let lineHeight = measuredTextHeight / CGFloat(lineCount)
+        let iconY = isMultiline
+            ? (bounds.height - measuredTextHeight + lineHeight - iconSize) / 2.0
+            : (bounds.height - iconSize) / 2.0
         iconView.frame = CGRect(x: contentInset, y: iconY, width: iconSize, height: iconSize)
 
         let labelX = iconView.frame.maxX + iconSpacing

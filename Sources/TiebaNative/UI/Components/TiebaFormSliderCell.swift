@@ -21,6 +21,10 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
   private let titleLabel = UILabel()
   private let valueLabel = UILabel()
   private let resetButton = UIButton(type: .system)
+  /// 标题 + 数值；上下排时改为数值 + 重置按钮。
+  private let valueRow = UIStackView()
+  private let header = UIStackView()
+  private var isHeaderStacked = false
   private let slider = UISlider()
   private let previewBox = UIView()
   private let previewLabel = UILabel()
@@ -55,7 +59,8 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private func setUp() {
-    titleLabel.numberOfLines = 1
+    titleLabel.numberOfLines = 0
+    titleLabel.adjustsFontForContentSizeCategory = true
     valueLabel.numberOfLines = 1
     valueLabel.textAlignment = .right
     valueLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -70,11 +75,13 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
     // 按钮不参与基线对齐：UIButton 的 firstBaseline 在不同内容下会给出不同的
     // 基线高度，混进同一个 .firstBaseline 栈里容易把标题顶偏（改动前只有两个
     // UILabel，加按钮就必须分层，否则行高和文字位置都跟着按钮变）。
-    let valueRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+    valueRow.addArrangedSubview(titleLabel)
+    valueRow.addArrangedSubview(valueLabel)
     valueRow.axis = .horizontal
     valueRow.alignment = .firstBaseline
     valueRow.spacing = 8
-    let header = UIStackView(arrangedSubviews: [valueRow, resetButton])
+    header.addArrangedSubview(valueRow)
+    header.addArrangedSubview(resetButton)
     header.axis = .horizontal
     header.alignment = .center
     header.spacing = 8
@@ -144,10 +151,29 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
     if !slider.isTracking, let value = Double(row.value ?? "") {
       slider.value = Float(min(max(value, row.minValue), row.maxValue))
     }
+    updateHeaderLayout(stacked: context.stacked)
     applyTypography()
     updateValueLabel()
     updatePreview()
     updateResetButton()
+  }
+
+  /// 大字号下标题独占一行，数值与「重置」放到下一行，标题不再被挤成省略号。
+  /// 拖动中不切换（会让滑杆在手指下移位），松手后的整表重排会补上。
+  private func updateHeaderLayout(stacked: Bool) {
+    guard stacked != isHeaderStacked, !slider.isTracking else { return }
+    isHeaderStacked = stacked
+    // 加进另一个 UIStackView 时会自动离开原来那个。
+    if stacked {
+      header.insertArrangedSubview(titleLabel, at: 0)
+      valueRow.addArrangedSubview(resetButton)
+    } else {
+      valueRow.insertArrangedSubview(titleLabel, at: 0)
+      header.addArrangedSubview(resetButton)
+    }
+    header.axis = stacked ? .vertical : .horizontal
+    header.alignment = stacked ? .leading : .center
+    valueRow.alignment = stacked ? .center : .firstBaseline
   }
 
   /// 界面级字号：本行的标题/值/示例都跟着界面字号走。

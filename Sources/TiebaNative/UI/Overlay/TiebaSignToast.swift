@@ -35,7 +35,7 @@ private final class TiebaSignToastView: UIView {
     label.font = TiebaSimpleText.font(size: 14, weight: .medium)
     label.adjustsFontForContentSizeCategory = true
     label.textAlignment = .center
-    label.numberOfLines = 2
+    label.numberOfLines = 3
     label.lineBreakMode = .byTruncatingTail
     label.translatesAutoresizingMaskIntoConstraints = false
     backdrop.contentView.addSubview(label)
@@ -108,6 +108,7 @@ enum TiebaSignToast {
       pill.bottomAnchor.constraint(equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
     ])
     pill.show(success: success, text: text)
+    TiebaAccessibilityAnnouncer.announce(text)
   }
 }
 

@@ -381,13 +381,22 @@ final class TiebaFormListView: UIView {
       (view: TiebaFormListView, _) in
       view.invalidateIconCache()
     }
-    // 选择器的富文本含两种字号，系统字号变化时重建可见行的字体和箭头基线。
-    // 只更新选择器，保留正在输入的文本框和拖动中的滑杆。
+    // 选择器的富文本含两种字号，系统字号变化时重建可见行的字体和箭头基线；
+    // 滑杆/头像/状态/时间行要按新字号重选左右排还是上下排。
+    // 其余行不动，保留正在输入的文本框；拖动中的滑杆等松手后随整表重排，免得在手指下移位。
     pickerSizeRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (view: TiebaFormListView, _) in
       let visible = view.tableView.indexPathsForVisibleRows ?? []
-      let pickers = visible.filter { view.row(at: $0)?.kind == .picker }
-      if !pickers.isEmpty { view.tableView.reconfigureRows(at: pickers) }
+      let sliderTracking = view.isAnySliderTracking
+      if sliderTracking { view.pendingReload = true }
+      let affected = visible.filter {
+        switch view.row(at: $0)?.kind {
+        case .picker, .avatar, .status, .datePicker: return true
+        case .slider: return !sliderTracking
+        default: return false
+        }
+      }
+      if !affected.isEmpty { view.tableView.reconfigureRows(at: affected) }
     }
     setUp()
   }
@@ -542,6 +551,14 @@ final class TiebaFormListView: UIView {
   /// 主色是否由调用方显式下发（非「默认」主题）。决定 picker 值/图标是否染色。
   var hasExplicitTint: Bool { accent != nil }
 
+  /// 字大到一行放不下「标题 + 控件」时，滑杆/头像/状态/时间行改成上下排。
+  /// 看实际正文字号而不只看系统档位：应用内界面字号和系统字号是叠乘的。
+  /// 26pt 落在系统普通最大档（23pt）与辅助功能第一档（28pt）之间。
+  private var prefersStackedRows: Bool {
+    UIFontMetrics(forTextStyle: .body).scaledValue(
+      for: 17 * TiebaTypography.uiScale(), compatibleWith: traitCollection) >= 26
+  }
+
   // MARK: - 行动作
 
   private func row(at indexPath: IndexPath) -> TiebaFormRow? {
@@ -620,6 +637,7 @@ extension TiebaFormListView: UITableViewDataSource, UITableViewDelegate {
       tint: controlTint,
       explicitTint: hasExplicitTint,
       rowDisabled: row.disabled,
+      stacked: prefersStackedRows,
       onToggle: { [weak self] value in self?.onToggle?(row.id, value) },
       onPick: { [weak self] value in self?.onPick?(row.id, value) },
       onRowPress: { [weak self] in self?.onRowPress?(row.id) },
@@ -734,6 +752,9 @@ struct TiebaFormCellContext {
   let explicitTint: Bool
   /// 整行禁用（灰化）
   let rowDisabled: Bool
+  /// 大字号下「标题 + 控件」改上下排。由列表层算好下发：字号切换时
+  /// 列表先收到新 trait，cell 自己的 traitCollection 可能还是旧的。
+  let stacked: Bool
   let onToggle: (Bool) -> Void
   let onPick: (String) -> Void
   /// 行本体被按下（link/button/confirm/color/menu/prominentButton；

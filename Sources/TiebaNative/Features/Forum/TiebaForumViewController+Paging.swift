@@ -57,6 +57,7 @@ extension TiebaForumViewController {
   /// 首屏：先拿服务端 navTab（frs/page rn=1），失败静默回退三档，然后安装分页。
   func startBootstrap() {
     let forumName = self.forumName
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
       var resolved: [TiebaForumBoard]?
       do {
@@ -69,6 +70,11 @@ extension TiebaForumViewController {
           snapshot = warmed
         } else {
           snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
+        }
+        // 等待期间换了账号：名片里的关注、签到状态和凭据属于旧账号，按新账号重新拿。
+        guard uid == TiebaSession.activeUid else {
+          self.startBootstrap()
+          return
         }
         if !snapshot.boards.isEmpty {
           resolved = snapshot.boards
@@ -101,9 +107,15 @@ extension TiebaForumViewController {
     pendingBoardPages.removeAll()
     boardErrors.removeAll()
     loadedBoards.removeAll()
+    boardsToRefresh.removeAll()
+    boardsToAutoFill.removeAll()
+    stalledPages.removeAll()
     drivers.removeAll()
     boardLists.removeAll()
     boardsNeedingLayout.removeAll()
+    rowCache = nil
+    publishedRows.removeAll()
+    landedInputs.removeAll()
     currentTab = 0
     boardsBar.setBoards(newBoards.map(\.title))
   }
@@ -189,12 +201,15 @@ extension TiebaForumViewController {
   }
 
   /// 完全收拢时整张名片都在底色层后面：对 VoiceOver / UI 测试也一并隐藏，
-  /// 否则焦点会落到看不见的关注钮/简介上。
+  /// 否则焦点会落到看不见的关注钮/简介上。收拢到一半时，只隐藏已经滑到底色层后面的那些。
   func updatePagingHeaderAccessibility() {
     guard pagingBuilt, let host = pagingHeaderHost else { return }
     let maxTravel = CGFloat(lastPagingCardHeight)
-    let collapsed = maxTravel > 0 && pagingView.mainTableView.contentOffset.y >= maxTravel - 1
+    let travel = pagingView.mainTableView.contentOffset.y
+    let collapsed = maxTravel > 0 && travel >= maxTravel - 1
     if host.accessibilityElementsHidden != collapsed { host.accessibilityElementsHidden = collapsed }
+    guard !collapsed else { return }
+    host.hideCoveredElements(above: travel > 0 ? travel + CGFloat(pagingTopInset) : nil)
   }
 
   /// 切板块：同步吸顶栏/页头，程序化横滑到目标子页；已加载过的板块保留数据与滚动位置。
@@ -205,7 +220,6 @@ extension TiebaForumViewController {
     if index != currentTab {
       currentTab = index
       lastWarmupRange = nil
-      rowInputsVersion += 1
       _ = boardList(at: index)
       container.didClickSelectedItem(at: index)
       let width = container.scrollView.bounds.width
@@ -235,7 +249,6 @@ extension TiebaForumViewController {
     if index != currentTab {
       currentTab = index
       lastWarmupRange = nil
-      rowInputsVersion += 1
       _ = boardList(at: index)
       updateHeader()
       boardsBar.setSelected(index, animated: false)
@@ -246,17 +259,25 @@ extension TiebaForumViewController {
 
   func loadBoardIfNeeded(_ index: Int) {
     guard index == currentTab, boards.indices.contains(index) else { return }
-    if boardsNeedingLayout.contains(index) { publish(fresh: true) }
+    republishIfStale()
     guard inFlightLoads[index] == nil else { return }
-    if var pending = pendingBoardPages.removeValue(forKey: index),
-      pending.key == loadKey(tab: index, page: pending.key.page)
-    {
-      // 在没有名片时可以补齐；否则保留最新的关注、签到状态。
-      if card != nil { pending.result.card = nil }
-      apply(pending.result, tab: index, page: pending.key.page)
+    if var pending = pendingBoardPages.removeValue(forKey: index) {
+      if pending.key == loadKey(tab: index, page: pending.key.page) {
+        // 在没有名片时可以补齐；否则保留最新的关注、签到状态。
+        if card != nil { pending.result.card = nil }
+        apply(pending.result, tab: index, page: pending.key.page)
+        continueLoading(index)
+        return
+      }
+      // 换过账号，暂存的下一页不能用了：收起它留下的转圈，触底时重新请求。
+      if pending.key.page > 1 {
+        boardLists[index]?.content.footerState = hasMores[index] ? .more : .none
+      }
+    }
+    guard buckets[index].isEmpty, !loadedBoards.contains(index) else {
+      continueLoading(index)
       return
     }
-    guard buckets[index].isEmpty, !loadedBoards.contains(index) else { return }
     load(tab: index, page: 1)
   }
 

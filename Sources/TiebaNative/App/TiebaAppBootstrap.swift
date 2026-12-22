@@ -250,10 +250,11 @@ public final class TiebaAppBootstrap {
     // 改前症状：告警只清 Nuke，行内文字位图缓存（TiebaFeedRowTextCanvas，整表上限 24MB）
     // 一个字节都不放，告警后仍常驻，且它唯一的作废入口 invalidateCache() 只有换外观档才走到。
     // 改后行为：告警同时作废整表（画布下次布局按需重烘），与 Nuke 一同把峰值还给系统。
+    // Nuke 只清内存层：磁盘里的原图不占内存，删了反而要全部重新下载。
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { _ in
-      TiebaNuke.clearCaches()
+      TiebaNuke.clearMemoryCache()
       TiebaFeedRowTextCanvas.invalidateCache()
       // 页缓存 L1（内存里的 JSON 响应）与字体度量缓存同样在告警时回收：
       // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
@@ -322,14 +323,19 @@ public final class TiebaAppBootstrap {
 
   /// 只清图片类缓存（自动清理用，不动用户数据）。
   private nonisolated static func clearImageCaches() {
-    // 删整个 Caches 目录（Nuke DataCache 与 URLCache 都在其下；Nuke 内存层
+    // 清 Caches 目录（Nuke DataCache 与 URLCache 都在其下；Nuke 内存层
     // 只删目录清不到，必须再走 clearCaches）。
+    // 页面缓存库（page_cache.db 及其 -wal / -shm）要跳过：连接此时已经打开，删掉文件后
+    // 本次运行就再也读写不了缓存。它有自己的容量上限，也不属于图片缓存。
     if let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
       let contents = try? FileManager.default.contentsOfDirectory(
         at: cacheDirectory, includingPropertiesForKeys: nil
       )
     {
-      for url in contents { try? FileManager.default.removeItem(at: url) }
+      for url in contents
+      where !url.lastPathComponent.hasPrefix(TiebaDatabaseSchema.pageCacheDatabaseName) {
+        try? FileManager.default.removeItem(at: url)
+      }
     }
     TiebaNuke.clearCaches()
     URLCache.shared.removeAllCachedResponses()

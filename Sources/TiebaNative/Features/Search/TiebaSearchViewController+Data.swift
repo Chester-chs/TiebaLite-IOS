@@ -98,6 +98,7 @@ extension TiebaSearchViewController {
   /// 切回已搜 tab：立即上该 tab 自己的桶（空桶 = 空态，有行 = 列表）。
   private func showCurrentTabContent() {
     if currentCount == 0 {
+      revealPending = false
       showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
       return
     }
@@ -249,6 +250,7 @@ extension TiebaSearchViewController {
       case .user: userHits = []
       }
       expandedIds = []
+      revealPending = false
       publish(fresh: true)
       // 桶已清空 → 立即加载态（不再沿用上一 tab 留在屏上的列表页）。
       showState(.loading)
@@ -343,7 +345,11 @@ extension TiebaSearchViewController {
     {
       prefetched = nil
       // 预取页在"预取之后才拉黑"的情况下可能带旧行：落地时同样过一遍屏蔽表。
-      threadHits.append(contentsOf: visibleThreadHits(ready.hits))
+      threadHits.append(
+        contentsOf: dedupedThreads(
+          visibleThreadHits(ready.hits), excluding: Set(threadHits.map(\.id))
+        )
+      )
       page = ready.page
       hasMore = ready.hasMore
       list.footerState = ready.hasMore ? .more : .none
@@ -429,15 +435,45 @@ extension TiebaSearchViewController {
   /// 造行 + 发布交给驱动：页键换代、宽度闸门、序号守卫、后台整页测量、换页全在驱动里，
   /// 本页只提供行源与"新页落地后要不要露出列表"。
   func publish(fresh: Bool, reveal: Bool = false) {
-    var onLanded: (@MainActor () -> Void)?
-    if reveal {
-      onLanded = { [weak self] in self?.showList() }
-    }
+    lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
+    if reveal { revealPending = true }
+    // 两份在同一刻取：驱动按宽度重推时用的也是这一份，行号不会和 displayedRows 错开。
+    let rows = currentRows()
+    let typedRows = makeTypedRows()
     driver.publishTypedRows(
       fresh: fresh,
-      onLanded: onLanded,
-      makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
+      onLanded: { [weak self] in
+        guard let self else { return }
+        displayedRows = rows
+        guard revealPending else { return }
+        revealPending = false
+        showList()
+      },
+      makeRows: { typedRows }
     )
+  }
+
+  /// 排版偏好变了才重发当前结果（隐藏图片、正文对齐、搜索卡双行头部等都写在行模型里）。
+  func republishIfPreferencesChanged() {
+    guard hasSearched, currentCount > 0,
+      TiebaTypedFeedRowOptions.current().layoutSignature != lastRowSignature
+    else { return }
+    publish(fresh: true)
+  }
+
+  /// 当前 tab 的行内容，与 makeTypedRows 逐行同序。
+  private func currentRows() -> [DisplayedRow] {
+    switch activeTab {
+    case .thread:
+      return threadHits.map { DisplayedRow.thread($0) }
+    case .forum:
+      return forumHits.map { DisplayedRow.forum(name: $0.name) }
+    case .user:
+      var rows: [DisplayedRow] = []
+      if let match = visibleUIDMatch { rows.append(.user(uid: match.tiebaUid)) }
+      rows.append(contentsOf: userHits.map { DisplayedRow.user(uid: $0.uid) })
+      return rows
+    }
   }
 
   private func makeTypedRows() -> [TiebaTypedKindRow] {

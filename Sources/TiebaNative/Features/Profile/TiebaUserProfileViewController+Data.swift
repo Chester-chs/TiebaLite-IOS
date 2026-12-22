@@ -132,11 +132,7 @@ extension TiebaUserProfileViewController {
         isThread: tab == "threads",
         detail: detail
       )
-      let options = TiebaTypedFeedRowOptions.current(
-        closeMenuOptions: ["block", "copy-title"],
-        imageContextMenu: true,
-        cardContextMenu: false
-      )
+      let options = postRowOptions()
       let prepared: [TiebaTypedKindRow] = result.items.map { item in
         .feed(TiebaTypedFeedRowInput(
           item: item,
@@ -152,6 +148,16 @@ extension TiebaUserProfileViewController {
         hasMore: result.hasMore
       )
     }
+  }
+
+  func postRowOptions() -> TiebaTypedFeedRowOptions {
+    TiebaTypedFeedRowOptions.current(
+      // 自己的主页不给「屏蔽作者」：屏蔽自己会让自己的帖子到处消失。
+      closeMenuOptions: uid == TiebaBackgroundSnapshot.shared.uid
+        ? ["copy-title"] : ["block", "copy-title"],
+      imageContextMenu: true,
+      cardContextMenu: false
+    )
   }
 
   func rowKey(_ item: TiebaTypedFeedItem) -> String {
@@ -226,16 +232,57 @@ extension TiebaUserProfileViewController {
   func publish(fresh: Bool) {
     list.horizontalInset = 0
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
-      guard let self else { return [] }
-      return displayRows()
-    }
+    lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
+    // 两份在同一刻取，行号才对得上；驱动按宽度重推时用的也是这一份。
+    let typedRows = displayRows()
+    let displayed = displayedRowsSnapshot()
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in self?.displayedRows = displayed },
+      makeRows: { typedRows }
+    )
   }
 
   func displayRows() -> [TiebaTypedKindRow] {
     let content = rows.isEmpty ? emptyRows() : rows
     guard let cardRow = forumCardRow else { return content }
     return [cardRow] + content
+  }
+
+  /// 与 displayRows 逐行同序的行内容。
+  private func displayedRowsSnapshot() -> [DisplayedRow] {
+    var result: [DisplayedRow] = forumCard == nil ? [] : [.forumCard]
+    guard !rows.isEmpty else { return result + [.placeholder] }
+    for (row, source) in zip(rows, rowItems) {
+      if case .feed(let input) = row {
+        result.append(.content(.post(input.item)))
+      } else {
+        result.append(.content(source))
+      }
+    }
+    return result
+  }
+
+  /// 逐条改帖子行，真的有行变了才重发。
+  func updatePosts(fresh: Bool = false, _ change: (inout TiebaTypedFeedRowInput) -> Bool) {
+    var changed = false
+    for index in rows.indices {
+      guard case .feed(var input) = rows[index] else { continue }
+      guard change(&input) else { continue }
+      rows[index] = .feed(input)
+      changed = true
+    }
+    if changed { publish(fresh: fresh) }
+  }
+
+  /// 排版偏好在拉数据时就写进了每一行，变化后要逐行换成新的再重发。
+  func republishIfPreferencesChanged() {
+    let options = postRowOptions()
+    guard !rows.isEmpty, options.layoutSignature != lastRowSignature else { return }
+    updatePosts(fresh: true) { input in
+      input.options = options
+      return true
+    }
   }
 
   var forumCardRow: TiebaTypedKindRow? {

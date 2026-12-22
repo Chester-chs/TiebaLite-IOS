@@ -191,6 +191,25 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     }
   }
 
+  /// 把第 index 行的顶边滚到可见区顶部（内边距以下）；靠近列表末尾、滚不到那么远时停在底部。
+  /// 下标越界不动作。
+  public func scrollToRow(index: Int, animated: Bool) {
+    guard index >= 0, index < currentItemCount else { return }
+    // 刚换页时布局还没跑，先算出这一行的真实位置。
+    collectionView.layoutIfNeeded()
+    guard index < currentItemCount,
+      let frame = collectionView.collectionViewLayout
+        .layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame
+    else { return }
+    let inset = collectionView.adjustedContentInset
+    let minY = -inset.top
+    let maxY = max(minY, collectionView.contentSize.height + inset.bottom - collectionView.bounds.height)
+    let target = min(max(frame.minY - inset.top, minY), maxY)
+    withoutScrollCallbacks {
+      collectionView.setContentOffset(CGPoint(x: 0, y: target), animated: animated)
+    }
+  }
+
   /// 是否已在顶部：回顶刷新据此判定"没有滚动动画可等"（否则刷新永不发生）。
   var isAtTop: Bool {
     collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
@@ -427,6 +446,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     // P0-1：拖拽开始不再无条件 stopPrefetching —— 是否暂停交给高速甩动闸门
     // （sampleScrollVelocity → setFlinging）。慢速跟手拖拽期仍允许 flush 预取。
     deliverOnScroll(scrollView, force: true)
+    // 上次触底没带来新行（整页被过滤）时行数不变，闸门不会自己重新武装；用户再拖一次就再给一次机会。
+    if footerState == .more { reachEndArmed = true }
     updateReachEnd()
   }
 

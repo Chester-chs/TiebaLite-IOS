@@ -20,15 +20,16 @@ extension TiebaSearchViewController {
     case .reachEnd, .footerTap:
       loadMore()
     case .visibleRangeChange(let start, let end, let count):
-      if activeTab == .thread {
-        // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
-        let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: threadHits.count)
-        guard !range.isEmpty else { return }
-        let ids = threadHits[range].map { $0.id }
-        TiebaThreadWarmup.schedule(ids)
-        // 距页尾 ≤4 行时预取下一页，用户滚到底时直接发布（issue #16 第 4 点）。
-        prefetchNextPageIfNeeded(visibleEnd: end, total: count)
+      // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
+      let range = TiebaFeedPaging.visibleRows(start: start, end: end, count: displayedRows.count)
+      let ids = displayedRows[range].compactMap { row -> String? in
+        guard case .thread(let hit) = row, !hit.id.isEmpty else { return nil }
+        return hit.id
       }
+      guard !ids.isEmpty else { return }
+      TiebaThreadWarmup.schedule(ids)
+      // 距页尾 ≤4 行时预取下一页，用户滚到底时直接发布（issue #16 第 4 点）。
+      prefetchNextPageIfNeeded(visibleEnd: end, total: count)
     case .refreshRequested:
       isUserRefresh = true
       // 下拉刷新 = 用户主动要最新结果：丢掉进程内搜索页缓存，否则会拿回 5 分钟内的旧结果。
@@ -40,10 +41,9 @@ extension TiebaSearchViewController {
   }
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    switch activeTab {
-    case .thread:
-      guard threadHits.indices.contains(index) else { return }
-      let thread = threadHits[index]
+    guard displayedRows.indices.contains(index) else { return }
+    switch displayedRows[index] {
+    case .thread(let thread):
       switch region {
       case "chip":
         guard !thread.item.forumName.isEmpty else { return }
@@ -51,7 +51,7 @@ extension TiebaSearchViewController {
       case "action":
         switch actionIndex {
         case 1: shareThread(thread)
-        case 2: toggleLike(thread, index: index)
+        case 2: toggleLike(thread)
         default: openThread(thread)
         }
       case "showMore":
@@ -68,38 +68,30 @@ extension TiebaSearchViewController {
       default:
         openThread(thread)
       }
-    case .forum:
-      guard forumHits.indices.contains(index) else { return }
-      let name = forumHits[index].name
+    case .forum(let name):
       guard !name.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.forum(name: name))
-    case .user:
-      var index = index
-      if let match = visibleUIDMatch {
-        if index == 0 {
-          TiebaSceneHaptics.fire("press")
-          TiebaNavigator.shared.navigate(.user(uid: match.tiebaUid))
-          return
-        }
-        index -= 1
-      }
-      guard userHits.indices.contains(index) else { return }
-      let uid = userHits[index].uid
+    case .user(let uid):
       guard !uid.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.user(uid: uid))
     }
   }
 
+  private func displayedThread(at index: Int) -> TiebaSearchAPI.ThreadHit? {
+    guard displayedRows.indices.contains(index), case .thread(let hit) = displayedRows[index]
+    else { return nil }
+    return hit
+  }
+
   private func handleMenuAction(index: Int, action: String) {
-    guard activeTab == .thread, threadHits.indices.contains(index) else { return }
-    let thread = threadHits[index]
+    guard let thread = displayedThread(at: index) else { return }
     switch action {
     case "block":
       blockAuthor(thread)
     case "dislike":
-      presentDislikeSheet(thread, index: index)
+      presentDislikeSheet(thread)
     case "copy-title":
       guard !thread.item.title.isEmpty else { return }
       TiebaClipboard.setString(thread.item.title)
@@ -111,10 +103,10 @@ extension TiebaSearchViewController {
   /// 行内图片长按菜单（保存照片 / 分享照片）：url 优先 originURL（空串按缺省，
   /// 与旧 payload 判读同）。
   private func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
-    guard activeTab == .thread, threadHits.indices.contains(index) else { return }
+    guard let thread = displayedThread(at: index) else { return }
     let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
-    let forumName = threadHits[index].item.forumName
+    let forumName = thread.item.forumName
     if action == "save-image" {
       TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
     } else {
@@ -128,15 +120,15 @@ extension TiebaSearchViewController {
   }
 
   /// 不感兴趣：原因面板 → 上报 → 折叠退场（与动态流同一面板类/上报接口）。
-  private func presentDislikeSheet(_ hit: TiebaSearchAPI.ThreadHit, index: Int) {
+  private func presentDislikeSheet(_ hit: TiebaSearchAPI.ThreadHit) {
     TiebaSceneHaptics.fire("sheet-present")
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(hit, index: index, ids: ids)
+      self?.submitDislike(hit, ids: ids)
     }
     present(sheet, animated: true)
   }
 
-  private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, index: Int, ids: String) {
+  private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, ids: String) {
     guard !hit.id.isEmpty else { return }
     let forumId = hit.item.forumId
     Task { @MainActor in
@@ -147,16 +139,18 @@ extension TiebaSearchViewController {
           forumId: forumId
         )
         TiebaSceneHaptics.fire("action-success")
-        // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：下面卡片等新快照补位。
-        list.collapseRowThen(atIndex: index) { [weak self] in
-          guard let self else { return }
-          threadHits.removeAll { $0.id == hit.id }
-          if threadHits.isEmpty {
-            showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
-          } else {
-            publish(fresh: true)
-          }
+        // 等面板和请求期间可能已经换词、翻页：按 id 找它现在在屏上的位置，不用当时的行号。
+        let remove: () -> Void = { [weak self] in self?.removeThreadHit(id: hit.id) }
+        let displayedIndex = displayedRows.firstIndex { row in
+          guard case .thread(let shown) = row else { return false }
+          return shown.id == hit.id
         }
+        guard let displayedIndex else {
+          remove()
+          return
+        }
+        // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：下面卡片等新快照补位。
+        list.collapseRowThen(atIndex: displayedIndex, remove: remove)
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error, in: view)
@@ -176,40 +170,61 @@ extension TiebaSearchViewController {
     TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
   }
 
-  private func toggleLike(_ hit: TiebaSearchAPI.ThreadHit, index: Int) {
-    guard !hit.id.isEmpty else { return }
+  /// 从结果里删掉一条帖子；新一轮搜索已经清空结果时什么都不做，不去盖它的加载态。
+  private func removeThreadHit(id: String) {
+    guard threadHits.contains(where: { $0.id == id }) else { return }
+    threadHits.removeAll { $0.id == id }
+    guard activeTab == .thread else { return }
+    publish(fresh: true)
+    guard threadHits.isEmpty else { return }
+    revealPending = false
+    showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
+  }
+
+  private func toggleLike(_ hit: TiebaSearchAPI.ThreadHit) {
+    let id = hit.id
+    // 屏上这一行可能还没换成最新数据：点赞态以当前数据为准。
+    guard !id.isEmpty, let current = threadHits.first(where: { $0.id == id }) else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[hit.id] ?? hit.item.hasAgree
-    let next = !latest
-    likeMirror[hit.id] = next
+    let next = !current.item.hasAgree
     TiebaSceneHaptics.fire("like")
-    applyLike(index, next)
-    Task { @MainActor in
-      do {
-        try await TiebaThreadActionAPI.setAgree(threadId: hit.id, postId: hit.id, agree: next)
+    applyLike(id: id, liked: next)
+    // 搜索接口不给首楼 id，由提交器按需去帖子首页取。
+    likeSubmitter.submit(
+      threadId: id, knownFirstPostId: current.item.firstPostId, liked: next
+    ) { [weak self] outcome in
+      switch outcome {
+      case .done(let liked):
+        self?.applyLike(id: id, liked: liked)
         TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success, in: view)
-      } catch {
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          return
-        }
+        TiebaStatusPill.shared.show(
+          message: liked ? "点赞成功" : "已取消点赞", style: .success, in: self?.view)
+      case .alreadyDone(let liked):
+        self?.applyLike(id: id, liked: liked)
+        TiebaSceneHaptics.fire("action-success")
+      case .failed(let restore):
+        self?.applyLike(id: id, liked: restore)
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[hit.id] = latest
-        applyLike(index, latest)
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error, in: view)
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error, in: self?.view)
+      case .accountChanged(let restore):
+        self?.applyLike(id: id, liked: restore)
       }
     }
   }
 
-  private func applyLike(_ index: Int, _ liked: Bool) {
-    guard threadHits.indices.contains(index) else { return }
-    threadHits[index].item.hasAgree = liked
-    threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum + (liked ? 1 : -1))
-    publish(fresh: false)
+  /// 按帖子 id 改点赞态；已经是这个状态就不动，计数才不会重复加减。
+  private func applyLike(id: String, liked: Bool) {
+    var changed = false
+    for index in threadHits.indices
+    where threadHits[index].id == id && threadHits[index].item.hasAgree != liked {
+      threadHits[index].item.hasAgree = liked
+      threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum + (liked ? 1 : -1))
+      changed = true
+    }
+    if changed, activeTab == .thread { publish(fresh: false) }
   }
 
   private func blockAuthor(_ hit: TiebaSearchAPI.ThreadHit) {
@@ -228,12 +243,7 @@ extension TiebaSearchViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    threadHits.removeAll { $0.id == hit.id }
-    if threadHits.isEmpty {
-      showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
-    } else {
-      publish(fresh: true)
-    }
+    removeThreadHit(id: hit.id)
   }
 }
 

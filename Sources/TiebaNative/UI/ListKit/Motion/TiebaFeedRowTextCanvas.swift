@@ -69,6 +69,8 @@ final class TiebaFeedRowTextCanvas: UIView {
   private var runs: [Run] = []
   private var bakedModel: AnyObject?
   private var bakedPalette: TiebaFeedRowPalette?
+  /// 画布上现在这张位图属于哪个帖子（nil = 画布是空的，或那一行没有帖子 id）。
+  private var displayedThreadId: String?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -142,7 +144,8 @@ final class TiebaFeedRowTextCanvas: UIView {
   private func applyBitmap(
     epoch: UInt64,
     opaqueBackground: UIColor?,
-    lazyRuns: (() -> [Run])?
+    lazyRuns: (() -> [Run])?,
+    isRetry: Bool = false
   ) {
     guard let model = bakedModel, let palette = bakedPalette else {
       setContents(nil)
@@ -182,6 +185,12 @@ final class TiebaFeedRowTextCanvas: UIView {
     } else {
       resolvedRuns = runs
     }
+    // 格子复用到了另一条帖子：先撤下上一条的文字，露出的是卡面底色。快速甩动时头像和图片
+    // 立刻就换了，文字要等后台烘完，留着旧图就会错配几帧。同一条帖子重烘仍保留旧图，不闪。
+    if layer.contents != nil {
+      let threadId = Self.threadId(of: model)
+      if threadId == nil || threadId != displayedThreadId { setContents(nil) }
+    }
     let job = TiebaFeedBitmapJob(
       key: key,
       runs: resolvedRuns,
@@ -209,7 +218,21 @@ final class TiebaFeedRowTextCanvas: UIView {
         traits: traits,
         epochProbe: { box.probe() }
       ) { [weak self] result in
-        guard let result else { return }   // 被取消 / 绘制失败：保留旧 contents，不闪白
+        guard let result else {
+          // 被取消 / 绘制失败：有旧图就保留。画布空着、代次又仍是我这份时（同一张位图被
+          // 另一个已复用的格子取消），没有别的更新会来补画，这里再烘一次。
+          guard !isRetry else { return }
+          Task { @MainActor in
+            guard let self, box.probe() == epoch, self.layer.contents == nil else { return }
+            self.applyBitmap(
+              epoch: self.epochBox.next(),
+              opaqueBackground: self.isOpaque ? self.backgroundColor : nil,
+              lazyRuns: nil,
+              isRetry: true
+            )
+          }
+          return
+        }
         Task { @MainActor in
           // 二次校验（对应 ASDisplayNode+AsyncDisplay.mm:365 的主线程再查一次）：
           // 代次仍是我这份、尺寸也没被换过，才允许写 layer.contents。
@@ -260,5 +283,15 @@ final class TiebaFeedRowTextCanvas: UIView {
   private func setContents(_ image: CGImage?) {
     layer.contents = image
     layer.contentsScale = scaleForDisplay
+    if image != nil, let model = bakedModel {
+      displayedThreadId = Self.threadId(of: model)
+    } else {
+      displayedThreadId = nil
+    }
+  }
+
+  private static func threadId(of model: AnyObject) -> String? {
+    guard let id = (model as? TiebaFeedRowModel)?.threadId, !id.isEmpty else { return nil }
+    return id
   }
 }

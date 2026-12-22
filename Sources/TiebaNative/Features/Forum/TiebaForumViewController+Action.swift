@@ -63,12 +63,10 @@ extension TiebaForumViewController {
       default: break
       }
       currentTab = boardIndex
-      // 行缓存按当前板块算、版本串里没有板块下标：换了板块必须作废（与 switchBoard /
-      // handleBoardDidAppear 同口径），否则紧接着的行点击和提示层会拿到上一个板块的行。
       lastWarmupRange = nil
-      rowInputsVersion += 1
       boardsBar.setSelected(boardIndex, animated: false)
       updateHeader()
+      republishIfStale()
       refreshBoardState(boardIndex)
     }
     handleListEvent(event)
@@ -84,7 +82,10 @@ extension TiebaForumViewController {
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .headerAction(let action, let payload):
       handleHeaderAction(action, payload)
-    case .reachEnd, .footerTap:
+    case .reachEnd:
+      // 内容不足一屏时列表自己也会报触底，不能当成用户又滑了一次。
+      loadMore(auto: boardLists[currentTab]?.content.isTouchInteractionActive != true)
+    case .footerTap:
       loadMore()
     case .visibleRangeChange(let start, let end, _):
       // 可视区预热：进帖首屏图片/首楼提前拉（style/perf：吧页进帖触发点）。
@@ -219,7 +220,7 @@ extension TiebaForumViewController {
     case "block":
       blockAuthor(item)
     case "dislike":
-      presentDislikeSheet(item, index: index)
+      presentDislikeSheet(item)
     case "copy-title":
       guard !item.title.isEmpty else { return }
       TiebaClipboard.setString(item.title)
@@ -249,15 +250,17 @@ extension TiebaForumViewController {
 
   // MARK: - 行动作
 
-  func presentDislikeSheet(_ item: TiebaTypedFeedItem, index: Int) {
+  func presentDislikeSheet(_ item: TiebaTypedFeedItem) {
     TiebaSceneHaptics.fire("sheet-present")
+    // 面板开着时列表可能刷新、翻页，提交途中也可能切了板块：只记板块和帖子 id，不记行号。
+    let tab = currentTab
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(item, index: index, ids: ids)
+      self?.submitDislike(item, tab: tab, ids: ids)
     }
     present(sheet, animated: true)
   }
 
-  func submitDislike(_ item: TiebaTypedFeedItem, index: Int, ids: String) {
+  func submitDislike(_ item: TiebaTypedFeedItem, tab: Int, ids: String) {
     let threadId = item.id
     guard !threadId.isEmpty else { return }
     Task { @MainActor in
@@ -268,20 +271,31 @@ extension TiebaForumViewController {
           forumId: card?.forumId ?? ""
         )
         TiebaSceneHaptics.fire("action-success")
-        self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
-          guard let self else { return }
-          for tab in buckets.indices {
-            buckets[tab].removeAll { $0.id == threadId }
-            rowInputsVersion += 1
-          }
-          publish(fresh: true)
-          if makeTypedInputs().isEmpty { showState(.empty) }
+        guard tab == self.currentTab, let list = self.boardLists[tab],
+          let index = self.landedInputs[tab]?.firstIndex(where: { $0.item.id == threadId })
+        else {
+          self.removeThreads { $0.id == threadId }
+          return
+        }
+        list.content.collapseRowThen(atIndex: index) { [weak self] in
+          self?.removeThreads { $0.id == threadId }
         }
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }
     }
+  }
+
+  /// 从所有板块去掉这些帖子。当前板块马上重排，其余板块切回时由 republishIfStale 更新。
+  func removeThreads(where shouldRemove: (TiebaTypedFeedItem) -> Bool) {
+    for tab in buckets.indices { buckets[tab].removeAll(where: shouldRemove) }
+    for tab in Array(pendingBoardPages.keys) {
+      pendingBoardPages[tab]?.result.threads.removeAll(where: shouldRemove)
+    }
+    rowInputsVersion += 1
+    publish(fresh: true)
+    if makeTypedInputs().isEmpty { showState(.empty) }
   }
 
   func openThread(_ item: TiebaTypedFeedItem) {
@@ -320,40 +334,89 @@ extension TiebaForumViewController {
     likeMirror[id] = next
     TiebaSceneHaptics.fire("like")
     applyLike(id: id, liked: next)
-    let threadId = item.threadId
-    let firstPostId = item.firstPostId
+    // 请求在途时再点只改目标状态，等它回来再决定要不要接着提交。各发各的话，先点的那次迟到
+    // 失败会把后点的状态和计数也退回去。
+    guard likesInFlight.insert(id).inserted else { return }
+    submitLike(item, confirmed: latest)
+  }
+
+  /// 把 `likeMirror` 里的目标状态提交给服务端。`confirmed` 是服务端当前的状态，失败时退回它。
+  func submitLike(_ item: TiebaTypedFeedItem, confirmed: Bool) {
+    let id = item.id
+    let threadId = item.threadId.isEmpty ? id : item.threadId
+    let knownPostId = item.firstPostId
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId.isEmpty ? id : threadId,
-          postId: firstPostId.isEmpty ? id : firstPostId,
-          agree: next
-        )
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
+      defer { self.likesInFlight.remove(id) }
+      var serverState = confirmed
+      // 列表没给首楼 id 时要现查；拿帖子 id 顶替会赞到不存在的楼层。
+      let postId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+        threadId: threadId, known: knownPostId)
+      while let target = self.likeMirror[id], target != serverState {
+        guard uid == TiebaSession.activeUid else {
+          self.rollbackLike(id: id, to: serverState)
           return
         }
-        TiebaSceneHaptics.fire("action-fail")
-        self.likeMirror[id] = latest
-        self.applyLike(id: id, liked: latest)
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        do {
+          guard let postId else { throw TiebaForumAPIError.invalidResponse }
+          try await TiebaThreadActionAPI.setAgree(threadId: threadId, postId: postId, agree: target)
+          serverState = target
+        } catch {
+          if self.message(from: error).contains("点过赞") {
+            serverState = target
+          } else if self.likeMirror[id] == target {
+            self.rollbackLike(id: id, to: serverState)
+            TiebaSceneHaptics.fire("action-fail")
+            TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+            return
+          }
+        }
+        // 等结果时又点过一次的，回到循环按最新的目标处理，这次不提示。
+        guard self.likeMirror[id] == target else { continue }
+        TiebaSceneHaptics.fire("action-success")
+        TiebaStatusPill.shared.show(message: target ? "点赞成功" : "已取消点赞", style: .success)
       }
     }
   }
 
+  func rollbackLike(id: String, to liked: Bool) {
+    likeMirror[id] = liked
+    applyLike(id: id, liked: liked)
+  }
+
+  /// 同一帖可能在几个板块里各有一份。已经是目标状态的不再加减，否则来回点几次计数就错了。
   func applyLike(id: String, liked: Bool) {
+    var changed = false
     for tab in buckets.indices {
       for index in buckets[tab].indices where buckets[tab][index].id == id {
-        buckets[tab][index].hasAgree = liked
-        rowInputsVersion += 1
-        buckets[tab][index].zanNum = max(0, buckets[tab][index].zanNum + (liked ? 1 : -1))
+        if buckets[tab][index].setLiked(liked) { changed = true }
       }
     }
+    for tab in Array(pendingBoardPages.keys) {
+      guard var pending = pendingBoardPages[tab] else { continue }
+      for index in pending.result.threads.indices where pending.result.threads[index].id == id {
+        pending.result.threads[index].setLiked(liked)
+      }
+      pendingBoardPages[tab] = pending
+    }
+    guard changed else { return }
+    rowInputsVersion += 1
     publish(fresh: false)
+  }
+
+  /// 新数据落地时对一遍点赞：请求还没回来，或数据本身是旧缓存，就沿用用户刚点的状态；
+  /// 其余以服务端为准。
+  func reconcileLikes(in threads: inout [TiebaTypedFeedItem], isFromCache: Bool) {
+    guard !likeMirror.isEmpty else { return }
+    for index in threads.indices {
+      let id = threads[index].id
+      guard let liked = likeMirror[id] else { continue }
+      if !likesInFlight.contains(id), !isFromCache {
+        likeMirror[id] = nil
+      } else {
+        threads[index].setLiked(liked)
+      }
+    }
   }
 
   func blockAuthor(_ item: TiebaTypedFeedItem) {
@@ -369,12 +432,7 @@ extension TiebaForumViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    for tab in buckets.indices {
-      buckets[tab].removeAll { $0.authorId == uid }
-      rowInputsVersion += 1
-    }
-    publish(fresh: true)
-    if makeTypedInputs().isEmpty { showState(.empty) }
+    removeThreads { $0.authorId == uid }
   }
 
   // MARK: - 关注 / 签到
@@ -663,5 +721,16 @@ extension TiebaForumViewController {
         params: [["v": 200]]
       )
     }
+  }
+}
+
+private extension TiebaTypedFeedItem {
+  /// 改红心并同步计数；本来就是这个状态时不动，返回 false。
+  @discardableResult
+  mutating func setLiked(_ liked: Bool) -> Bool {
+    guard hasAgree != liked else { return false }
+    hasAgree = liked
+    zanNum = max(0, zanNum + (liked ? 1 : -1))
+    return true
   }
 }

@@ -11,6 +11,8 @@ enum TiebaForumWarmup {
   private struct Pending {
     let task: Task<TiebaForumBoardBootstrap, Error>
     let startedAt: Date
+    /// 发起时的账号：名片里的关注、签到状态和凭据都属于它，换号后作废。
+    let uid: String
   }
 
   private static var pending: [String: Pending] = [:]
@@ -23,10 +25,10 @@ enum TiebaForumWarmup {
     prune()
     guard pending[name] == nil else { return }
     let task = Task { try await TiebaForumBoardAPI.bootstrap(forumName: name) }
-    pending[name] = Pending(task: task, startedAt: Date())
+    pending[name] = Pending(task: task, startedAt: Date(), uid: TiebaSession.activeUid)
   }
 
-  /// 吧页首屏调用：有 20 秒内的预热就交出那个任务（接手一次即移除），否则 nil。
+  /// 吧页首屏调用：当前账号有 20 秒内的预热就交出那个任务（接手一次即移除），否则 nil。
   static func take(forumName: String) -> Task<TiebaForumBoardBootstrap, Error>? {
     prune()
     let name = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -35,6 +37,9 @@ enum TiebaForumWarmup {
 
   private static func prune() {
     let now = Date()
-    pending = pending.filter { now.timeIntervalSince($0.value.startedAt) < maxAge }
+    let uid = TiebaSession.activeUid
+    pending = pending.filter {
+      $0.value.uid == uid && now.timeIntervalSince($0.value.startedAt) < maxAge
+    }
   }
 }

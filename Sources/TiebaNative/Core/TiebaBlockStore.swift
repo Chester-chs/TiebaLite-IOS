@@ -138,6 +138,7 @@ enum TiebaBlockStore {
   /// 内存告警清理：屏蔽表内存副本 + 编译后的正则缓存（regexCache 是无界字典，
   /// 每次屏蔽表变更都会新增 pattern 键；清空后下次使用按需重编译）。
   /// 两把锁不嵌套，避免锁序死锁；变更计数同步自增，消费方派生缓存跟着失效。
+  /// 绕过本类直接改 KV 的地方（重置设置、清除数据、导入备份）写完也要调它。
   static func clearMemoryCache() {
     cacheLock.withLock {
       cachedWords = nil

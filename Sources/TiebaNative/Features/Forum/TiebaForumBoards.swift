@@ -275,13 +275,15 @@ enum TiebaForumBoardAPI {
   /// 板块跟随用户的「按发帖时间」），`classifyId` 是精品分类。原先这里只用板块自带的排序、分类
   /// 恒传 nil：用户选了「按发帖时间」或某个精品分类，请求却原样不变，列表不会跟着变。
   /// 两个参数的取值与服务端一致（实测 2026-12-10）：sort 0 = 按回复、1 = 按发帖；cid = 分类 id。
+  /// `refresh` 同 `TiebaForumFeedAPI.page`；服务端板块没有页面缓存，不受影响。
   static func page(
     board: TiebaForumBoard,
     forumName: String,
     forumId: String,
     page: Int,
     sortType: Int,
-    classifyId: String?
+    classifyId: String?,
+    refresh: Bool = false
   ) async throws -> TiebaForumFeedPage {
     switch board.endpoint {
     case .frsPage(_, let isGood):
@@ -290,7 +292,8 @@ enum TiebaForumBoardAPI {
         page: page,
         sortType: sortType,
         isGood: isGood,
-        classifyId: isGood ? classifyId : nil
+        classifyId: isGood ? classifyId : nil,
+        refresh: refresh
       )
     case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, _):
       return try await generalTabPage(

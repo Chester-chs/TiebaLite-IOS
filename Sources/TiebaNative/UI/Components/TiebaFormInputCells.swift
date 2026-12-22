@@ -65,6 +65,8 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
       placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor),
       placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor),
       placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor),
+      // 大字号下占位文案会折行，不撑开输入框就会压到下一行。
+      placeholderLabel.bottomAnchor.constraint(lessThanOrEqualTo: textView.bottomAnchor),
     ]
     NSLayoutConstraint.activate(singleLineConstraints)
   }
@@ -121,8 +123,12 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
     placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
   }
 
+  /// 拼音等输入法组字期间（markedTextRange 不为空）不改写输入框：改写会打断组字，
+  /// 而且拼音串比最终的汉字长，按它截断会提前卡住。选完词再截；上报的值始终不超限。
   @objc private func fieldChanged() {
-    onTextChange?(field.text ?? "")
+    let text = clamp(field.text ?? "")
+    if field.markedTextRange == nil, field.text != text { field.text = text }
+    onTextChange?(text)
   }
 
   /// 多行内容变化后让表格重算行高（自撑行；内容尺寸变了要显式失效一次）。
@@ -142,9 +148,11 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
     guard let table = owningTableView else { return }
     let width = textView.bounds.width
     guard width > 0 else { return }
-    let target = textView.sizeThatFits(
+    let textHeight = textView.sizeThatFits(
       CGSize(width: width, height: .greatestFiniteMagnitude)
     ).height
+    // 占位文案也在撑高这一行，比它矮时行高不会再变。
+    let target = max(textHeight, placeholderLabel.bounds.height)
     guard abs(target - textView.bounds.height) >= 0.5 else { return }
     UIView.performWithoutAnimation {
       table.beginUpdates()
@@ -165,7 +173,8 @@ extension TiebaFormInputCell: UITextFieldDelegate {
     shouldChangeCharactersIn range: NSRange,
     replacementString string: String
   ) -> Bool {
-    guard maxLength > 0 else { return true }
+    // 组字期间放行，选完词由 fieldChanged 截断。
+    guard maxLength > 0, textField.markedTextRange == nil else { return true }
     let current = (textField.text ?? "") as NSString
     let next = current.replacingCharacters(in: range, with: string)
     if next.count > maxLength {
@@ -174,6 +183,13 @@ extension TiebaFormInputCell: UITextFieldDelegate {
       return false
     }
     return true
+  }
+
+  /// 组字中直接收起键盘时不一定再有变化回调，超限的显示文本在这里补截
+  /// （上报给页面的值早已截过，不重复上报）。
+  func textFieldDidEndEditing(_ textField: UITextField) {
+    let text = clamp(textField.text ?? "")
+    if textField.text != text { textField.text = text }
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -186,11 +202,17 @@ extension TiebaFormInputCell: UITextFieldDelegate {
 extension TiebaFormInputCell: UITextViewDelegate {
   func textViewDidChange(_ textView: UITextView) {
     updatePlaceholderVisibility()
-    if maxLength > 0, textView.text.count > maxLength {
-      textView.text = String(textView.text.prefix(maxLength))
-    }
+    let text = clamp(textView.text ?? "")
+    if textView.markedTextRange == nil, textView.text != text { textView.text = text }
     scheduleHeightRefresh()
-    onTextChange?(textView.text ?? "")
+    onTextChange?(text)
+  }
+
+  func textViewDidEndEditing(_ textView: UITextView) {
+    let text = clamp(textView.text ?? "")
+    guard textView.text != text else { return }
+    textView.text = text
+    scheduleHeightRefresh()
   }
 
   func textView(
@@ -198,7 +220,8 @@ extension TiebaFormInputCell: UITextViewDelegate {
     shouldChangeTextIn range: NSRange,
     replacementText text: String
   ) -> Bool {
-    guard maxLength > 0 else { return true }
+    // 组字期间放行，选完词由 textViewDidChange 截断。
+    guard maxLength > 0, textView.markedTextRange == nil else { return true }
     let current = (textView.text ?? "") as NSString
     let next = current.replacingCharacters(in: range, with: text)
     if next.count > maxLength {
@@ -282,6 +305,8 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
   private let rowStack = UIStackView()
   private let trailingButton = UIButton(type: .system)
   private let trailingLabel = UILabel()
+  /// 左右排时尾部文字最多占一半宽，给左侧名字留位置。
+  private var trailingLabelMaxWidth: NSLayoutConstraint?
   private let spinner = UIActivityIndicatorView(style: .medium)
   private var onPress: (() -> Void)?
 
@@ -295,11 +320,9 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     titleLabel.font = TiebaSimpleText.uiFont(style: .body)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
-    titleLabel.numberOfLines = 1
     subtitleLabel.font = TiebaSimpleText.uiFont(style: .footnote)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
-    subtitleLabel.numberOfLines = 1
 
     textStack.axis = .vertical
     textStack.alignment = .leading
@@ -311,7 +334,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     trailingButton.addTarget(self, action: #selector(trailingPressed), for: .touchUpInside)
     trailingLabel.font = TiebaSimpleText.uiFont(style: .footnote)
     trailingLabel.textColor = .tertiaryLabel
-    trailingLabel.numberOfLines = 1
+    trailingLabel.numberOfLines = 0
 
     rowStack.axis = .horizontal
     rowStack.alignment = .center
@@ -327,6 +350,11 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
     trailingButton.setContentHuggingPriority(.required, for: .horizontal)
     trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
+    // 挤不下时先让左侧文字换行，尾部控件保持完整（文字默认是 750）。
+    trailingButton.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+    trailingLabel.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+    trailingLabelMaxWidth = trailingLabel.widthAnchor.constraint(
+      lessThanOrEqualTo: rowStack.widthAnchor, multiplier: 0.5)
 
     avatarBoxWidth = avatarBox.widthAnchor.constraint(equalToConstant: 40)
     avatarBoxHeight = avatarBox.heightAnchor.constraint(equalToConstant: 40)
@@ -356,6 +384,14 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     avatarSize = CGFloat(row.avatarSize)
     avatarBoxWidth?.constant = avatarSize
     avatarBoxHeight?.constant = avatarSize
+
+    let stacked = context.stacked
+    rowStack.axis = stacked ? .vertical : .horizontal
+    rowStack.alignment = stacked ? .leading : .center
+    rowStack.spacing = stacked ? 4 : 12
+    trailingLabelMaxWidth?.isActive = !stacked
+    titleLabel.numberOfLines = stacked ? 0 : 2
+    subtitleLabel.numberOfLines = stacked ? 0 : 2
 
     titleLabel.text = row.title
     titleLabel.isHidden = row.title.isEmpty
@@ -556,7 +592,7 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
     trailingLabel.font = TiebaSimpleText.uiFont(style: .body)
     trailingLabel.adjustsFontForContentSizeCategory = true
     trailingLabel.textColor = .secondaryLabel
-    trailingLabel.numberOfLines = 1
+    trailingLabel.numberOfLines = 0
     itemsStack.axis = .horizontal
     itemsStack.alignment = .center
     itemsStack.spacing = 8
@@ -578,6 +614,8 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
     rowStack.addArrangedSubview(spinner)
     titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
+    // 左右排挤不下时先让标题换行，右侧状态保持完整。
+    trailingLabel.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
     NSLayoutConstraint.activate([
       rowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: margins.leading),
       rowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -margins.trailing),
@@ -587,6 +625,9 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
   }
 
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
+    let stacked = context.stacked
+    rowStack.axis = stacked ? .vertical : .horizontal
+    rowStack.alignment = stacked ? .leading : .center
     let hasTitle = !row.title.isEmpty
     titleLabel.isHidden = !hasTitle
     if hasTitle {
@@ -612,7 +653,7 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
     trailingLabel.text = row.trailingText
     trailingLabel.textColor = row.trailingTextColor ?? .secondaryLabel
     trailingLabel.isHidden = row.trailingText?.isEmpty != false
-    filler.isHidden = hasTitle
+    filler.isHidden = hasTitle || stacked
     if row.showsSpinner {
       spinner.isHidden = false
       spinner.startAnimating()
@@ -627,6 +668,10 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
     icon.setContentHuggingPriority(.required, for: .horizontal)
     let label = UILabel()
     label.setContentHuggingPriority(.required, for: .horizontal)
+    label.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+    // 几组计数排成一行，最大字号下可能超出窄屏：缩小显示，不截断数字。
+    label.adjustsFontSizeToFitWidth = true
+    label.minimumScaleFactor = 0.5
     itemsStack.addArrangedSubview(icon)
     itemsStack.addArrangedSubview(label)
     return (icon, label)
@@ -679,6 +724,8 @@ final class TiebaFormDateCell: TiebaFormBaseCell {
 
   private let titleLabel = UILabel()
   private let picker = UIDatePicker()
+  private var inlineConstraints: [NSLayoutConstraint] = []
+  private var stackedConstraints: [NSLayoutConstraint] = []
   private var onPick: ((String) -> Void)?
   private var reported = ""
 
@@ -688,6 +735,7 @@ final class TiebaFormDateCell: TiebaFormBaseCell {
     titleLabel.font = TiebaSimpleText.uiFont(style: .body)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    titleLabel.numberOfLines = 0
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
     picker.preferredDatePickerStyle = .compact
     picker.datePickerMode = .time
@@ -696,19 +744,38 @@ final class TiebaFormDateCell: TiebaFormBaseCell {
     picker.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(titleLabel)
     contentView.addSubview(picker)
-    NSLayoutConstraint.activate([
-      titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: margins.leading),
+    // 挤不下时让标题换行，时间控件保持完整。
+    picker.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
+    titleLabel.leadingAnchor.constraint(
+      equalTo: contentView.leadingAnchor, constant: margins.leading
+    ).isActive = true
+    inlineConstraints = [
       titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      titleLabel.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 6),
       picker.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -margins.trailing),
       picker.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
       picker.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
       picker.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
       picker.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
-    ])
+    ]
+    stackedConstraints = [
+      titleLabel.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 10),
+      titleLabel.trailingAnchor.constraint(
+        lessThanOrEqualTo: contentView.trailingAnchor, constant: -margins.trailing),
+      picker.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 6),
+      picker.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+      picker.trailingAnchor.constraint(
+        lessThanOrEqualTo: contentView.trailingAnchor, constant: -margins.trailing),
+      picker.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
+    ]
+    NSLayoutConstraint.activate(inlineConstraints)
   }
 
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     onPick = context.onPick
+    let stacked = context.stacked
+    NSLayoutConstraint.deactivate(stacked ? inlineConstraints : stackedConstraints)
+    NSLayoutConstraint.activate(stacked ? stackedConstraints : inlineConstraints)
     titleLabel.text = row.title
     titleLabel.isHidden = row.title.isEmpty
     picker.isEnabled = !row.disabled

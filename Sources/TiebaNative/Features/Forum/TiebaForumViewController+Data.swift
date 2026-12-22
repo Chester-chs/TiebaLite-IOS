@@ -29,6 +29,9 @@ extension TiebaForumViewController {
     pendingBoardPages[tab] = nil
     loadedBoards.remove(tab)
     boardErrors[tab] = nil
+    boardsToRefresh.remove(tab)
+    boardsToAutoFill.remove(tab)
+    stalledPages[tab] = nil
     boardLists[tab]?.endRefreshing()
   }
 
@@ -36,11 +39,14 @@ extension TiebaForumViewController {
     LoadKey(
       page: page,
       sort: semantics(tab).sort,
-      classifyId: boards[tab].supportsClassify ? classifyId : nil
+      classifyId: boards[tab].supportsClassify ? classifyId : nil,
+      uid: TiebaSession.activeUid
     )
   }
 
-  func load(tab: Int, page: Int, userRefresh: Bool = false) {
+  /// `userRefresh`：用户下拉或点刷新按钮，成败都要有提示。
+  /// `revalidating`：首屏先用了旧缓存，后台补一次网络；失败不打扰，用户已经往下看时也不换掉整页。
+  func load(tab: Int, page: Int, userRefresh: Bool = false, revalidating: Bool = false) {
     guard !forumName.isEmpty else {
       showState(.error("缺少吧名"))
       return
@@ -48,51 +54,90 @@ extension TiebaForumViewController {
     guard boards.indices.contains(tab) else { return }
     let key = loadKey(tab: tab, page: page)
     guard inFlightLoads[tab]?.key != key else {
-      if userRefresh { boardLists[tab]?.endRefreshing() }
+      // 同一请求已经在路上：转圈留着等它，收尾时按用户刷新给提示。
+      if userRefresh { inFlightLoads[tab]?.userRefresh = true }
       return
     }
     let board = boards[tab]
     loadSeq += 1
     let seq = loadSeq
-    inFlightLoads[tab] = (key, seq)
+    inFlightLoads[tab] = (key, seq, userRefresh)
     pendingBoardPages[tab] = nil
+    boardsToAutoFill.remove(tab)
     if page == 1 {
+      boardsToRefresh.remove(tab)
       boardErrors[tab] = nil
       // 刷新可以取代尚未结束的翻页，不能留下旧页脚的转圈。
       boardLists[tab]?.content.footerState = buckets[tab].isEmpty
         ? .loading : (hasMores[tab] ? .more : .none)
-      refreshBoardState(tab)
     } else {
       boardLists[tab]?.content.footerState = .loading
     }
+    refreshBoardState(tab)
     Task { @MainActor in
       defer {
         // 同一板块已经换了排序、分类或刷新时，旧请求不能清掉新请求的标记和提示。
         if self.inFlightLoads[tab]?.seq == seq {
           self.inFlightLoads[tab] = nil
           if page == 1 { self.boardLists[tab]?.endRefreshing() }
+          self.continueLoading(tab)
           self.refreshBoardState(tab)
         }
       }
       do {
-        let result = try await TiebaForumBoardAPI.page(
+        var result = try await TiebaForumBoardAPI.page(
           board: board,
           forumName: self.forumName,
           forumId: self.card?.forumId ?? self.routeForumId,
           page: page,
           sortType: key.sort,
-          classifyId: key.classifyId
+          classifyId: key.classifyId,
+          refresh: userRefresh || revalidating
         )
-        guard self.inFlightLoads[tab]?.seq == seq else { return }
-        guard tab == self.currentTab else {
-          // 置顶帖跨板块共用，离屏回包不能改动正在展示的行索引。
-          self.pendingBoardPages[tab] = (key, result)
+        guard let current = self.inFlightLoads[tab], current.seq == seq else { return }
+        guard key.uid == TiebaSession.activeUid else {
+          self.discardAfterAccountChange(tab: tab, page: page, userRefresh: current.userRefresh)
           return
         }
-        self.apply(result, tab: tab, page: page)
-        if userRefresh { TiebaSceneHaptics.fire("toggle") }
+        if page == 1, result.isFromCache, !self.buckets[tab].isEmpty {
+          // 断网时退回来的旧缓存：不顶掉正在看的内容，也不能当成刷新成功。
+          if current.userRefresh { self.showRefreshFailure(tab) }
+          return
+        }
+        guard tab == self.currentTab else {
+          if revalidating {
+            // 切回来时再补，那时才知道用户看到哪了。
+            self.boardsToRefresh.insert(tab)
+          } else {
+            // 置顶帖跨板块共用，离屏回包不能改动正在展示的行索引。
+            self.pendingBoardPages[tab] = (key, result)
+          }
+          return
+        }
+        var keepsRows = false
+        if revalidating, !current.userRefresh {
+          // 进吧时刚取过名片，这期间用户可能已经点了关注或签到，不用这份再盖一遍。
+          if self.card != nil, !self.cardIsFromCache { result.card = nil }
+          // 往下看了，或正开着菜单、看图时，不换掉脚下的列表。
+          keepsRows = self.pages[tab] > 1 || self.presentedViewController != nil
+            || self.boardLists[tab]?.content.isAtTop != true
+        }
+        self.apply(result, tab: tab, page: page, keepsRows: keepsRows)
+        guard current.userRefresh else { return }
+        if !result.isFromCache {
+          TiebaSceneHaptics.fire("toggle")
+        } else if userRefresh {
+          self.showRefreshFailure(tab)
+        } else {
+          // 首屏还在路上时用户就下拉了，先到的是旧缓存：再请求一次新的。
+          self.boardsToRefresh.insert(tab)
+        }
       } catch {
-        guard self.inFlightLoads[tab]?.seq == seq else { return }
+        guard let current = self.inFlightLoads[tab], current.seq == seq else { return }
+        guard key.uid == TiebaSession.activeUid else {
+          self.discardAfterAccountChange(tab: tab, page: page, userRefresh: current.userRefresh)
+          return
+        }
         if page == 1, self.buckets[tab].isEmpty {
           self.recordVisitIfNeeded()
           let message = self.message(from: error)
@@ -103,29 +148,77 @@ extension TiebaForumViewController {
         } else if page > 1 {
           self.boardLists[tab]?.content.footerState = .retry
           if tab == self.currentTab { TiebaStatusPill.shared.show(message: "加载失败", style: .error) }
+        } else if current.userRefresh {
+          self.showRefreshFailure(tab)
         }
       }
     }
   }
 
-  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int) {
-    rowInputsVersion += 1
-    if let card = result.card {
+  func showRefreshFailure(_ tab: Int) {
+    guard tab == currentTab else { return }
+    TiebaSceneHaptics.fire("action-fail")
+    TiebaStatusPill.shared.show(message: "刷新失败，请稍后重试", style: .error)
+  }
+
+  /// 请求途中换了账号：关注、签到、点赞状态都是旧账号的，结果整份不用，留下重试入口。
+  func discardAfterAccountChange(tab: Int, page: Int, userRefresh: Bool) {
+    if page > 1 {
+      boardLists[tab]?.content.footerState = .retry
+    } else if buckets[tab].isEmpty {
+      boardErrors[tab] = "账号已切换，请重新加载"
+      boardLists[tab]?.content.footerState = .retry
+    } else if userRefresh {
+      showRefreshFailure(tab)
+    }
+  }
+
+  /// 一个请求收尾后（或切回板块时）看要不要接着拉：先补旧缓存首屏，再补没有可看帖子的页。
+  func continueLoading(_ tab: Int) {
+    guard tab == currentTab, inFlightLoads[tab] == nil else { return }
+    if boardsToRefresh.remove(tab) != nil {
+      load(tab: tab, page: 1, revalidating: true)
+    } else if boardsToAutoFill.remove(tab) != nil {
+      loadMore(auto: true)
+    }
+  }
+
+  /// `keepsRows`：只更新吧名片，帖子列表不动，有新帖时提示一句。
+  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, keepsRows: Bool = false) {
+    // 旧缓存里的名片不能盖掉已经拿到的关注、签到状态。
+    if let card = result.card, !result.isFromCache || self.card == nil {
       self.card = card
+      cardIsFromCache = result.isFromCache
       if !card.tbs.isEmpty { TiebaBackgroundSnapshot.shared.tbs = card.tbs }
       if !result.classifies.isEmpty { classifies = result.classifies }
     }
+    if keepsRows {
+      updateHeader()
+      let known = Set(buckets[tab].map(\.id))
+      if result.threads.contains(where: { !known.contains($0.id) }) {
+        TiebaStatusPill.shared.show(message: "有新内容，下拉可刷新", style: .info)
+      }
+      return
+    }
+    let visibleBefore = page == 1 ? 0 : makeTypedInputs().count
+    var threads = result.threads
+    reconcileLikes(in: &threads, isFromCache: result.isFromCache)
+    rowInputsVersion += 1
     if page == 1 {
-      buckets[tab] = result.threads
+      buckets[tab] = threads
       pages[tab] = 1
       loadedBoards.insert(tab)
       boardErrors[tab] = nil
+      stalledPages[tab] = nil
+      if result.needsRefresh { boardsToRefresh.insert(tab) }
+      // 行换了，列表会自己重新判断触底；一点没变才要保留请求期间的那次触底。
+      if makeTypedInputs() != publishedRows[tab]?.inputs { boardsToAutoFill.remove(tab) }
     } else {
-      // 上限 200 条（原 MAX_THREADS_PER_LIST，长翻页不无限增长）。
-      buckets[tab] = Array((buckets[tab] + result.threads).suffix(200))
+      buckets[tab] = Self.appendingNewThreads(threads, to: buckets[tab])
       pages[tab] = page
     }
     hasMores[tab] = result.hasMore
+    noteVisibleProgress(tab: tab, gained: makeTypedInputs().count > visibleBefore)
     boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
     recordVisitIfNeeded()
     updateHeader()
@@ -149,6 +242,28 @@ extension TiebaForumViewController {
           "吧页「\(boardTitle(tab))」首屏 \(result.threads.count) 条全被过滤")
       }
     }
+  }
+
+  /// 两次翻页之间有人回帖，上一页的帖子会被顶到下一页再给一次：按 id 去重后接到末尾。
+  static func appendingNewThreads(
+    _ incoming: [TiebaTypedFeedItem], to existing: [TiebaTypedFeedItem]
+  ) -> [TiebaTypedFeedItem] {
+    var seen = Set(existing.map(\.id))
+    return existing + incoming.filter { $0.id.isEmpty || seen.insert($0.id).inserted }
+  }
+
+  /// 自动补页的连续上限：过滤条件太严时不能一直请求下去。
+  static let maxAutoFillPages = 3
+
+  /// 这一页没带来可看的帖子（全被过滤或全是重复）时，列表行数不变、不会再触底，要自己接着拉。
+  func noteVisibleProgress(tab: Int, gained: Bool) {
+    guard !gained, hasMores[tab] else {
+      stalledPages[tab] = nil
+      return
+    }
+    let stalled = (stalledPages[tab] ?? 0) + 1
+    stalledPages[tab] = stalled
+    if stalled <= Self.maxAutoFillPages { boardsToAutoFill.insert(tab) }
   }
 
   /// 板块提示层的唯一入口：按「在拉 / 失败 / 已落地」和可看行数决定挂什么。会让行或加载状态
@@ -180,6 +295,11 @@ extension TiebaForumViewController {
       list.hideListState()
       return
     }
+    // 已到的页全被过滤，后面的页还在拉。
+    if inFlightLoads[tab] != nil {
+      list.showLoadingState()
+      return
+    }
     if bucketIsEmpty {
       list.showListState(
         TiebaContentUnavailable.empty(
@@ -192,13 +312,19 @@ extension TiebaForumViewController {
         key: "empty"
       )
     } else {
+      let hasMore = hasMores[tab]
+      var onButton: (() -> Void)?
+      if hasMore { onButton = { [weak self] in self?.loadMore() } }
       list.showListState(
         TiebaContentUnavailable.empty(
           image: "line.3.horizontal.decrease.circle",
-          text: "这一页的帖子都被过滤掉了",
-          secondaryText: "在 设置 → 内容过滤 里可以调整门槛和屏蔽词"
+          text: hasMore ? "已加载的帖子都被过滤掉了" : "这一页的帖子都被过滤掉了",
+          secondaryText: "在 设置 → 内容过滤 里可以调整门槛和屏蔽词",
+          buttonTitle: hasMore ? "继续加载" : nil,
+          buttonImage: hasMore ? "arrow.down" : nil,
+          onButton: onButton
         ),
-        key: "filtered"
+        key: hasMore ? "filtered-more" : "filtered"
       )
     }
   }
@@ -230,11 +356,22 @@ extension TiebaForumViewController {
     return "\(nsError.domain) \(nsError.code)"
   }
 
-  func loadMore() {
+  /// `auto`：不是用户动作引起的（自动补页、内容不足一屏时的触底），受连续空页上限约束。
+  func loadMore(auto: Bool = false) {
     let tab = currentTab
-    guard boards.indices.contains(tab), inFlightLoads[tab] == nil,
+    guard boards.indices.contains(tab),
       pendingBoardPages[tab] == nil, hasMores[tab], !buckets[tab].isEmpty
     else { return }
+    if auto {
+      guard (stalledPages[tab] ?? 0) <= Self.maxAutoFillPages else { return }
+    } else {
+      stalledPages[tab] = nil
+    }
+    if let current = inFlightLoads[tab] {
+      // 首屏还在刷新时滑到了底：列表不会再报一次触底，记下来等它收尾再翻页。
+      if current.key.page == 1 { boardsToAutoFill.insert(tab) }
+      return
+    }
     load(tab: tab, page: pages[tab] + 1)
   }
 
@@ -253,15 +390,16 @@ extension TiebaForumViewController {
     return result
   }
 
-  /// 行派发的输入版本串（偏好/屏蔽表/字号/网格开关都会让它变）。
+  /// 行派发的输入版本串（板块/偏好/屏蔽表/字号/网格开关都会让它变）。
   func rowVersionString() -> String {
     let options = TiebaTypedFeedRowOptions.current(closeMenuOptions: ["dislike", "block"])
-    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)|\(TiebaQualityFilter.revision())|\(usesFeedCards)"
+    return "\(currentTab)|\(rowInputsVersion)|\(options.alignsContent)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)|\(TiebaQualityFilter.revision())|\(usesFeedCards)"
   }
 
   func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
     let version = rowVersionString()
     if let cached = rowCache, cached.version == version { return cached.inputs }
+    if let published = publishedRows[currentTab], published.version == version { return published.inputs }
     let options = TiebaTypedFeedRowOptions.current(
       closeMenuOptions: ["dislike", "block"],
       imageContextMenu: true,
@@ -305,17 +443,50 @@ extension TiebaForumViewController {
   }
 
   func publish(fresh: Bool) {
-    boardsNeedingLayout.remove(currentTab)
+    let tab = currentTab
+    boardsNeedingLayout.remove(tab)
     let inputs = makeTypedInputs()
-    driver(for: currentTab).publishTypedFeed(fresh: fresh) { inputs }
+    publishedRows[tab] = (rowVersionString(), inputs)
+    // 一行都没有时必须换页键：同一页键下还留着上次的页记录，列表会照旧画出那些行。
+    driver(for: tab).publishTypedFeed(
+      fresh: fresh || inputs.isEmpty,
+      onLanded: { [weak self] in self?.landedInputs[tab] = inputs },
+      makeInputs: { inputs }
+    )
     // 行集合变了（新数据、屏蔽/不感兴趣、过滤设置、字号……）：提示层跟着重算。
-    refreshBoardState(currentTab)
+    refreshBoardState(tab)
   }
 
-  /// 点击/菜单/预热路径的强类型读取口：命中发布期写好的缓存直接复用。
+  /// 屏蔽、过滤条件、显示设置或别的板块带来的置顶帖变了，当前板块就重新发布；算出来的行
+  /// 其实没变时只记下新版本，不重排。
+  func republishIfStale() {
+    guard pagingBuilt else { return }
+    let tab = currentTab
+    if boardsNeedingLayout.contains(tab) {
+      publish(fresh: true)
+      return
+    }
+    guard let published = publishedRows[tab] else { return }
+    let version = rowVersionString()
+    guard published.version != version else { return }
+    let inputs = makeTypedInputs()
+    if inputs == published.inputs {
+      publishedRows[tab] = (version, inputs)
+    } else {
+      publish(fresh: false)
+    }
+  }
+
+  /// 字号、内容对齐这类设置会改变每一行的高度：当前板块马上重排，其余板块切回时再排。
+  func republishAfterLayoutChange() {
+    guard pagingBuilt else { return }
+    boardsNeedingLayout.formUnion(loadedBoards)
+    publish(fresh: true)
+  }
+
+  /// 点击/菜单/看图/预热路径的读取口：当前板块屏幕上正显示的那份行。
   func cachedInputs() -> [TiebaTypedFeedRowInput] {
-    if let rowCache, rowCache.version == rowVersionString() { return rowCache.inputs }
-    return makeTypedInputs()
+    landedInputs[currentTab] ?? []
   }
 
   // MARK: - 列表头

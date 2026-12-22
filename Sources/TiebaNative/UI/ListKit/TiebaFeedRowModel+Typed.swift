@@ -441,3 +441,20 @@ extension TiebaFeedRowModel {
     )
   }
 }
+
+// MARK: - 偏好签名
+
+extension TiebaTypedFeedRowOptions {
+  /// 会改变卡片排版的偏好键。常驻列表页观察这一组，再拿 layoutSignature 判断要不要重发。
+  static let layoutPreferenceKeys: [String] = [
+    "hideMedia", "showIpLocation", "showBothUsername", "timestampStyle", "imageGridLayout",
+    "cardContentFlush", "searchCardTwoLine", TiebaListAppearance.key,
+    TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+  ]
+
+  /// 排版相关偏好拼成的签名：与上次发布的不同，才值得整页重测。
+  var layoutSignature: String {
+    "\(fontScale)#\(hideMedia)#\(showIpLocation)#\(showBothUsername)#\(timestampStyle)"
+      + "#\(imageGridLayout)#\(alignsContent)#\(searchTwoLine)#\(TiebaListAppearance.generation)"
+  }
+}
