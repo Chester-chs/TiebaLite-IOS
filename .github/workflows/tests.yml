@@ -17,6 +17,14 @@ on:
       - '.bazelrc'
   pull_request:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: '构建机器（Intel 排队最稳；Apple 芯片用 macos-26）'
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -24,7 +32,8 @@ permissions:
 jobs:
   test:
     name: Core logic tests
-    runs-on: macos-26
+    # Apple 芯片的公用机器经常领不到，排满时限后任务直接取消，测试等于没跑。
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     concurrency:
       group: core-tests-${{ github.ref }}
@@ -44,9 +53,9 @@ jobs:
           path: |
             ~/.bazel_cache/disk
             ~/.bazel_cache/repository
-          key: bazel-tests-${{ runner.os }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc', '.bazelversion', 'BUILD.bazel', '**/BUILD.bazel') }}
+          key: bazel-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc', '.bazelversion', 'BUILD.bazel', '**/BUILD.bazel') }}
           restore-keys: |
-            bazel-tests-${{ runner.os }}-
+            bazel-tests-${{ runner.os }}-${{ runner.arch }}-
 
       # 与 build-ipa.yml 同理：缓存目录要写进 .bazelrc.user（.bazelrc 用 try-import 引入）才会生效。
       - name: Enable Bazel disk/repository cache
@@ -58,5 +67,8 @@ jobs:
 
       - name: Run core logic tests
         run: |
-          brew install bazelisk
+          # 运行机自带 bazelisk 就直接用，Intel 上重装要现场从源码编 go（同 selftest.yml）。
+          if ! command -v bazel >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install bazelisk
+          fi
           sh Tests/run-tests.sh --test_output=errors
