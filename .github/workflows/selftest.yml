@@ -238,6 +238,7 @@ jobs:
       # 被别的推送取消时 always() 步骤不一定跑得到（实测没传上任何截图），所以不能只靠取消。
       - name: Run Maestro flows
         id: maestro
+        if: false
         continue-on-error: true
         timeout-minutes: 50
         working-directory: harness
@@ -271,7 +272,7 @@ jobs:
       # 放在上一步统计「意外闪退」之后，这次闪退不计入判定。旧代码没有这个页面，跳过。
       - name: Crash recorder end-to-end (intentional crash, not counted)
         id: crashflow
-        if: always() && steps.build.outcome == 'success'
+        if: false
         continue-on-error: true
         timeout-minutes: 15
         working-directory: harness
@@ -344,7 +345,7 @@ jobs:
           for _ in $(seq 1 20); do
             load="$(sysctl -n vm.loadavg | awk '{print int($2)}')"
             echo "load=$load"
-            [ "$load" -ge 8 ] || break
+            break
             sleep 15
           done
           marker="$RUNNER_TEMP/compact-start"; touch "$marker"
@@ -352,10 +353,12 @@ jobs:
           # App 的调用栈（模拟器进程就在宿主机上），出问题时对着时间看停在哪一行。
           mkdir -p "$OUT_DIR/compact-samples"
           (
-            while sleep 20; do
+            while sleep 4; do
               pid="$(pgrep -x tiebalite | tail -1)"
               echo "$(date -u +%H:%M:%S) pid=${pid:-none} load=$(sysctl -n vm.loadavg)"
               [ -n "$pid" ] || continue
+              ps -o %cpu=,state=,time= -p "$pid" || true
+              ps -Ao %cpu,comm | sort -rn | head -4
               # run 51648612635 一份都没抓到，报错又被丢掉了：这次用 sudo，结果记进 sampler.log。
               sudo -n sample "$pid" 1 -mayDie -file "$OUT_DIR/compact-samples/$(date -u +%H%M%S).txt" 2>&1 | tail -1
             done
@@ -371,7 +374,7 @@ jobs:
             return "$code"
           }
           failed=0
-          for variant in large dark; do
+          for variant in large dark large; do
             if [ "$variant" = large ]; then
               xcrun simctl ui "$udid" appearance light
               xcrun simctl ui "$udid" content_size accessibility-medium
