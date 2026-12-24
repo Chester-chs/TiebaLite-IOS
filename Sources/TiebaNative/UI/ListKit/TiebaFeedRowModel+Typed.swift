@@ -276,7 +276,7 @@ extension TiebaFeedRowModel {
     let isLiked = item.hasAgree
 
     let menuOptions = options.closeMenuOptions.filter {
-      ["dislike", "block", "block-forum", "copy-title"].contains($0)
+      ["dislike", "block", "block-forum", "copy-title", "uncollect", "delete-history"].contains($0)
     }
 
     // ── 置顶横幅 ──
@@ -375,6 +375,7 @@ extension TiebaFeedRowModel {
       pageKey: pageKey,
       index: index,
       threadId: item.threadId,
+      rowFingerprint: input.rowFingerprint,
       containerWidth: geometry.containerWidth,
       bodyColumnWidth: textWidth,
       fontScale: fontScale,
@@ -449,12 +450,13 @@ extension TiebaTypedFeedRowOptions {
   static let layoutPreferenceKeys: [String] = [
     "hideMedia", "showIpLocation", "showBothUsername", "timestampStyle", "imageGridLayout",
     "cardContentFlush", "searchCardTwoLine", TiebaListAppearance.key,
-    TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+    TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
   ]
 
   /// 排版相关偏好拼成的签名：与上次发布的不同，才值得整页重测。
   var layoutSignature: String {
     "\(fontScale)#\(hideMedia)#\(showIpLocation)#\(showBothUsername)#\(timestampStyle)"
       + "#\(imageGridLayout)#\(alignsContent)#\(searchTwoLine)#\(TiebaListAppearance.generation)"
+      + "#\(TiebaTypography.snapshot().uiScale)"
   }
 }

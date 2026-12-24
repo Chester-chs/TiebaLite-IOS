@@ -23,20 +23,34 @@ public nonisolated final class TiebaKindRowPage: @unchecked Sendable {
   let simpleIndices: [Int]
   /// post 行在 TiebaPostRowMetrics 页里的下标（同上，= 页内位置）。
   let postIndices: [Int]
+  /// 信息流行、通用行的行源，按族内下标排（帖子行的数据在帖子页手里，这里为空）。
+  /// 行缓存有预算，长列表滑回开头时测好的行可能已被挤掉，列表凭它当场补测。
+  let feedInputs: [TiebaTypedFeedRowInput]
+  let simpleInputs: [TiebaTypedSimpleRow]
+  /// 每行是谁（与行序一致）：内容变了也不换，列表据此在原来的格子上重配。帖子页没有，为空。
+  let rowIdentities: [TiebaRowDiff.Entry.Identity]
   /// 页内下标 → 该行在自己族页里的下标。
   private let subIndices: [Int]
 
-  init(pageKey: String, kinds: [TiebaKindRowKind]) {
+  init(
+    pageKey: String,
+    kinds: [TiebaKindRowKind],
+    feedInputs: [TiebaTypedFeedRowInput] = [],
+    simpleInputs: [TiebaTypedSimpleRow] = [],
+    rowIdentities: [TiebaRowDiff.Entry.Identity] = []
+  ) {
     self.pageKey = pageKey
     self.kinds = kinds
+    self.feedInputs = feedInputs
+    self.simpleInputs = simpleInputs
+    self.rowIdentities = rowIdentities
     // 各族的"子集页内下标"按出现顺序递增：第 i 行是某族的第 n 行 → 该族页里
     // 下标 n（子集保序推给度量实现，各族各自 0…count-1 连续）。
     var subIndices: [Int] = []
     subIndices.reserveCapacity(kinds.count)
     var counters: [TiebaKindRowKind: Int] = [:]
     // 三族的"族内下标 → 页内下标"反向表。各族度量页 = **按页序切片的行子集**
-    //（TiebaKindRowPages.prepareTypedFeedBlocking / prepareTypedRowsBlocking 用
-    // feedIndices/simpleIndices 去 inputs 里切片），
+    //（TiebaKindRowPages.measure 用 feedIndices/simpleIndices 去整页身份里切片），
     // 所以这里必须是"这一族的行各自的页内位置"，不能写成 Array(0..<count)。
     // 改前症状（2026-10-06 用户报「浏览记录不同记录之间大片空白、错位严重」，真机口径）：
     // 浏览记录页 = 1 个分组标题（simple）+ N 张卡片（feed），feedIndices 被算成
@@ -75,6 +89,20 @@ public nonisolated final class TiebaKindRowPage: @unchecked Sendable {
   public func subIndex(at index: Int) -> Int? {
     guard index >= 0, index < subIndices.count else { return nil }
     return subIndices[index]
+  }
+
+  /// 页内第 index 行的信息流行源（不是信息流行、或这一页没带行源 → nil）。
+  func feedInput(at index: Int) -> TiebaTypedFeedRowInput? {
+    guard kind(at: index) == .feed, let sub = subIndex(at: index),
+          feedInputs.indices.contains(sub) else { return nil }
+    return feedInputs[sub]
+  }
+
+  /// 页内第 index 行的通用行源（同上）。
+  func simpleInput(at index: Int) -> TiebaTypedSimpleRow? {
+    guard kind(at: index) == .simple, let sub = subIndex(at: index),
+          simpleInputs.indices.contains(sub) else { return nil }
+    return simpleInputs[sub]
   }
 }
 
@@ -152,15 +180,18 @@ public nonisolated struct TiebaRowCacheKey: Hashable, Sendable {
 ///
 /// 值只在 lock 内读写；@unchecked Sendable（供后台测量队列调用）。
 public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked Sendable {
-  /// 行预算（不是页预算）：与旧整页 LRU(8) 同量级（8 页 × 每页行数），内容去重后覆盖的
-  /// 实际屏数只会更多。
+  /// 行预算（不是页预算）：内容去重后，几屏长列表来回切都还在。
   private let maxRows: Int
+  /// 当前上限。一页比预算还长时放宽到整页（见 fill）：否则这一页永远留不全，
+  /// 滑回开头是空白，每次翻页、点赞又要整表重测。
+  private var limit: Int
   private let lock = NSLock()
   private var rows: [Key: (value: Value, order: UInt64)] = [:]
   private var orderSeed: UInt64 = 0
 
   public init(maxRows: Int) {
     self.maxRows = max(1, maxRows)
+    limit = self.maxRows
   }
 
   /// 命中并**刷新时效**（read-touch）：正在被列表读的行因此不会被别的屏挤掉。
@@ -183,36 +214,49 @@ public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked S
     lock.withLock {
       orderSeed &+= 1
       rows[key] = (value, orderSeed)
-      guard rows.count > maxRows else { return }
-      var overflow = rows.count - maxRows
-      // [R21-5] 原实现每次 insert 都做一次 O(n log n) 全表排序（还要分配等长数组），
-      // 只为删 1 行 —— 缓存满后每测一行付一次 512 元素排序。改成逐次 O(n) 找最小 order：
-      // 溢出量通常就是 1，总代价 O(n) 且零额外分配。
-      while overflow > 0, let oldest = rows.min(by: { $0.value.order < $1.value.order })?.key {
-        rows.removeValue(forKey: oldest)
-        overflow -= 1
-      }
+      trim()
     }
   }
 
-  /// 逐行取用：**内容键命中就复用**（跨页复用也走这条），未命中才 make 现测并写入。
-  /// keys 与 inputs 不等长时全部现测且不写缓存（防御性：宁可多测一次，也不能把 A 行的
-  /// 测量贴到 B 行上）。
-  func resolve<Input>(_ inputs: [Input], keys: [Key], make: (Input) -> Value) -> [Value] {
-    guard keys.count == inputs.count else { return inputs.map(make) }
-    var result: [Value] = []
-    result.reserveCapacity(inputs.count)
-    for (index, input) in inputs.enumerated() {
-      let key = keys[index]
-      if let cached = value(forKey: key) {
-        result.append(cached)
-        continue
+  /// 整页补齐：**内容键命中就复用**（跨页复用也走这条，只刷新时效），缺的按下标 make 现测。
+  /// 测量很慢，在锁外做。整页写完才淘汰：边测边淘汰的话，比预算还长的一页会把自己
+  /// 刚测好的开头挤掉。
+  func fill(_ keys: [Key], make: (Int) -> Value) {
+    guard !keys.isEmpty else { return }
+    let missing: [Int] = lock.withLock {
+      keys.indices.filter { index in
+        guard let entry = rows[keys[index]] else { return true }
+        orderSeed &+= 1
+        rows[keys[index]] = (entry.value, orderSeed)
+        return false
       }
-      let value = make(input)
-      insert(value, forKey: key)
-      result.append(value)
     }
-    return result
+    for index in missing {
+      let value = make(index)
+      lock.withLock {
+        orderSeed &+= 1
+        rows[keys[index]] = (value, orderSeed)
+      }
+    }
+    lock.withLock {
+      limit = max(maxRows, keys.count)
+      trim()
+    }
+  }
+
+  /// 淘汰最久未用的行到上限以内（调用方已持锁）。
+  private func trim() {
+    let overflow = rows.count - limit
+    guard overflow > 0 else { return }
+    // [R21-5] 逐行写入时溢出量就是 1：O(n) 找最小 order，不做整表排序。
+    if overflow == 1 {
+      if let oldest = rows.min(by: { $0.value.order < $1.value.order })?.key {
+        rows.removeValue(forKey: oldest)
+      }
+      return
+    }
+    let cutoff = rows.values.map { $0.order }.sorted()[overflow - 1]
+    rows = rows.filter { $0.value.order > cutoff }
   }
 
   var count: Int { lock.withLock { rows.count } }
@@ -302,6 +346,15 @@ public nonisolated final class TiebaPageStore<Key: Hashable, Value>: @unchecked 
 
 // MARK: - 页记录缓存 + 两族测量路由
 
+/// 一次后台整页测量的结果：测好的行已在行缓存里，页记录与页索引还没有装入（见
+/// TiebaKindRowPages.install）。
+nonisolated struct TiebaMeasuredRowPage: Sendable {
+  let page: TiebaKindRowPage
+  let width: CGFloat
+  let feedKeys: [TiebaRowCacheKey]
+  let simpleKeys: [TiebaRowCacheKey]
+}
+
 public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
   public static let shared = TiebaKindRowPages()
 
@@ -321,68 +374,84 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
 
   // MARK: - 公共契约
 
-  /// 原生页面直接推入整页行种类（帖子页：post 行；数据由 TiebaPostRowMetrics
-  /// 在调用前自行 prepare，本方法只发布页记录）。
-  /// 强类型信息流整页后台测量与发布（零 [String: Any] 包装）。
-  public func prepareTypedFeedBlocking(
+  /// 强类型信息流整页后台测量（零 [String: Any] 包装）。
+  func measureTypedFeed(
     pageKey: String,
     inputs: [TiebaTypedFeedRowInput],
     containerWidth: CGFloat,
     identities: [TiebaRowDiff.Entry.Identity]
-  ) {
-    guard !pageKey.isEmpty, !inputs.isEmpty, containerWidth > 0 else { return }
-    TiebaRowMetrics.shared.prepareTypedFeedRowsBlocking(
-      pageKey: pageKey,
-      inputs: inputs,
+  ) -> TiebaMeasuredRowPage {
+    measure(
+      TiebaKindRowPage(
+        pageKey: pageKey,
+        kinds: Array(repeating: .feed, count: inputs.count),
+        feedInputs: inputs,
+        rowIdentities: TiebaRowDiff.identities(for: inputs.map(\.rowFingerprint))
+      ),
       containerWidth: containerWidth,
       identities: identities
     )
-    publish(TiebaKindRowPage(pageKey: pageKey, kinds: Array(repeating: .feed, count: inputs.count)))
   }
 
-  /// 纯强类型混合行族（.feed + .simple）整页后台测量与发布（零 [String: Any]）。
-  public func prepareTypedRowsBlocking(
+  /// 纯强类型混合行族（.feed + .simple）整页后台测量（零 [String: Any]）。
+  func measureTypedRows(
     pageKey: String,
     rows: [TiebaTypedKindRow],
     containerWidth: CGFloat,
     identities: [TiebaRowDiff.Entry.Identity]
-  ) {
-    guard !pageKey.isEmpty, containerWidth > 0 else { return }
-    let kinds = rows.map(\.kind)
-    let page = TiebaKindRowPage(pageKey: pageKey, kinds: kinds)
+  ) -> TiebaMeasuredRowPage {
     var feedInputs: [TiebaTypedFeedRowInput] = []
-    var feedIds: [TiebaRowDiff.Entry.Identity] = []
     var simpleInputs: [TiebaTypedSimpleRow] = []
-    var simpleIds: [TiebaRowDiff.Entry.Identity] = []
-    for (idx, row) in rows.enumerated() where idx < identities.count {
+    for row in rows {
       switch row {
-      case .feed(let input):
-        feedInputs.append(input)
-        feedIds.append(identities[idx])
-      case .simple(let simple):
-        simpleInputs.append(simple)
-        simpleIds.append(identities[idx])
+      case .feed(let input): feedInputs.append(input)
+      case .simple(let simple): simpleInputs.append(simple)
       }
     }
-    if !feedInputs.isEmpty {
-      TiebaRowMetrics.shared.prepareTypedFeedRowsBlocking(
+    return measure(
+      TiebaKindRowPage(
         pageKey: pageKey,
-        inputs: feedInputs,
-        containerWidth: containerWidth,
-        identities: feedIds
-      )
-    }
-    if !simpleInputs.isEmpty {
-      TiebaSimpleRowMetrics.shared.prepareTypedRowsBlocking(
-        pageKey: pageKey,
-        rows: simpleInputs,
-        containerWidth: containerWidth,
-        identities: simpleIds
-      )
-    }
-    publish(page)
+        kinds: rows.map(\.kind),
+        feedInputs: feedInputs,
+        simpleInputs: simpleInputs,
+        rowIdentities: TiebaRowDiff.identities(for: rows.map(\.rowFingerprint))
+      ),
+      containerWidth: containerWidth,
+      identities: identities
+    )
   }
 
+  /// 只写按内容取用的行缓存。同一页键可能同时有两次测量在途，谁都不能在后台改共享的页，
+  /// 否则屏上画的是先落地的旧行，页记录却已经换成另一次的新行。
+  private func measure(
+    _ page: TiebaKindRowPage,
+    containerWidth: CGFloat,
+    identities: [TiebaRowDiff.Entry.Identity]
+  ) -> TiebaMeasuredRowPage {
+    let width = TiebaKindRowPages.quantize(containerWidth)
+    let feedKeys = page.feedIndices.map { TiebaRowCacheKey(identity: identities[$0], width: width) }
+    let simpleKeys = page.simpleIndices.map { TiebaRowCacheKey(identity: identities[$0], width: width) }
+    TiebaRowMetrics.shared.measureRows(page.feedInputs, keys: feedKeys, pageKey: page.pageKey)
+    TiebaSimpleRowMetrics.shared.measureRows(page.simpleInputs, keys: simpleKeys, pageKey: page.pageKey)
+    return TiebaMeasuredRowPage(page: page, width: width, feedKeys: feedKeys, simpleKeys: simpleKeys)
+  }
+
+  /// 装入一次测量的页索引与页记录。只由确认「这一次仍然有效」的发布者在主线程调用，紧接着
+  /// setPage：共享的页、屏上的行和宿主的已落地快照因此总是同一批。
+  @MainActor
+  func install(_ measured: TiebaMeasuredRowPage) {
+    let pageKey = measured.page.pageKey
+    if !measured.feedKeys.isEmpty {
+      TiebaRowMetrics.shared.publishIndex(measured.feedKeys, pageKey: pageKey, width: measured.width)
+    }
+    if !measured.simpleKeys.isEmpty {
+      TiebaSimpleRowMetrics.shared.publishIndex(measured.simpleKeys, pageKey: pageKey, width: measured.width)
+    }
+    publish(measured.page)
+  }
+
+  /// 原生页面直接推入整页行种类（帖子页：post 行；数据由 TiebaPostRowMetrics
+  /// 在调用前自行 prepare，本方法只发布页记录）。
   public func publish(pageKey: String, kinds: [TiebaKindRowKind]) {
     guard !pageKey.isEmpty, !kinds.isEmpty else { return }
     publish(TiebaKindRowPage(pageKey: pageKey, kinds: kinds))
@@ -425,7 +494,7 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
 
   /// 页记录对象（**调用方可持有**）：列表把当前页记录挂在实例上，共享存储的整页 LRU
   /// 便挤不掉"正在显示的那一页"的种类/顺序/行数 —— [精简] 与在显页 pin 互为冗余的
-  /// 第二道保险，零成本（页记录很小：每行 kinds + 族内下标）。
+  /// 第二道保险，代价很小（每行 kinds + 族内下标，行源的字符串与宿主的数据共用存储）。
   public func page(pageKey: String) -> TiebaKindRowPage? {
     pages.value(forKey: pageKey)?.page
   }

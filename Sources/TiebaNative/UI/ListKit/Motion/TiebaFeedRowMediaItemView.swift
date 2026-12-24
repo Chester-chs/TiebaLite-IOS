@@ -42,6 +42,8 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 预览加载目标 = 压缩显示档（产品要求：长按菜单预览仍显示压缩图）；
   /// 保存/分享用原图不经这里——动作 payload 由行模型单独取 originURL。
   private var fullURL: URL?
+  /// 弹出长按菜单时的那张图。菜单开着时列表可能重载，这一格会换成别的图。
+  private var menuURL: URL?
   private var pixelWidth: Double = 0
   private var pixelHeight: Double = 0
   private var contextMenuInteraction: UIContextMenuInteraction?
@@ -313,6 +315,7 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
     // 在主线程做一次整格离屏合成，而 imageView.image 与截图像素同源（view 是等比铺满的叶子
     // imageView），直接借用省掉这次渲染；无图时回落 nil，由预览控制器自行按 URL 下载。
     let snapshot = imageView.image
+    menuURL = fullURL
     let previewProvider: UIContextMenuContentPreviewProvider = { [weak self] in
       guard let self else { return nil }
       return TiebaPhotoPreviewViewController(
@@ -328,15 +331,13 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
         title: "保存照片",
         image: UIImage(systemName: "square.and.arrow.down")
       ) { [weak self] _ in
-        guard let self else { return }
-        self.onMenuAction?(self.mediaIndex, "save-image")
+        self?.emitMenuAction("save-image")
       }
       let share = UIAction(
         title: "分享照片",
         image: UIImage(systemName: "square.and.arrow.up")
       ) { [weak self] _ in
-        guard let self else { return }
-        self.onMenuAction?(self.mediaIndex, "share-image")
+        self?.emitMenuAction("share-image")
       }
       return UIMenu(children: [save, share])
     }
@@ -345,6 +346,12 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
       previewProvider: previewProvider,
       actionProvider: actionProvider
     )
+  }
+
+  /// 这一格还是弹菜单时那张图才派发，否则会保存或分享到另一张图。
+  private func emitMenuAction(_ action: String) {
+    guard fullURL == menuURL else { return }
+    onMenuAction?(mediaIndex, action)
   }
 
   /// 升起动画以缩略图格为锚点；格已离开窗口（复用/滚出）时返回 nil——
@@ -406,9 +413,10 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
     willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
     animator: any UIContextMenuInteractionCommitAnimating
   ) {
-    let index = mediaIndex
     animator.addCompletion { [weak self] in
-      self?.onPreviewCommit?(index)
+      // 与保存、分享同一判据：格子已经换了图就不打开。
+      guard let self, self.fullURL == self.menuURL else { return }
+      self.onPreviewCommit?(self.mediaIndex)
     }
   }
 }

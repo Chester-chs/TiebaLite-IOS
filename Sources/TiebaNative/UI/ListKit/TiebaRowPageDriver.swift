@@ -1,17 +1,16 @@
 // TiebaLite — 行页发布驱动（TiebaRowPageDriver）
 //
 // 通用列表页共用的「造行 → 后台整页测量 → 回主线程换页」流程：publish 在主线程
-// 取强类型行，Task.detached 跑 TiebaKindRowPages.prepareTypedFeedBlocking /
-// prepareTypedRowsBlocking，回主后只在 pageKey 仍是本次发布的页时才 setPage——
-// 旧页测量后到不得覆盖新页（唯一竞态修复点）。
+// 取强类型行，Task.detached 跑 TiebaKindRowPages.measureTypedFeed / measureTypedRows，
+// 回主后确认页键、序号、宽度都还是这一次的，才装入共享的页（install）并 setPage——
+// 旧测量后到不得覆盖新页（唯一竞态修复点）。
 //
 // 行的身份 = **内容指纹**（TiebaRowDiff）：判"纯追加"从"逐行 NSDictionary 递归深比较"
 // 换成整数比较（旧行身份由各强类型通道自己缓存，不重算）；变了的时候把**内容身份**
 // （TiebaRowDiff.Entry.identity）交给列表（setPage(pageKey:identities:)）：
 // （原 vendored 上游 tiebaMergeListsStableWithUpdates 已随 Core/TiebaMergeLists.swift 在
-//  2026-12 死代码清理中删除——增量改由 diffable 自己算，不再需要该合并函数。）
-// 列表的 TiebaKindItem 以内容身份为标识，diffable 据此自己算增量，
-// 因此同页重推不再需要"可见行全量重配"。
+//  2026-12 死代码清理中删除——增删由 diffable 自己算，不再需要该合并函数。）
+// 列表比对前后两版内容身份，只重配变了的行，因此同页重推不再需要"可见行全量重配"。
 
 import Foundation
 
@@ -46,7 +45,7 @@ public final class TiebaRowPageDriver {
   #endif
 
   // [收敛] 原 `lastRowDiff: TiebaRowDiff.Change?` 已删除（2026-10-05）：每次 publish 在主线程白算整页差量却无消费方；
-  // 增量更新现由「行内容身份 + diffable」承担（TiebaKindItem.identity）。`TiebaRowDiff.make` / `tailAppend` 作库 API 保留（有 selfCheck 覆盖，插入/删除动画需要 previousIndex 时可直接调用）。
+  // 增量更新现由列表承担（setPage 比对内容身份 + diffable 算增删）。`TiebaRowDiff.make` / `tailAppend` 作库 API 保留（有 selfCheck 覆盖，插入/删除动画需要 previousIndex 时可直接调用）。
 
   /// 当前页键（fresh 发布时 = "\(keyPrefix)-\(pageSeq)"；未发布 = ""）。
   public private(set) var pageKey = ""
@@ -144,7 +143,7 @@ public final class TiebaRowPageDriver {
   /// 驱动仍然独占四件事：页键（含 fresh 换键）、宽度闸门、发布序号、回主双守卫。
   ///
   /// 与强类型 feed / simple 通道的分工：那条路由驱动自己调
-  /// `TiebaKindRowPages.prepareTypedFeedBlocking` / `prepareTypedRowsBlocking` 测量；
+  /// `TiebaKindRowPages.measureTypedFeed` / `measureTypedRows` 测量；
   /// 这条路宿主自己测（`TiebaPostRowMetrics.prepare`），驱动只保证"哪一次的结果算数"。
   ///
   /// - Parameter appendOnly: 本次是否「旧行逐行未变、只是尾部追加」。fresh 且**非**追加才换
@@ -292,8 +291,8 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
-        TiebaKindRowPages.shared.prepareTypedFeedBlocking(
+      let measured = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaKindRowPages.shared.measureTypedFeed(
           pageKey: key,
           inputs: inputs,
           containerWidth: width,
@@ -301,11 +300,14 @@ public final class TiebaRowPageDriver {
         )
       }.value
       guard self.pageKey == key, seq > self.landedSeq else { return }
+      // 测量期间宽度变了，updateWidth 已按新宽度重推，由那一次落地（与 runPrepared 同款）。
+      guard self.lastWidth == width else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
       self.lastTypedIdentities = identities
+      TiebaKindRowPages.shared.install(measured)
       self.list.setPage(pageKey: key, identities: identities)
       onLanded?()
     }
@@ -356,8 +358,8 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
-        TiebaKindRowPages.shared.prepareTypedRowsBlocking(
+      let measured = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaKindRowPages.shared.measureTypedRows(
           pageKey: key,
           rows: rows,
           containerWidth: width,
@@ -365,11 +367,14 @@ public final class TiebaRowPageDriver {
         )
       }.value
       guard self.pageKey == key, seq > self.landedSeq else { return }
+      // 测量期间宽度变了，updateWidth 已按新宽度重推，由那一次落地（与 runPrepared 同款）。
+      guard self.lastWidth == width else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
       self.lastTypedIdentities = identities
+      TiebaKindRowPages.shared.install(measured)
       self.list.setPage(pageKey: key, identities: identities)
       onLanded?()
     }

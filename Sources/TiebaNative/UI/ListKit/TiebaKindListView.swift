@@ -183,16 +183,15 @@ public final class TiebaKindListContentView: UIView {
   /// 换页键 = 整页更换：reload 快照（identifier 全变，diff 无意义）；同页仅行数
   /// 变化走 diff 保滚动位。
   /// - Parameter identities: 每行的**内容身份**（`TiebaRowDiff.Entry.Identity`，与 `pageKey` 同序）。
-  ///   传空数组 = 该页没有内容身份（帖子页等"整页重发"的路径）→ 退化为位置身份，
-  ///   行为与改动前完全一致。信息流行由 `TiebaRowPageDriver` 传入真实身份，
-  ///   从而让 diffable 按内容增量更新，而不是全量重配可见行。
+  ///   传空数组 = 该页没有内容身份 → 退化为位置身份，同页重推时整页重配。
+  ///   传了就只动内容变了的行：信息流行在原来的格子上重配，其余行由 diffable 换掉那一格。
   /// 当前页的**页记录对象**（种类 + 族内下标 + 行数），由本列表自己持有。
   ///
   /// [精简] 新增：页记录原来只存在共享存储（TiebaKindRowPages，整页 LRU(8)）里，
   /// 别的屏（典型是帖子页每加载一页就 publish 一条）插几页就会把「用户正在看的这一页」
   /// 挤掉 —— 行种类退化成 .simple、行数查成 0，于是走缺页自愈重推。列表自持之后，
   /// 共享存储的时效不再决定本列表能不能画（这是 pin 之外零成本的第二道保险）：
-  /// 页记录很小（每行 kinds + 三个族内下标），每屏一份。
+  /// 页记录很小（每行 kinds + 三个族内下标，行源的字符串与宿主的数据共用存储），每屏一份。
   /// `setPage` 时取一次；发布晚到（记录还没落地）时为 nil，由 reapplyPageIfNeeded 补取。
   var currentPage: TiebaKindRowPage?
 
@@ -201,6 +200,12 @@ public final class TiebaKindListContentView: UIView {
   /// [采用] 必须缓存：`reapplyPageIfNeeded()`（几何变化后的补失效）也要重发同一份身份，
   /// 否则那条路径会悄悄退回位置身份 —— 内容更新就又会走"全量重配"，把本改动的好处吃掉一半。
   var currentIdentities: [TiebaRowDiff.Entry.Identity] = []
+
+  /// 屏上快照里每行的行身份（见 TiebaKindItem）：同页重推时与新一版对照，找出还在、但内容变了的行。
+  var rowIdentities: [TiebaRowDiff.Entry.Identity] = []
+
+  /// 有行没取到内容、已请宿主重推：下一次同页落地要把在屏行重配一遍（见 setPage）。
+  var needsRowRefill = false
 
   /// 上次让可见行按当前宽度重配时用的**行宽**（量化值）—— N2 的"宽度代次"。
   /// 行字典里没有容器宽度，换宽后整行指纹逐行不变，只能靠它把"宽度变了"和"内容没变"区分开。
@@ -413,13 +418,7 @@ public final class TiebaKindListContentView: UIView {
         self.handleTap(at: path, point: point)
       }
       cell.applyPalette(self.palette)
-      let model = self.simpleModel(at: item.index)
-      // [精简] 模型按**内容身份**优先取（见 simpleModel）：本页的度量页索引被整页淘汰
-      // 也照样命中同一份测量 —— 走到这里的 nil 只剩「内容真的没测」，那才是重推能救的。
-      if model == nil, !self.pageKey.isEmpty {
-        self.notifyPageDataMissing()
-      }
-      cell.apply(model: model)
+      cell.apply(model: self.displaySimpleModel(at: item.index))
       if self.canPlayEntranceAnimation {
         cell.playEntrance(index: item.index)
       }
@@ -452,7 +451,7 @@ public final class TiebaKindListContentView: UIView {
       // [精简] 族内下标改从**自持页记录**取（subIndex(at:)）：共享存储的页记录被整页淘汰
       // 不再让这里退化成「取不到下标 → 空行 + 重推」。
       if let sub = self.subIndex(at: item.index) {
-        let resolved = self.feedModel(at: item.index)
+        let resolved = self.displayFeedModel(at: item.index)
         if !cell.apply(pageKey: item.pageKey, index: sub, preloadedModel: resolved) {
           self.notifyPageDataMissing()
         }

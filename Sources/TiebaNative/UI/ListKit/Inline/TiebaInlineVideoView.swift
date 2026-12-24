@@ -307,6 +307,11 @@ final class TiebaInlineVideoView: UIView {
     player?.pause()
     isPlaying = false
     teardownPlayer()
+    // 播放器已经拆掉，封面和播放键要放回来，不然只剩一块空底。
+    posterView.alpha = 1
+    posterView.isHidden = false
+    playIcon.isHidden = false
+    badgeView.isHidden = false
   }
 
   private func resumeIfNeeded() {

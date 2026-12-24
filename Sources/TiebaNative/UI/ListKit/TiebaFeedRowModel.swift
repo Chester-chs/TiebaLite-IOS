@@ -6,7 +6,7 @@
 /// 行内一张图片（绘制 + 长按菜单的输入）。
 import UIKit
 
-public nonisolated struct TiebaFeedRowMedia: Sendable {
+public nonisolated struct TiebaFeedRowMedia: Equatable, Sendable {
   /// 卡片显示档（服务端 big_pic，对 GIF 即 g=0 静态压缩档——CDN 的 sign 绑定
   /// 变换段，客户端改写一律被打回占位图，见 TiebaNuke「GIF 三档」注），已升级 https。
   public let url: URL?
@@ -45,6 +45,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   /// 帖子 id（上层下发）：行复用时区分"同一帖重配"与"换了另一帖"——计数跳动
   /// 只在同一帖的计数变化时播（对齐旧实现的组件复用语义）。
   public let threadId: String
+  /// 这一行是谁（见 TiebaTypedFeedRowInput.rowFingerprint）：行视图据此区分"同一行换了内容"
+  /// 与"换了另一行"。浏览历史里的「吧」记录没有帖子 id，靠它也能分清。
+  public let rowFingerprint: UInt64
   /// 测量所用容器宽度（= 上层给行的显式宽度）。
   public let containerWidth: CGFloat
   /// 正文/媒体列的实际可用宽度（flush 档 = 整内容宽度，旧排版 = 头像右侧文本列宽）。
@@ -136,8 +139,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let bannerText: String
 
   // ── 交互开关（上层下发，原生不猜业务场景）──
-  /// 右上角「更多」菜单项（屏蔽/举报）：旧实现 closeMenuOptions 的取值子集
-  /// （dislike / block / copy-title）。空数组 = 该行不绘制菜单钮（与
+  /// 右上角「更多」菜单项：旧实现 closeMenuOptions 的取值子集（dislike / block /
+  /// block-forum / copy-title / uncollect / delete-history）。空数组 = 该行不绘制菜单钮（与
   /// 旧实现未传 onMenuAction 时一致）；缺 key 同样为空。
   public let menuOptions: [String]
   /// 图片长按菜单（旧实现 imageContextMenu）：保存照片 / 分享照片。
@@ -163,6 +166,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     pageKey: String,
     index: Int,
     threadId: String,
+    rowFingerprint: UInt64,
     containerWidth: CGFloat,
     bodyColumnWidth: CGFloat,
     fontScale: CGFloat,
@@ -223,6 +227,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.pageKey = pageKey
     self.index = index
     self.threadId = threadId
+    self.rowFingerprint = rowFingerprint
     self.containerWidth = containerWidth
     self.bodyColumnWidth = bodyColumnWidth
     self.fontScale = fontScale

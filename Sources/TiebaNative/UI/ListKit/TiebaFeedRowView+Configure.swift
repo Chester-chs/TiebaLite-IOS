@@ -11,10 +11,6 @@ extension TiebaFeedRowView {
   }
 
   func loadModel(pageKey: String, index: Int, preloadedModel: TiebaFeedRowModel? = nil) {
-    // 先取旧身份再复位：同一行重配（点赞/展开/主题重刷）必须保留在途图片与
-    // 图片带位置，只有换行才整体复位（resetContent 会清掉 configuredIdentity，
-    // 放在复位后比较会恒不相等 → 图片每次计数变化都取消重发）。
-    var sameRow = configuredIdentity != nil && configuredIdentity == identityKey
     guard let fetched = preloadedModel ?? TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: index) else {
       // 页还没测完（或宽度刚变被清掉）：保持空白；列表拿到高度后会重新 apply。
       resetContent()
@@ -23,13 +19,9 @@ extension TiebaFeedRowView {
       setNeedsLayout()
       return
     }
-    // 页面外观、正文缩进或容器宽度变化都会改变图片的目标尺寸或圆角。
-    if sameRow, model?.containerWidth != fetched.containerWidth
-      || model?.bodyColumnWidth != fetched.bodyColumnWidth
-      || model?.geometry.surface != fetched.geometry.surface {
-      sameRow = false
-    }
-    if sameRow {
+    // 同一行重配（点赞/展开/时间变了/主题重刷）必须保留在途图片与图片带位置，
+    // 只有换行才整体复位。
+    if isSameRow(as: fetched) {
       // 行字典逐字未变的行复用同一模型实例：没有任何内容需要重配（点赞/展开只
       // 影响被点的那一行，其余可见行不该跟着重贴文案）。
       guard model !== fetched else { return }
@@ -40,6 +32,26 @@ extension TiebaFeedRowView {
     model = fetched
     configure(with: fetched)
     setNeedsLayout()
+  }
+
+  /// 画的还是这一行，而且图片一张没换。图源、图片尺寸或圆角变了就当换行：同一行重配不会重新
+  /// 取图，而历史和收藏页是先出行、后补头像和配图的。
+  private func isSameRow(as fetched: TiebaFeedRowModel) -> Bool {
+    guard let model, configuredIdentity != nil, configuredIdentity == makeIdentityKey(for: fetched),
+          model.containerWidth == fetched.containerWidth,
+          model.bodyColumnWidth == fetched.bodyColumnWidth,
+          model.geometry.surface == fetched.geometry.surface,
+          model.isTopBanner == fetched.isTopBanner,
+          model.avatarURL == fetched.avatarURL,
+          model.showsForumChip == fetched.showsForumChip,
+          model.forumAvatarURL == fetched.forumAvatarURL
+    else { return false }
+    return model.showsMedia == fetched.showsMedia
+      && model.mediaIsGrid == fetched.mediaIsGrid
+      && model.mediaIsStrip == fetched.mediaIsStrip
+      && model.videoPosterURL == fetched.videoPosterURL
+      && model.singleMediaHeight == fetched.singleMediaHeight
+      && model.media == fetched.media
   }
 
   /// 复用/换行复位：取消在途图片、清空全部文本与图片、横滑带归零。
@@ -250,10 +262,14 @@ extension TiebaFeedRowView {
     updateAccessibilityElements()
   }
 
-  /// (pageKey, index) 字符串键：区分"换行"与"同行重配（点赞/展开/主题重刷）"。
+  /// 页键 # 行身份：区分"换行"与"同行重配（点赞/展开/主题重刷）"。
+  /// 不用行号：前面增删过行时格子只移动、不重配，行号会过期。
   var identityKey: String? {
-    guard !pageKey.isEmpty, rowIndex >= 0 else { return nil }
-    return "\(pageKey)#\(rowIndex)"
+    model.flatMap { makeIdentityKey(for: $0) }
+  }
+
+  private func makeIdentityKey(for model: TiebaFeedRowModel) -> String? {
+    pageKey.isEmpty ? nil : "\(pageKey)#\(model.rowFingerprint)"
   }
 
   /// 同一行重配：在途图片与图片带滚动位置都保留，只重贴文案与计数。

@@ -360,16 +360,21 @@ final class TiebaAudioPillView: UIView {
         let temp = FileManager.default.temporaryDirectory
           .appendingPathComponent("tieba-audio-\(UUID().uuidString).mp3")
         try data.write(to: temp, options: .atomic)
-        guard let presenter = TiebaViewHosts.viewController(for: self) else { return }
-        TiebaShareSheet.present(
-          fileURL: temp,
+        let file = TiebaShareTemporaryFile(temp)
+        if let presenter = TiebaViewHosts.viewController(for: self), TiebaShareSheet.present(
+          fileURL: file.url,
           dialogTitle: "保存音频",
           from: presenter,
-          sourceRect: convert(bounds, to: presenter.view)
-        )
+          sourceRect: convert(bounds, to: presenter.view),
+          completion: file.remove
+        ) { return }
+        // 面板没弹出来，completion 不会再来，文件在这里删。
+        file.remove()
+        TiebaShareSheet.showUnavailable()
       }
       catch {
         TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: "音频下载失败，请稍后重试", style: .error)
       }
     }
   }

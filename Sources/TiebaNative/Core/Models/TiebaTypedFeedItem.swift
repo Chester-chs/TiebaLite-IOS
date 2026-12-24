@@ -480,6 +480,23 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     return h
   }
 
+  /// 这一行是谁（帖子 id）。点赞、展开、「5 分钟前」变「6 分钟前」只换内容、不换它，
+  /// 列表据此在原来的格子上重配。没有 id 的行退回内容指纹。
+  public var rowFingerprint: UInt64 {
+    guard !item.id.isEmpty || !item.threadId.isEmpty else { return stableFingerprint }
+    var h: UInt64 = 0xcbf29ce484222325
+    @inline(__always) func mix(_ value: UInt64) {
+      h ^= value
+      h &*= 0x100000001b3
+    }
+    mix(0x524f574944) // "ROWID"，和内容指纹分开
+    for text in [item.id, item.threadId] {
+      for byte in text.utf8 { mix(UInt64(byte)) }
+      mix(0xff)
+    }
+    return h
+  }
+
   /// 整页强类型内容身份（同指纹按出现序号区分，零 [String: Any] 分配）。
   public static func identities(for inputs: [TiebaTypedFeedRowInput]) -> [TiebaRowDiff.Entry.Identity] {
     var seen: [UInt64: Int] = [:]

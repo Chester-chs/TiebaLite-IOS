@@ -6,22 +6,17 @@ import Nuke
 
 // MARK: - 行标识
 
-/// 行标识 =（页键, **行内容身份**）。
+/// 行标识 =（页键, **这一行是谁**），页内下标 `index` 不参与 Hashable。
 ///
-/// [采用] 身份从"位置"改为"内容"：`identity` = `TiebaRowDiff.Entry.Identity`（内容指纹 +
-/// 同指纹出现序号），**页码 `index` 不参与 Hashable**。
-///
-/// 为什么这是关键：旧标识是 `(pageKey, index)` —— 内容变了标识不变 ⇒ diffable 认为
-/// "什么都没变"，只能靠 `reconfigureSamePageItems()` 把**可见行全部重配**兜底；
-/// 而换页键时会走 `applySnapshotUsingReloadData` 整页重载。
-/// 改成内容身份后：
-///   · 内容变了的行 → 旧身份消失、新身份出现 → diffable 自己算出"删一行 + 插一行"，
-///     **只重建真正变了的那几行**，不再需要全量 reconfigure；
-///   · 整页平移 / 前插不会让所有行标识全变（序号是"第几个同内容行"，与位置无关）
-///     ⇒ 不会误触发整页重载。
+/// 信息流行按帖子认：
+///   · 内容变了（点赞、展开、「5 分钟前」变「6 分钟前」）标识不变 → 列表在原来的格子上重配
+///     （setPage 自己比内容身份找出这几行），横滑图片带、开着的菜单、点赞动画都不断；
+///   · 整页平移 / 前插时其余行的标识不变（序号是"第几个相同的行"，与位置无关）→ 不会误重建。
+/// 通用行和帖子行没有单独的行身份，用内容身份：内容变了 = 旧标识消失、新标识出现，由 diffable
+/// 换掉那一格。
 struct TiebaKindItem: Hashable, Sendable {
   let pageKey: String
-  /// 内容身份（指纹 + 同指纹序号），与位置无关。
+  /// 行身份（指纹 + 同指纹序号），与位置无关。
   let identity: TiebaRowDiff.Entry.Identity
   /// 页内下标：**仅供 cell 取模型用**，不参与身份比较。
   let index: Int

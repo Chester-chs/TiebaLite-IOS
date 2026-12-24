@@ -1,7 +1,7 @@
 // TiebaLite — 信息流行模型 / 高度缓存（TiebaRowMetrics）
 //
-// 唯一形态：原生列表容器（TiebaKindRowPages / TiebaRowPageDriver）在后台线程调
-// prepareTypedFeedRowsBlocking 一次性推整页强类型行并同步测完（返回即可查）；行视图只拿
+// 唯一形态：原生列表容器（TiebaKindRowPages / TiebaRowPageDriver）在后台线程调 measureRows
+// 测完整页强类型行（只写行内容），这一页落地时再由主线程 publishIndex 装入页索引；行视图只拿
 // (pageKey, index) 两个原始 prop 从本缓存同步取模型（与测量同一实例，
 // NSAttributedString 已在测量期构建，绘制期零重建）。
 //
@@ -11,7 +11,7 @@
 //     都不重测；位置不再是内容的一部分。
 //   - **页索引**：键 =（pageKey, 0.5pt 量化宽度）→ 该页每行的内容键（顺序即行序），仍是
 //     整页 LRU + 在显页跳过；只用于位置查询、行数与顺序，不含几何。
-//   - 逐行复用：prepare 时**内容键命中**就复用旧模型（点赞/展开重推整页时只有被点的行
+//   - 逐行复用：整页测量时**内容键命中**就复用旧模型（点赞/展开重推整页时只有被点的行
 //     需要重测富文本与 TextKit；同一行出现在别的页时也不再重测）。
 //   - 行内容指纹：**行身份**用 TiebaRowDiff.Entry.Identity（其序列化必须覆盖全部影响渲染的
 //     字段，改字段集要 version += 1）。模型自己那份 fingerprint 已删
@@ -55,11 +55,9 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   }
 
   /// 行内容存储：键 =（内容身份, 量化宽度）—— 同一行内容在任何页里命中同一份测量。
-  /// 行预算 512 ≈ 旧整页 LRU(8) × 每页 64 行的量级；内容去重后覆盖的实际屏数更多。
-  private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaFeedRowModel>(maxRows: 512)
-
-  /// 强类型信息流行源（零 [String: Any] 路径专用，支持换宽度同步补测）。
-  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedFeedRowInput>(maxRows: 512)
+  /// 行预算 2048：一行 4～8 KB（几段富文本 + 帧计划），全满约 8～16 MB，几个长板块来回切
+  /// 不必重测。单页更长时由 TiebaRowStore.fill 放宽；补测用的行源在页记录里，不另存一份。
+  private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaFeedRowModel>(maxRows: 2048)
 
   /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
   /// [精简] 预算 8 → 32 页：索引不含几何、很轻，而旧预算原本是给"整页模型"定的 ——
@@ -91,29 +89,25 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
 
   // MARK: - 公共契约
 
-  /// 强类型整页后台测量（零 [String: Any] 装箱/拆箱、零字典哈希）。
-  public func prepareTypedFeedRowsBlocking(
-    pageKey: String,
-    inputs: [TiebaTypedFeedRowInput],
-    containerWidth: CGFloat,
-    identities: [TiebaRowDiff.Entry.Identity]? = nil
+  /// 强类型整页后台测量（零 [String: Any] 装箱/拆箱、零字典哈希）：只写行内容，已有的行不重测。
+  /// 页索引等这一页真的落地再装入（publishIndex），后台不碰共享的页。
+  func measureRows(
+    _ inputs: [TiebaTypedFeedRowInput],
+    keys: [TiebaRowCacheKey],
+    pageKey: String
   ) {
-    guard !pageKey.isEmpty, !inputs.isEmpty, containerWidth > 0 else { return }
-    let width = TiebaLayout.quantize(containerWidth)
-    let ids = (identities?.count == inputs.count ? identities : nil)
-      ?? TiebaTypedFeedRowInput.identities(for: inputs)
-    let keys = ids.map { TiebaRowCacheKey(identity: $0, width: width) }
-    for (offset, identity) in ids.enumerated() where offset < inputs.count {
-      typedRaws.insert(inputs[offset], forKey: identity)
-    }
-    _ = rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
+    rows.fill(keys) { index in
       TiebaFeedRowModel(
         pageKey: pageKey,
-        index: pair.offset,
-        typed: pair.element,
-        containerWidth: width
+        index: index,
+        typed: inputs[index],
+        containerWidth: keys[index].width
       )
     }
+  }
+
+  /// 装入页索引（位置 → 内容键）。
+  func publishIndex(_ keys: [TiebaRowCacheKey], pageKey: String, width: CGFloat) {
     pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
   }
 
@@ -157,7 +151,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     return rows.value(forKey: keys[index])
   }
 
-  /// **内容键查询**（列表侧用：TiebaKindItem.identity 就是它）：与 pageKey、与页索引的
+  /// **内容键查询**（列表侧用：currentIdentities）：与 pageKey、与页索引的
   /// 整页淘汰都无关 —— 同一行内容在任何页里都命中同一份测量（同一实例）。命中同时刷新该行
   /// 时效，所以正在被列表逐行读取的内容不会被别的屏挤掉。
   public func feedRow(
@@ -168,13 +162,11 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     return rows.value(forKey: TiebaRowCacheKey(identity: identity, width: width))
   }
 
-  /// **单行同步补测**（强类型源）：内容键里含宽度 ⇒ 换宽度（旋转/分屏/首帧宽度未定）后
-  /// 旧测量不再命中，布局那一趟就会拿不到高度。这里用内容键对应的强类型源按新宽度当场重测，
-  /// 而不是编一个假高度。
-  ///
-  /// - Returns: nil = 这一行确实没有强类型源可重测。调用方应触发缺页重推，
-  ///   **不要**再退回假高度。
-  public func ensureFeedRow(
+  /// **单行同步补测**：内容键里含宽度 ⇒ 换宽度（旋转/分屏/首帧宽度未定）后旧测量不再命中；
+  /// 长列表滑回开头时，旧测量也可能已被行预算挤掉。用页记录里的行源按当前宽度当场重测，
+  /// 不编假高度，也不留空白卡。
+  func ensureFeedRow(
+    _ input: TiebaTypedFeedRowInput,
     identity: TiebaRowDiff.Entry.Identity,
     pageKey: String,
     index: Int,
@@ -184,8 +176,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     guard width > 0 else { return nil }
     let key = TiebaRowCacheKey(identity: identity, width: width)
     if let cached = rows.value(forKey: key) { return cached }
-    guard let typed = typedRaws.value(forKey: identity) else { return nil }
-    let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
+    let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: input, containerWidth: width)
     rows.insert(model, forKey: key)
     return model
   }

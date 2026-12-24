@@ -9,7 +9,7 @@
 // 收进 TiebaRowFamily 的两个方法，阶梯只在 frameHeight 里写一遍。
 //
 // 访问级别：族的实现要查列表的 private 查询（postModel/feedModel/simpleModel/subIndex/
-// contentIdentity/pageRowCount/notifyPageDataMissing），故 TiebaKindListView.swift 末尾
+// pageRowCount/notifyPageDataMissing），故 TiebaKindListView.swift 末尾
 // 留了一层**同义转发**的 rowFamily* 桥——不去放大那些 private 的访问级别。
 
 import CoreGraphics
@@ -68,7 +68,7 @@ enum TiebaRowFamily {
   ///
   /// 三族的差别只是「补测入口 + 位置参数怎么取」：
   ///   · post 走整页键 + 族内下标（TiebaPostRowMetrics.ensureRow）；
-  ///   · feed / simple 走内容身份（TiebaRowMetrics.ensureFeedRow / TiebaSimpleRowMetrics.ensureRow）。
+  ///   · feed / simple 用页记录里的行源（列表的 remeasuredFeedModel / remeasuredSimpleModel）。
   func ensureHeight(
     in list: TiebaKindListContentView, at index: Int, width: CGFloat
   ) -> CGFloat? {
@@ -82,21 +82,9 @@ enum TiebaRowFamily {
       }
       return remeasured.measuredHeight
     case .feed:
-      guard let identity = list.rowFamilyContentIdentity(at: index),
-        let remeasured = TiebaRowMetrics.shared.ensureFeedRow(
-          identity: identity, pageKey: list.pageKey, index: index, containerWidth: width)
-      else {
-        return nil
-      }
-      return remeasured.measuredHeight
+      return list.remeasuredFeedModel(at: index, width: width)?.measuredHeight
     case .simple:
-      guard let identity = list.rowFamilyContentIdentity(at: index),
-        let remeasured = TiebaSimpleRowMetrics.shared.ensureRow(
-          identity: identity, pageKey: list.pageKey, index: index, containerWidth: width)
-      else {
-        return nil
-      }
-      return remeasured.measuredHeight
+      return list.remeasuredSimpleModel(at: index, width: width)?.measuredHeight
     }
   }
 

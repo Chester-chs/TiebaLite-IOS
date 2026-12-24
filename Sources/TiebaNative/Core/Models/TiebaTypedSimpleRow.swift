@@ -306,6 +306,8 @@ public nonisolated struct TiebaTypedSimpleRow: Hashable, Sendable {
     }
     mix(0x53494d504c45) // "SIMPLE" domain tag
     mix(TiebaTypography.textGeneration)
+    // 通用行全用界面字号。它可以单独改，正文字号世代不会跟着变。
+    mix(TiebaTypography.snapshot().uiScale.bitPattern)
     mix(TiebaListAppearance.generation)
     mixStr(variant.rawValue)
     mixStr(a11y)
@@ -358,6 +360,14 @@ public nonisolated enum TiebaTypedKindRow: Hashable, Sendable {
   public var stableFingerprint: UInt64 {
     switch self {
     case .feed(let input): return input.stableFingerprint
+    case .simple(let row): return row.stableFingerprint
+    }
+  }
+
+  /// 这一行是谁：信息流行按帖子认，通用行没有自己的 id，仍按内容认。
+  public var rowFingerprint: UInt64 {
+    switch self {
+    case .feed(let input): return input.rowFingerprint
     case .simple(let row): return row.stableFingerprint
     }
   }

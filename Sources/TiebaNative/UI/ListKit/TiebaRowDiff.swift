@@ -1,9 +1,10 @@
 // TiebaLite — 行身份（TiebaRowDiff）
 //
 // 一行的身份 = **内容指纹**（fingerprint(of:)，与位置无关），不再是它在页里的下标。
-// 两次发布之间「这一行是不是同一行」= 比一次 UInt64：列表据此走 diffable 增量更新
-// （TiebaKindItem.identity），度量缓存（TiebaRowMetrics / TiebaRowStore / 页索引）也按
-// 内容身份键控 —— 同身份 = 同渲染结果，复用安全。
+// 两次发布之间「这一行的内容变没变」= 比一次 UInt64：驱动据此判"纯追加"，列表据此找出要重配
+// 的行，度量缓存（TiebaRowMetrics / TiebaRowStore / 页索引）也按内容身份键控 —— 同身份 =
+// 同渲染结果，复用安全。
+// 快照认行另用一套（TiebaKindRowPage.rowIdentities）：信息流行按帖子认，内容变了还是同一行。
 //
 // 2026-12 死代码清理：原文件的差量引擎（make / tailAppend / Change / Insertion / Update /
 // selfCheck）生产调用点为 0 —— TiebaRowPageDriver.publish 自 2026-10-05 起只保留 isPrefix
@@ -252,6 +253,17 @@ public nonisolated enum TiebaRowDiff {
       result.append(Entry(row: row, fingerprint: fingerprint, duplicateOrdinal: ordinal, index: index))
     }
     return result
+  }
+
+  /// 一页行指纹 → 行身份。相同的指纹按出现顺序编号：diffable 的标识不能重复。
+  static func identities(for fingerprints: [UInt64]) -> [Entry.Identity] {
+    var ordinals: [UInt64: Int] = [:]
+    ordinals.reserveCapacity(fingerprints.count)
+    return fingerprints.map { fingerprint in
+      let ordinal = ordinals[fingerprint, default: 0]
+      ordinals[fingerprint] = ordinal + 1
+      return Entry.Identity(fingerprint: fingerprint, ordinal: ordinal)
+    }
   }
 
   // MARK: - 行前缀判定

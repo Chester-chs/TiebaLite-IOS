@@ -170,7 +170,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   var stripLoadedIndexes: Set<Int> = []
   /// 外观档变化登记（registerForTraitChanges，iOS 17 起；traitCollectionDidChange 已废弃）。
   private var styleRegistration: UITraitChangeRegistration?
-  /// 已配置的 (pageKey#index)：主题重刷走 configure 但不能重置图片带滚动位置。
+  /// 已配置的那一行（见 identityKey）：主题重刷走 configure 但不能重置图片带滚动位置。
   var configuredIdentity: String?
   /// 上次绘制的点赞数/帖子 id：同一帖计数变化时播跳动（旧实现 numPop 的判据）。
   var displayedLikeCount: Double?

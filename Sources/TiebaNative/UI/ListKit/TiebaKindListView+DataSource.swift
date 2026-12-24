@@ -15,6 +15,10 @@ extension TiebaKindListContentView {
     let previousKey = self.pageKey
     let isSamePage = (previousKey == pageKey)
     self.pageKey = pageKey
+    // 上一版有行没取到内容（空白格、系统字号刚变）：这次重推的身份可能一字不变，diffable 看不出
+    // 要重画，得显式把在屏行重配一遍。
+    let refillsRows = isSamePage && needsRowRefill
+    needsRowRefill = false
     // [精简] 自持当前页记录：种类/顺序/行数不再取决于共享存储有没有被别的屏挤掉。
     // 共享存储里没有（发布晚到 / 已被整页 LRU 挤掉）时**同页保留已自持的那份** —— 否则
     // 一次同页重推（setPage 的常见调用形态）就会把自持的页记录又抹掉，等于没自持。
@@ -47,11 +51,24 @@ extension TiebaKindListContentView {
       && identities.count == count
       && previousIdentities.count == previousItemCount
       && Array(identities.prefix(previousItemCount)) == previousIdentities
-    // [采用] 内容身份下，diffable 自己就能算出"哪几行变了"（旧身份消失 + 新身份出现），
-    // 因此同页重推**不再需要 reconfigureSamePageItems() 把可见行全部重配**。
-    // 位置身份（identities 未传，帖子页等整页重发路径）时行为不变，仍走全量重配。
+    // 传了内容身份就知道哪几行变了，只动那几行；没传（或长度对不上）按位置认行，整页重配。
     let useContentIdentity = identities.count == count && count > 0
-    // [P0-5] 同页同行的内容重推（点赞回填 / 单行重发）：diffable 只会重配"变了"的行，
+    let newRows: [TiebaRowDiff.Entry.Identity]
+    if useContentIdentity {
+      let own = currentPage?.rowIdentities ?? []
+      newRows = own.count == count ? own : identities
+    } else {
+      newRows = (0..<count).map { TiebaRowDiff.Entry.Identity(fingerprint: UInt64($0), ordinal: 0) }
+    }
+    let previousRows = rowIdentities
+    rowIdentities = newRows
+    let changedRows = isSamePage && useContentIdentity
+      ? Self.changedRows(
+        newRows, contents: identities, previousRows: previousRows, previousContents: previousIdentities)
+      : []
+    // 前面的行增减或变高变矮时，正在看的那一行要留在原处。纯追加动不到它，不用记。
+    let anchor = isSamePage && !canReuseFrameHeightPrefix ? readingAnchor() : nil
+    // [P0-5] 同页同行的内容重推（点赞回填 / 单行重发）：只有"变了"的行会重配，
     // 几何也只该重算那几行 —— 这是行级失效通道的真实调用点。三个约束：
     //   · 只认「逐位可对齐的内容身份」（identities 与上一版同行数），才能把"变了"定位到行号；
     //   · 变更行数设上限 maxPreciseInvalidationRows：主线程同步补测 N 行的代价一旦超过整表
@@ -72,17 +89,16 @@ extension TiebaKindListContentView {
       frameHeightCache = nil
     }
     if isSamePage, count == itemCount {
-      if useContentIdentity {
-        var samePageSnapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
-        samePageSnapshot.appendSections([0])
-        samePageSnapshot.appendItems((0..<count).map {
-          TiebaKindItem(pageKey: pageKey, identity: identities[$0], index: $0)
-        }, toSection: 0)
-        dataSource.apply(samePageSnapshot, animatingDifferences: false)
-      } else {
+      if newRows != previousRows {
+        dataSource.apply(pageSnapshot(newRows), animatingDifferences: false)
+      }
+      if !useContentIdentity || refillsRows {
         reconfigureSamePageItems()
+      } else {
+        reconfigureItems(at: changedRows)
       }
       if preciseChangedRows.isEmpty {
+        if newRows != previousRows || !changedRows.isEmpty { relayout(keeping: anchor) }
         refreshGeometry()
       } else if remeasureRowsForPreciseInvalidation(at: preciseChangedRows) {
         geometryInvalidations.invalidateAndRebuild(itemsAt: preciseChangedRows)
@@ -105,31 +121,18 @@ extension TiebaKindListContentView {
         entrancePending = true
       }
     }
-    var snapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
-    if count > 0 {
-      snapshot.appendSections([0])
-      // 内容身份优先；缺省（identities 为空或长度不符）退回位置身份 —— 见 setPage 的参数说明。
-      // useContentIdentity 在外层已算好（同一判据，避免两处漂移）。
-      snapshot.appendItems((0..<count).map { index in
-        TiebaKindItem(
-          pageKey: pageKey,
-          identity: useContentIdentity
-            ? identities[index]
-            : TiebaRowDiff.Entry.Identity(fingerprint: UInt64(index), ordinal: 0),
-          index: index
-        )
-      }, toSection: 0)
-    }
     if isSamePage {
-      // 同页重推（切排序/切只看楼主/点赞/回填）：先让 diffable 走完增删，再把整页标成
-      // 重配（内容才是权威，标识不作数），最后失效布局——行高由拉取式布局重取。
-      dataSource.apply(snapshot, animatingDifferences: false)
-      if !useContentIdentity {
+      // 先增删、再重配，分两次：合成一次的话，刚插进来的行会和要重配的行混在同一份差量里。
+      dataSource.apply(pageSnapshot(newRows), animatingDifferences: false)
+      if !useContentIdentity || refillsRows {
         reconfigureSamePageItems()
+      } else {
+        reconfigureItems(at: changedRows)
       }
+      if !canReuseFrameHeightPrefix { relayout(keeping: anchor) }
       refreshGeometry()
     } else {
-      dataSource.applySnapshotUsingReloadData(snapshot)
+      dataSource.applySnapshotUsingReloadData(pageSnapshot(newRows))
       // 换页键 = 整页更换：apply 完只需失效，不再整只换布局对象。
       refreshGeometry()
     }
@@ -177,6 +180,7 @@ extension TiebaKindListContentView {
   ///   ①页记录由本列表自持（currentPage），②行内容是内容键 + 跨页复用，整页淘汰不再
   ///   必然致空白 —— 剩下的触发点都落在「内容真的不在」这一类上（那类只有重推能救）。
   func notifyPageDataMissing() {
+    needsRowRefill = true
     guard onPageDataMissing != nil else { return }
     let now = ProcessInfo.processInfo.systemUptime
     guard pageMissingThrottle.shouldPass(now: now, inactive: isOffScreen) else { return }
@@ -233,7 +237,7 @@ extension TiebaKindListContentView {
     setPage(pageKey: pageKey, identities: currentIdentities)
   }
 
-  /// simple 行模型（当前列宽；cell 配置用）。
+  /// simple 行模型（当前列宽；预热用，cell 配置走 displaySimpleModel）。
   func simpleModel(at index: Int) -> TiebaSimpleRowModel? {
     simpleModel(at: index, width: itemWidth)
   }
@@ -252,7 +256,7 @@ extension TiebaKindListContentView {
     return TiebaSimpleRowMetrics.shared.row(pageKey: pageKey, containerWidth: width, index: sub)
   }
 
-  /// 信息流行模型（cell 配置 / 事件 / 预热用；宽度 = 当前列宽）。
+  /// 信息流行模型（预热用，cell 配置和事件走 displayFeedModel；宽度 = 当前列宽）。
   func feedModel(at index: Int) -> TiebaFeedRowModel? {
     feedModel(at: index, width: itemWidth)
   }
@@ -269,6 +273,41 @@ extension TiebaKindListContentView {
     return TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: sub)
   }
 
+  /// 画一行、点一行用的信息流模型：缓存里没有（长列表滑回开头，早先测好的已被行预算挤掉），
+  /// 或只有旧宽度的，就用页记录里的行源当场补测，不留空白卡。
+  /// 真缺了仍请宿主重推一次：后台把其余被挤掉的行一并补上，不用滑到哪测到哪。
+  func displayFeedModel(at index: Int) -> TiebaFeedRowModel? {
+    let width = itemWidth
+    let cached = feedModel(at: index, width: width)
+    if let cached, cached.containerWidth == width { return cached }
+    if cached == nil { notifyPageDataMissing() }
+    return remeasuredFeedModel(at: index, width: width) ?? cached
+  }
+
+  /// 画一行用的通用行模型（同 displayFeedModel；本族模型按宽度取，取到的一定是当前宽度）。
+  func displaySimpleModel(at index: Int) -> TiebaSimpleRowModel? {
+    let width = itemWidth
+    if let cached = simpleModel(at: index, width: width) { return cached }
+    if !pageKey.isEmpty { notifyPageDataMissing() }
+    return remeasuredSimpleModel(at: index, width: width)
+  }
+
+  /// 用页记录里的行源在 width 下测这一行并写回行缓存；没有行源 → nil。
+  func remeasuredFeedModel(at index: Int, width: CGFloat) -> TiebaFeedRowModel? {
+    guard let input = currentPage?.feedInput(at: index), let identity = contentIdentity(at: index)
+    else { return nil }
+    return TiebaRowMetrics.shared.ensureFeedRow(
+      input, identity: identity, pageKey: pageKey, index: index, containerWidth: width)
+  }
+
+  /// 同 remeasuredFeedModel（通用行）。
+  func remeasuredSimpleModel(at index: Int, width: CGFloat) -> TiebaSimpleRowModel? {
+    guard let input = currentPage?.simpleInput(at: index), let identity = contentIdentity(at: index)
+    else { return nil }
+    return TiebaSimpleRowMetrics.shared.ensureRow(
+      input, identity: identity, pageKey: pageKey, index: index, containerWidth: width)
+  }
+
   /// 帖子行模型（族内下标 = 自持页记录给的 post 族下标）。
   func postModel(at index: Int) -> TiebaPostRowModel? {
     guard !pageKey.isEmpty, let sub = subIndex(at: index) else { return nil }
@@ -278,9 +317,51 @@ extension TiebaKindListContentView {
 
   // MARK: 快照辅助
 
-  /// 同页重推的整页重配。行标识是 (pageKey, index)，**不含内容**：内容换了标识却一字
-  /// 不变，而 diffable 只重配"变了"的行 ⇒ 行数一变（哪怕只差一行）那些没变的行就留着
-  /// 旧 cell，要滚动一趟重新配 cell 才刷新（用户实证：切排序后旧回复残留）。
+  private func pageSnapshot(
+    _ rows: [TiebaRowDiff.Entry.Identity]
+  ) -> NSDiffableDataSourceSnapshot<Int, TiebaKindItem> {
+    var snapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
+    guard !rows.isEmpty else { return snapshot }
+    snapshot.appendSections([0])
+    snapshot.appendItems(rows.indices.map { index in
+      TiebaKindItem(pageKey: pageKey, identity: rows[index], index: index)
+    }, toSection: 0)
+    return snapshot
+  }
+
+  /// 上一版就在、这一版内容不同的行（行身份没变，diffable 看不出来，要点名重配）。
+  private static func changedRows(
+    _ rows: [TiebaRowDiff.Entry.Identity],
+    contents: [TiebaRowDiff.Entry.Identity],
+    previousRows: [TiebaRowDiff.Entry.Identity],
+    previousContents: [TiebaRowDiff.Entry.Identity]
+  ) -> [Int] {
+    // 行身份就是内容身份的页（帖子页、消息页）没有这种行。
+    guard rows != contents, rows.count == contents.count,
+          previousRows.count == previousContents.count else { return [] }
+    // 翻页、点赞时旧行都在原位，逐位比就够；前面增删过行才按身份去找。
+    if rows.starts(with: previousRows) {
+      return previousRows.indices.filter { contents[$0] != previousContents[$0] }
+    }
+    let previous = Dictionary(
+      zip(previousRows, previousContents), uniquingKeysWith: { first, _ in first })
+    return rows.indices.filter { index in
+      guard let content = previous[rows[index]] else { return false }
+      return content != contents[index]
+    }
+  }
+
+  /// 只重配点名的行：格子不换，横滑图片带的位置和在途图片都留着。
+  private func reconfigureItems(at rows: [Int]) {
+    guard !rows.isEmpty else { return }
+    var snapshot = dataSource.snapshot()
+    let items = snapshot.itemIdentifiers
+    snapshot.reconfigureItems(rows.filter { items.indices.contains($0) }.map { items[$0] })
+    dataSource.apply(snapshot, animatingDifferences: false)
+  }
+
+  /// 整页重配：没有内容身份的页（标识只是位置，内容换了也看不出来）、换了行宽、
+  /// 上一版有行没取到内容时用。
   private func reconfigureSamePageItems() {
     var snapshot = dataSource.snapshot()
     let items = snapshot.itemIdentifiers
@@ -288,6 +369,7 @@ extension TiebaKindListContentView {
     snapshot.reconfigureItems(items)
     dataSource.apply(snapshot, animatingDifferences: false)
   }
+
   func rowFamilyPostModel(at index: Int) -> TiebaPostRowModel? {
     postModel(at: index)
   }
@@ -302,10 +384,6 @@ extension TiebaKindListContentView {
 
   func rowFamilySubIndex(at index: Int) -> Int? {
     subIndex(at: index)
-  }
-
-  func rowFamilyContentIdentity(at index: Int) -> TiebaRowDiff.Entry.Identity? {
-    contentIdentity(at: index)
   }
 
   var rowFamilyPageRowCount: Int { pageRowCount }

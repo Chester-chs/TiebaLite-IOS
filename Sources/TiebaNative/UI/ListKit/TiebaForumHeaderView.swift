@@ -354,8 +354,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     configureCapsuleButton(signedChip, style: .quiet)
     // 「已关注」可点 = 取消关注（走同一个 .follow 动作，页面按 card.isLike 分派；
     // 用户报的"点已关注无法取消关注"就是这里原先被禁用且没挂 action）。
-    // 「已签到」保持不可点：签到是单向的，没有可撤销的动作。
-    signedChip.isUserInteractionEnabled = false
+    // 「已签到」也可点，同样走 .sign：页面开着过了北京零点时，点一下就按新的一天接着签；
+    // 当天已经签过的，页面只提示一句。
     followButton.addAction(
       UIAction { [weak self] _ in self?.onAction?(.forum(.follow), [:]) },
       for: .touchUpInside
@@ -364,10 +364,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       UIAction { [weak self] _ in self?.onAction?(.forum(.follow), [:]) },
       for: .touchUpInside
     )
-    signButton.addAction(
-      UIAction { [weak self] _ in self?.onAction?(.forum(.sign), [:]) },
-      for: .touchUpInside
-    )
+    for button in [signButton, signedChip] {
+      button.addAction(
+        UIAction { [weak self] _ in self?.onAction?(.forum(.sign), [:]) },
+        for: .touchUpInside
+      )
+    }
     for button in [followButton, followedChip, signButton, signedChip] {
       button.heightAnchor.constraint(
         greaterThanOrEqualToConstant: TiebaForumHeaderMetrics.actionButtonHeight
@@ -572,8 +574,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     let levelId = Int(TiebaSimpleRowParser.double(cardSpec["levelId"]) ?? 0)
     let curScore = Int(TiebaSimpleRowParser.double(cardSpec["curScore"]) ?? 0)
     let levelupScore = Int(TiebaSimpleRowParser.double(cardSpec["levelupScore"]) ?? 0)
-    // F-A：服务端下发板块生效时，分段/排序/分类三行由吸顶板块栏接管，
-    // 页头只留吧名片（JXPagingView 的 pin section header 承载板块胶囊）。
+    // F-A：服务端下发板块生效时页头只留吧名片：分段由吸顶板块栏接管（JXPagingView 的
+    // pin section header），排序和精品分类在右上角「更多」菜单里。
     let hidesBoardRows = TiebaSimpleRowParser.bool(spec["hideBoardRows"]) ?? false
 
     card.applyChrome(primary: palette.base.primary)

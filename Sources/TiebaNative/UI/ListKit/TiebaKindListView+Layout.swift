@@ -182,6 +182,44 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     }
   }
 
+  /// 同页重推前，视口里第一行的位置（见 relayout(keeping:)）。
+  struct ReadingAnchor {
+    let item: TiebaKindItem
+    let minY: CGFloat
+    let offsetY: CGFloat
+  }
+
+  /// 停在顶部或没上屏时不用记；帖子页落地后自己恢复阅读位置，这里不插手。
+  func readingAnchor() -> ReadingAnchor? {
+    guard collectionView.window != nil, !isAtTop, currentPage?.postIndices.isEmpty == true,
+          let first = collectionView.indexPathsForVisibleItems.min(),
+          let item = dataSource.itemIdentifier(for: first),
+          let frame = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)?.frame
+    else { return nil }
+    return ReadingAnchor(item: item, minY: frame.minY, offsetY: collectionView.contentOffset.y)
+  }
+
+  /// 同页增删或重配之后立刻按新几何排一遍，并让记下的那一行留在屏幕上原来的位置。
+  /// 不等几何队列：它在滚动中会推迟，那时屏上的行已换成新内容，框却还是旧高度；它的锚点按下标
+  /// 取，轮到它时行号也已经变了。
+  /// 记下的那一行被删掉时不补，让下面的行滑上来（「不感兴趣」的折叠动画按这个对位）。
+  func relayout(keeping anchor: ReadingAnchor?) {
+    let layout = collectionView.collectionViewLayout
+    layout.invalidateLayout()
+    guard let anchor, let path = dataSource.indexPath(for: anchor.item) else { return }
+    layout.prepare()
+    guard let frame = layout.layoutAttributesForItem(at: path)?.frame else { return }
+    let delta = frame.minY - anchor.minY
+    guard abs(delta) > 0.5 else { return }
+    let inset = collectionView.adjustedContentInset
+    let bottom = layout.collectionViewContentSize.height + inset.bottom - collectionView.bounds.height
+    withoutScrollCallbacks {
+      collectionView.contentOffset.y = min(anchor.offsetY + delta, max(bottom, -inset.top))
+    }
+    // 这一段不是手指滑出来的，别算进甩动速度。
+    lastScrollSampleOffsetY = collectionView.contentOffset.y
+  }
+
   public func scrollToTop(animated: Bool) {
     withoutScrollCallbacks {
       collectionView.setContentOffset(

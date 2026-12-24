@@ -109,12 +109,13 @@ extension TiebaFeedRowView {
     // 旧实现在弹面板前触发 press 触觉（同款）。
     TiebaSceneHaptics.fire("press")
     let sheet = UIAlertController(
-      title: model.titleText.isEmpty ? "帖子" : model.titleText,
+      title: Self.menuSheetTitle(for: model),
       message: nil,
       preferredStyle: .actionSheet
     )
     for option in model.menuOptions {
-      sheet.addAction(UIAlertAction(title: Self.menuTitle(for: option), style: .default) { [weak self] _ in
+      let style: UIAlertAction.Style = ["uncollect", "delete-history"].contains(option) ? .destructive : .default
+      sheet.addAction(UIAlertAction(title: Self.menuTitle(for: option), style: style) { [weak self] _ in
         // 面板开着时列表可能刷新，本视图会被复用给另一张帖子。与长按菜单同一判据。
         self?.emitCardMenuAction(option, identity: identity)
       })
@@ -133,8 +134,17 @@ extension TiebaFeedRowView {
     case "block": return "屏蔽作者"
     case "block-forum": return "屏蔽吧"
     case "copy-title": return "复制标题"
+    case "uncollect": return "取消收藏"
+    case "delete-history": return "删除记录"
     default: return option
     }
+  }
+
+  /// 面板标题。浏览历史里的「吧」记录没有帖子标题，写「帖子」会让人以为要删帖，改用吧名。
+  private static func menuSheetTitle(for model: TiebaFeedRowModel) -> String {
+    if !model.titleText.isEmpty { return model.titleText }
+    let isForumRecord = model.threadId.isEmpty && model.menuOptions.contains("delete-history")
+    return isForumRecord && !model.displayName.isEmpty ? model.displayName : "帖子"
   }
 
   // MARK: - 卡片长按菜单（与长按图片同一套：UIContextMenuInteraction + UITargetedPreview + UIMenu）
@@ -159,7 +169,7 @@ extension TiebaFeedRowView {
     cardMenuInteraction = interaction
   }
 
-  /// 菜单身份 = 页键 # 行号 # 帖子 id。菜单是异步的：动作触发那一刻本视图可能已被
+  /// 菜单身份 = 页键 # 行身份 # 帖子 id。菜单是异步的：动作触发那一刻本视图可能已被
   /// 复用/换页（页级 reload + 翻页模型），身份对不上就丢弃这次动作 —— 宁可什么都不做，
   /// 也不能把「屏蔽作者」落到另一张帖子上。
   private var cardMenuIdentity: String? {

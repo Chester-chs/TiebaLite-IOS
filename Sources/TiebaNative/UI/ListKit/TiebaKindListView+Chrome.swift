@@ -188,7 +188,7 @@ extension TiebaKindListContentView {
     // 信息流行：命中区域按行模型 layoutPlan 判定（几何单一来源 = TiebaFeedRowInteraction），
     // 真实图片点击 → 原生查看器直开（不发事件）。
     if kind(at: index, pageKey: pageKey) == .feed {
-      guard let row = feedModel(at: index) else {
+      guard let row = displayFeedModel(at: index) else {
         onListEvent?(.rowTap(index: index, region: "card", actionIndex: nil))
         return
       }
@@ -292,7 +292,7 @@ extension TiebaKindListContentView {
   func handleMediaMenuAction(_ action: String, mediaIndex: Int, at indexPath: IndexPath) {
     var url: String?
     var originURL: String?
-    if let row = feedModel(at: indexPath.item), mediaIndex >= 0, mediaIndex < row.media.count {
+    if let row = displayFeedModel(at: indexPath.item), mediaIndex >= 0, mediaIndex < row.media.count {
       let media = row.media[mediaIndex]
       url = media.url?.absoluteString
       originURL = media.originURL?.absoluteString
@@ -336,7 +336,7 @@ extension TiebaKindListContentView {
     guard !pageKey.isEmpty,
           kind(at: index, pageKey: pageKey) == .feed,
           let item = dataSource.itemIdentifier(for: indexPath), item.pageKey == pageKey,
-          let row = feedModel(at: index),
+          let row = displayFeedModel(at: index),
           let cell = collectionView.cellForItem(at: indexPath) as? TiebaKindListFeedCell,
           let windowRect = cell.mediaWindowRect(atMediaIndex: mediaIndex)
     else { return }

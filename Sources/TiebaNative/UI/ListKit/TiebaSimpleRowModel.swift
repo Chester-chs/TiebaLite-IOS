@@ -23,12 +23,9 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   }
 
   /// 行内容存储：键 =（内容身份, 量化宽度）。
-  /// 行预算 512 ≈ 旧整页 LRU(8) × 每页 64 行；本族模型很轻（几个 label），去重后能盖住
-  /// 消息/搜索/主页这类长页。
-  private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaSimpleRowModel>(maxRows: 512)
-
-  /// 强类型通用行源（零 [String: Any] 路径专用，支持换宽同步补测）。
-  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedSimpleRow>(maxRows: 512)
+  /// 行预算 2048：本族模型很轻（几个 label，2～3 KB），全满约 4～6 MB，能盖住消息/搜索/主页
+  /// 这类长页。单页更长时由 TiebaRowStore.fill 放宽；补测用的行源在页记录里，不另存一份。
+  private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaSimpleRowModel>(maxRows: 2048)
 
   /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
   /// [精简] 预算 8 → 32 页：索引不含几何、很轻，位置查询不该因为别的屏又插了几页就查不到。
@@ -62,22 +59,26 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     TiebaLayout.quantize(width)
   }
 
-  /// 纯强类型通用行后台测量（零 [String: Any]）。
-  public func prepareTypedRowsBlocking(
-    pageKey: String,
-    rows inputs: [TiebaTypedSimpleRow],
-    containerWidth: CGFloat,
-    identities: [TiebaRowDiff.Entry.Identity]
+  /// 纯强类型通用行后台测量（零 [String: Any]）：只写行内容，已有的行不重测。
+  /// 页索引等这一页真的落地再装入（publishIndex），后台不碰共享的页。
+  func measureRows(
+    _ inputs: [TiebaTypedSimpleRow],
+    keys: [TiebaRowCacheKey],
+    pageKey: String
   ) {
-    guard let width = gate(pageKey: pageKey, containerWidth: containerWidth), !inputs.isEmpty else { return }
-    let keys = identities.map { TiebaRowCacheKey(identity: $0, width: width) }
-    for (offset, identity) in identities.enumerated() where offset < inputs.count {
-      typedRaws.insert(inputs[offset], forKey: identity)
+    rows.fill(keys) { index in
+      TiebaSimpleRowModel(
+        pageKey: pageKey,
+        index: index,
+        typed: inputs[index],
+        containerWidth: keys[index].width
+      )
     }
-    _ = self.rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
-      TiebaSimpleRowModel(pageKey: pageKey, index: pair.offset, typed: pair.element, containerWidth: width)
-    }
-    publish(pageKey: pageKey, width: width, index: keys)
+  }
+
+  /// 装入页索引（位置 → 内容键）。
+  func publishIndex(_ keys: [TiebaRowCacheKey], pageKey: String, width: CGFloat) {
+    pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
   }
 
   /// 页内**位置**行数（索引在就算，不代表内容还在）。
@@ -108,7 +109,7 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     return rows.value(forKey: keys[index])
   }
 
-  /// **内容键查询**（列表侧用：TiebaKindItem.identity 就是它）：与 pageKey、与页索引的
+  /// **内容键查询**（列表侧用：currentIdentities）：与 pageKey、与页索引的
   /// 整页淘汰都无关 —— 同一行内容在任何页里都命中同一份测量。
   public func row(
     identity: TiebaRowDiff.Entry.Identity,
@@ -118,17 +119,10 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     return rows.value(forKey: TiebaRowCacheKey(identity: identity, width: width))
   }
 
-  // MARK: - 内部
-
-  private func gate(pageKey: String, containerWidth: CGFloat) -> CGFloat? {
-    guard !pageKey.isEmpty, containerWidth > 0 else { return nil }
-    return TiebaSimpleRowMetrics.quantize(containerWidth)
-  }
-
-  /// **单行同步补测**（与 TiebaRowMetrics.ensureFeedRow 同款）：用内容键对应的强类型源
-  /// 在当前宽度重测一次并写回内容键存储。
-  /// - Returns: nil = 这一行确实没有强类型源可重测，调用方应重推而不是编高度。
-  public func ensureRow(
+  /// **单行同步补测**（与 TiebaRowMetrics.ensureFeedRow 同款）：用页记录里的行源在当前宽度
+  /// 重测一次并写回内容键存储。
+  func ensureRow(
+    _ input: TiebaTypedSimpleRow,
     identity: TiebaRowDiff.Entry.Identity,
     pageKey: String,
     index: Int,
@@ -138,14 +132,9 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     guard width > 0 else { return nil }
     let key = TiebaRowCacheKey(identity: identity, width: width)
     if let cached = rows.value(forKey: key) { return cached }
-    guard let typed = typedRaws.value(forKey: identity) else { return nil }
-    let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
+    let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: input, containerWidth: width)
     rows.insert(model, forKey: key)
     return model
-  }
-
-  private func publish(pageKey: String, width: CGFloat, index: [TiebaRowCacheKey]) {
-    pages.publish(index, forKey: PageKey(pageKey: pageKey, width: width))
   }
 }
 
