@@ -18,8 +18,23 @@ struct TiebaForumCard: Sendable {
   var levelupScore = 0
   var isSignIn = false
   var contSignNum = 0
+  /// 上面这些关注、签到状态是哪天取的（北京时间）：过了那天，isSignIn 就不算数了。
+  /// 空串 = 只有公开资料，还不知道当前账号的状态。
+  var signDay = ""
   /// anti.tbs（关注/签到的写接口凭据）。
   var tbs = ""
+
+  /// 换号后只留公开资料，页头不至于变空；关注、等级、签到和凭据等新账号的结果。
+  func withoutAccountState() -> TiebaForumCard {
+    var copy = TiebaForumCard()
+    copy.forumId = forumId
+    copy.name = name
+    copy.avatar = avatar
+    copy.intro = intro
+    copy.memberCount = memberCount
+    copy.threadCount = threadCount
+    return copy
+  }
 }
 
 struct TiebaForumClassify: Sendable {
@@ -54,7 +69,8 @@ enum TiebaForumFeedAPI {
   /// 持久缓存 + SWR：同一进程内每个首屏第一次调用先给缓存（最多 24 小时），
   /// 过期则在后台 revalidate；同进程后续刷新/重进直接走网络，避免下拉刷新被
   /// 缓存挡住。网络成功写原始 protobuf Data，失败回退最近缓存。
-  /// 第 2 页起直接走网络：旧的第 2 页接在新的第 1 页后面会重复，也会漏掉中间的新帖。
+  /// 缓存只管第 1 页，断网时也一样：旧的第 2 页接在新的第 1 页后面会重复，还会让页码往前走、
+  /// 恢复网络后漏掉真正的第 2 页。第 2 页起失败就报错，由页脚重试同一页。
   /// `refresh` = 跳过「先给缓存」，用于下拉刷新和旧首屏的补拉。
   static func page(
     forumName: String,
@@ -96,6 +112,8 @@ enum TiebaForumFeedAPI {
       return cached
     }
 
+    // 签到状态按发请求那天算：零点前发出、零点后才回来的，带的是昨天的勾号。
+    let day = TiebaFollowedForums.today()
     do {
       let data = try await fetchRawPageData(
         forumName: forumName,
@@ -104,8 +122,9 @@ enum TiebaForumFeedAPI {
         isGood: isGood,
         classifyId: classifyId
       )
-      let result = try await decodePageData(data, page: page, forumName: forumName)
-      if TiebaPageCache.isScopeCurrent(scope) {
+      var result = try await decodePageData(data, page: page, forumName: forumName)
+      result.card?.signDay = day
+      if page == 1, TiebaPageCache.isScopeCurrent(scope) {
         TiebaPageCache.shared.storeInBackground(
           scope: scope,
           payload: data,
@@ -114,7 +133,8 @@ enum TiebaForumFeedAPI {
       }
       return result
     } catch {
-      if TiebaPageCache.isScopeCurrent(scope),
+      if page == 1,
+         TiebaPageCache.isScopeCurrent(scope),
          TiebaPageCache.shouldFallbackToCache(error),
          let entry = await TiebaPageCache.shared.load(
            scope: scope,
@@ -198,7 +218,9 @@ enum TiebaForumFeedAPI {
     let encodedKw = urlEncoded(forumName)
     // 业务语义合并键：首屏/翻页/SWR 回源/预热拉同一吧同一页时合并在途，
     // 不受 commonRequest 毫秒时间戳影响（否则 body 哈希必不同、合并率 0）。
+    // 带上缓存代际：点赞后重新拉的这一页，不能并到点赞前就在途的请求上，拿回旧状态。
     let coalescingKey = "forumpage|\(encodedKw)|\(page)|\(sortType)|\(isGood ? "good" : "all")|\(classifyId ?? "")"
+      + "|\(TiebaPageCache.shared.invalidationMark)"
     return try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/page",
       cmd: "301001&format=protobuf",
@@ -255,6 +277,7 @@ enum TiebaForumFeedAPI {
       if var card = decoded.page.card {
         // 隔天的缓存里签到位是昨天的，会挡住今天的签到。先清掉，当天签过的再由下面补上。
         if let cachedAt, !isSignDayCurrent(cachedAt) { card.isSignIn = false }
+        card.signDay = TiebaFollowedForums.today()
         applyFollowedCacheFallback(
           to: &card,
           rawIsLike: decoded.rawIsLike,

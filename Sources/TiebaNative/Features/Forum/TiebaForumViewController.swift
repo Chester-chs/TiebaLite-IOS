@@ -27,6 +27,11 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   // FAB（原 GlassView + HdrPressable 的等价：iOS 26 起原生液态玻璃圆钮）
   let fab = UIButton(type: .system)
 
+  /// 本页的名片、帖子、点赞状态属于哪个账号。和当前账号对不上时由 reloadIfAccountChanged 整份换掉。
+  var accountUid = ""
+  /// 每换一次账号加一。请求发出前记下，回来对不上就丢弃：只比 uid 认不出「换走又换回来」。
+  var accountEpoch = 0
+
   // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
   var card: TiebaForumCard?
   /// 当前名片是旧缓存里的（进吧那次请求失败时才会用上）：首屏补拉时要换成新的。
@@ -49,7 +54,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var boardsResolved = false
   /// 吸顶板块胶囊栏（JXPagingView 的 pin section header）。
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
-  /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
+  /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，分段交给吸顶栏，
+  /// 排序和精品分类在右上角「更多」菜单里。
   /// 交给 JX 之前先包进 TiebaForumPagingHeaderHost（顶部留出安全区那段空白）。
   var pagingHeader: TiebaForumHeaderView?
   /// 真正交给 JX 的 tableHeaderView（顶部空白 + 吧名片）。
@@ -74,13 +80,26 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 会一直把板块列表重置回最小偏移，列表自己的 UIRefreshControl 永远拉不出来。子类在
   /// main == 0 时放开列表，并让主表在顶部不回弹。类型标注仍是 JXPagingView，调用点不用改。
   lazy var pagingView: JXPagingView = JXPagingListRefreshView(delegate: self, listContainerType: .scrollView)
+  /// 设置里的默认排序。
   var sortType = 0
+  /// 在「更多」里给某个板块单独选过的排序，只管那一个板块。
+  var boardSorts: [Int: Int] = [:]
   var classifyId: String?
   var classifies: [TiebaForumClassify] = []
   var expandedIds: Set<String> = []
-  var likeMirror: [String: Bool] = [:]
-  /// 点赞请求在途的帖子（同一帖一次只提交一个）。
-  var likesInFlight: Set<String> = []
+  /// 用户点过赞或取消过的帖子（按帖子 id 记）。
+  struct LikeState {
+    /// 最后一次点成的状态；之后有更新的列表数据就跟着服务端改。
+    var liked: Bool
+    /// 每点一次加一。赞、取消、再赞之后状态和第一次相同，只有版本认得出中间又点过。
+    var version = 0
+    /// 有请求在途（同一帖一次只提交一个）。
+    var isSubmitting = false
+    /// 上面的状态定下来时，列表请求发到了第几个（loadSeq）。序号不比它大的请求可能是在这之前
+    /// 发出的，带回来的点赞状态不能用。
+    var settledSeq = 0
+  }
+  var likes: [String: LikeState] = [:]
   /// 签到请求在途：连点不重复提交。
   var isSubmittingSign = false
   /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
@@ -98,7 +117,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var loadSeq = 0
   var inFlightLoads: [Int: (key: LoadKey, seq: Int, userRefresh: Bool)] = [:]
   /// 列表行按 currentTab 生成。离屏时只暂存数据，回到该板块再交给对应列表。
-  var pendingBoardPages: [Int: (key: LoadKey, result: TiebaForumFeedPage)] = [:]
+  var pendingBoardPages: [Int: (key: LoadKey, seq: Int, result: TiebaForumFeedPage)] = [:]
   /// 首屏先用了过期缓存、还要再请求一次的板块。
   var boardsToRefresh: Set<Int> = []
   /// 当前请求收尾后要自动接着拉下一页的板块（上一页没有可看的帖子，或首屏请求期间滑到了底）。
@@ -126,6 +145,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 这类行级偏好在设置页改动后立即重推行（行版本串已含这些键，缓存自动失效）；
   /// 此前只靠 viewWillAppear 现读，改完退回本页之前看到的还是旧排版。
   private var preferenceObservation: TiebaPreferenceObservation?
+  /// 会话变化、回到前台、跨天的通知。
+  private var stateObservations: [TiebaPreferenceObservation] = []
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
@@ -171,6 +192,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       self.updateHeader()
       self.republishAfterLayoutChange()
     }
+    observeAccountAndDay()
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
@@ -219,8 +241,30 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 偏好可能在本屏离开期间被改（设置页）：每次出现现读。
     applyPreferences()
     applyInsets()
+    // 「清除全部数据」不发会话通知，回到本页时再核对一次账号。
+    reloadIfAccountChanged()
     // 离开期间可能屏蔽了人、改了过滤条件。
     republishIfStale()
+    // 离开期间可能过了零点，或在「我的」、签到页签过了。
+    refreshSignState()
+  }
+
+  private func observeAccountAndDay() {
+    // 登录页是弹出的表单，收起时不会触发 viewWillAppear，登录结果要靠通知。
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reloadIfAccountChanged() }
+    }
+    stateObservations.append(TiebaPreferenceObservation(observer: sessionToken))
+    for name in [
+      UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification,
+    ] {
+      let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshSignState() }
+      }
+      stateObservations.append(TiebaPreferenceObservation(observer: token))
+    }
   }
 
   override func viewDidAppear(_ animated: Bool) {

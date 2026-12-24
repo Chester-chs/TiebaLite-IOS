@@ -14,7 +14,7 @@ extension TiebaForumViewController {
   }
 
   func moreMenu() -> UIMenu {
-    var actions: [UIAction] = [
+    var actions: [UIMenuElement] = [
       UIAction(title: "分享", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in
         self?.shareForum()
       },
@@ -24,6 +24,7 @@ extension TiebaForumViewController {
         TiebaStatusPill.shared.show(message: "吧链接已复制到剪贴板", style: .success)
       },
     ]
+    actions += boardMenus()
     if isLoggedIn, card?.isLike == true {
       actions.append(
         UIAction(
@@ -34,6 +35,42 @@ extension TiebaForumViewController {
       )
     }
     return UIMenu(children: actions)
+  }
+
+  /// 当前板块能换的排序和精品分类，选中的打勾。
+  func boardMenus() -> [UIMenuElement] {
+    guard pagingBuilt, boards.indices.contains(currentTab) else { return [] }
+    let board = boards[currentTab]
+    var menus: [UIMenuElement] = []
+    let sorts = board.sortOptions
+    if !sorts.isEmpty {
+      let selected = semantics(currentTab).sort
+      let items = sorts.map { option in
+        UIAction(title: option.title, state: option.id == selected ? .on : .off) { [weak self] _ in
+          self?.setSort(option.id)
+        }
+      }
+      menus.append(UIMenu(title: "排序", options: [.displayInline, .singleSelection], children: items))
+    }
+    // 服务端的分类表里可能自带一项 id 为 0 的「全部」，和固定的第一项重复。
+    let choices = classifies.filter { $0.id != "0" }
+    if board.supportsClassify, !choices.isEmpty {
+      var items = [
+        UIAction(title: "全部", state: classifyId == nil ? .on : .off) { [weak self] _ in
+          self?.setClassify(nil)
+        }
+      ]
+      for choice in choices {
+        items.append(
+          UIAction(title: choice.name, state: choice.id == classifyId ? .on : .off) { [weak self] _ in
+            self?.setClassify(choice.id)
+          }
+        )
+      }
+      let current = selectedClassifyLabel ?? "全部"
+      menus.append(UIMenu(title: "精品分类：\(current)", options: .singleSelection, children: items))
+    }
+    return menus
   }
 
   func openSearch() {
@@ -144,18 +181,7 @@ extension TiebaForumViewController {
     case .segment(let index):
       switchTab(index)
     case .sort(let value):
-      guard value != sortType else { return }
-      sortType = value
-      rowInputsVersion += 1
-      let latestTab = boards.firstIndex { $0.kind == .latest } ?? 1
-      guard boards.indices.contains(latestTab) else { return }
-      buckets[latestTab] = []
-      pages[latestTab] = 1
-      hasMores[latestTab] = true
-      updateHeader()
-      // 旧排序的在途请求先作废，避免快速切回时旧键挡住新排序请求（审计 B3：取消而非静默丢弃）。
-      invalidateInFlight(tab: latestTab)
-      load(tab: latestTab, page: 1)
+      setSort(value)
     case .clearClassify:
       setClassify(nil)
     case .classifyPicker:
@@ -296,6 +322,7 @@ extension TiebaForumViewController {
     rowInputsVersion += 1
     publish(fresh: true)
     if makeTypedInputs().isEmpty { showState(.empty) }
+    fillIfEmptied()
   }
 
   func openThread(_ item: TiebaTypedFeedItem) {
@@ -329,59 +356,69 @@ extension TiebaForumViewController {
       promptLogin("请先登录后再操作")
       return
     }
-    let latest = likeMirror[id] ?? item.hasAgree
-    let next = !latest
-    likeMirror[id] = next
+    // 刚点过的那次可能还没重排落地，item 仍是点之前的样子：以最近发布的那一行为准。
+    let shown = publishedRows[currentTab]?.inputs.first { $0.item.id == id }?.item ?? item
+    let liked = !shown.hasAgree
+    var state = likes[id] ?? LikeState(liked: liked)
+    let isSubmitting = state.isSubmitting
+    state.liked = liked
+    state.version += 1
+    state.isSubmitting = true
+    likes[id] = state
     TiebaSceneHaptics.fire("like")
-    applyLike(id: id, liked: next)
+    applyLike(id: id, liked: liked)
     // 请求在途时再点只改目标状态，等它回来再决定要不要接着提交。各发各的话，先点的那次迟到
     // 失败会把后点的状态和计数也退回去。
-    guard likesInFlight.insert(id).inserted else { return }
-    submitLike(item, confirmed: latest)
+    guard !isSubmitting else { return }
+    submitLike(item, confirmed: shown.hasAgree)
   }
 
-  /// 把 `likeMirror` 里的目标状态提交给服务端。`confirmed` 是服务端当前的状态，失败时退回它。
+  /// 把 `likes` 里的目标状态提交给服务端。`confirmed` 是服务端当前的状态，失败时退回它。
   func submitLike(_ item: TiebaTypedFeedItem, confirmed: Bool) {
     let id = item.id
     let threadId = item.threadId.isEmpty ? id : item.threadId
     let knownPostId = item.firstPostId
-    let uid = TiebaSession.activeUid
+    let epoch = accountEpoch
     Task { @MainActor in
-      defer { self.likesInFlight.remove(id) }
       var serverState = confirmed
       // 列表没给首楼 id 时要现查；拿帖子 id 顶替会赞到不存在的楼层。
       let postId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
         threadId: threadId, known: knownPostId)
-      while let target = self.likeMirror[id], target != serverState {
-        guard uid == TiebaSession.activeUid else {
-          self.rollbackLike(id: id, to: serverState)
-          return
-        }
+      while self.isCurrentAccount(epoch), let target = self.likes[id], target.liked != serverState {
+        var succeeded = true
         do {
           guard let postId else { throw TiebaForumAPIError.invalidResponse }
-          try await TiebaThreadActionAPI.setAgree(threadId: threadId, postId: postId, agree: target)
-          serverState = target
+          try await TiebaThreadActionAPI.setAgree(
+            threadId: threadId, postId: postId, agree: target.liked)
         } catch {
-          if self.message(from: error).contains("点过赞") {
-            serverState = target
-          } else if self.likeMirror[id] == target {
-            self.rollbackLike(id: id, to: serverState)
+          // 「已经点过赞」：目标状态其实已经达成。
+          succeeded = TiebaThreadActionAPI.isAlreadyAgreed(error)
+        }
+        if succeeded { serverState = target.liked }
+        // 等结果时换了账号：页面上已经是（或马上换成）别人的状态，这次的成败都不写回去。
+        guard self.isCurrentAccount(epoch), let latest = self.likes[id] else { break }
+        // 已经离开本页就不出声，否则提示会弹在别的页面上。
+        let isShowing = self.viewIfLoaded?.window != nil
+        if succeeded, latest.liked == serverState {
+          if isShowing {
+            TiebaSceneHaptics.fire("action-success")
+            TiebaStatusPill.shared.show(message: serverState ? "点赞成功" : "已取消点赞", style: .success)
+          }
+        } else if !succeeded, latest.version == target.version {
+          self.likes[id]?.liked = serverState
+          self.applyLike(id: id, liked: serverState)
+          if isShowing {
             TiebaSceneHaptics.fire("action-fail")
             TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-            return
           }
         }
-        // 等结果时又点过一次的，回到循环按最新的目标处理，这次不提示。
-        guard self.likeMirror[id] == target else { continue }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: target ? "点赞成功" : "已取消点赞", style: .success)
+        // 其余是等结果时又点过：旧请求的成败都不算数，回到循环按最后一次点击决定还要不要提交。
       }
+      // 换过账号的话整份点赞状态已经清掉重记，这里不能再动。
+      guard epoch == self.accountEpoch else { return }
+      self.likes[id]?.isSubmitting = false
+      self.likes[id]?.settledSeq = self.loadSeq
     }
-  }
-
-  func rollbackLike(id: String, to liked: Bool) {
-    likeMirror[id] = liked
-    applyLike(id: id, liked: liked)
   }
 
   /// 同一帖可能在几个板块里各有一份。已经是目标状态的不再加减，否则来回点几次计数就错了。
@@ -404,17 +441,19 @@ extension TiebaForumViewController {
     publish(fresh: false)
   }
 
-  /// 新数据落地时对一遍点赞：请求还没回来，或数据本身是旧缓存，就沿用用户刚点的状态；
-  /// 其余以服务端为准。
-  func reconcileLikes(in threads: inout [TiebaTypedFeedItem], isFromCache: Bool) {
-    guard !likeMirror.isEmpty else { return }
+  /// 新数据落地时对一遍点赞。`seq` 是取这份数据的请求序号：点赞还没结果、数据是旧缓存，或请求
+  /// 在点赞有结果之前就发出去了，都沿用用户点的状态；其余以服务端为准。
+  func reconcileLikes(in threads: inout [TiebaTypedFeedItem], seq: Int, isFromCache: Bool) {
+    guard !likes.isEmpty else { return }
     for index in threads.indices {
       let id = threads[index].id
-      guard let liked = likeMirror[id] else { continue }
-      if !likesInFlight.contains(id), !isFromCache {
-        likeMirror[id] = nil
+      guard let state = likes[id] else { continue }
+      if state.isSubmitting || isFromCache || seq <= state.settledSeq {
+        threads[index].setLiked(state.liked)
       } else {
-        threads[index].setLiked(liked)
+        // 不删记录：别的板块可能还有更早发出的请求没回来，到时要拿这次的结果挡住它。
+        likes[id]?.liked = threads[index].hasAgree
+        likes[id]?.settledSeq = seq
       }
     }
   }
@@ -442,20 +481,29 @@ extension TiebaForumViewController {
       promptLogin("请先登录后再操作")
       return
     }
-    guard let card else { return }
+    // 刚换过账号，还不知道这个账号关没关注：先取到再说，不能拿公开资料当「没关注」发出去。
+    guard let card, !needsAccountState else {
+      reloadCard()
+      TiebaStatusPill.shared.show(message: "正在更新关注状态，请稍后再试", style: .info)
+      return
+    }
     TiebaSceneHaptics.fire("favorite")
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
     let wasLike = card.isLike
     self.card?.isLike = !wasLike
     updateHeader()
+    let epoch = accountEpoch
     Task { @MainActor in
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
+      // 请求带的是当前账号的凭据，换了账号就不能再按旧账号的关注状态发；结果回来后同样要核对。
+      guard self.isCurrentAccount(epoch) else { return }
       do {
         // 用捕获时的原态分派（card 是值类型快照，但乐观翻转后读它容易误判方向）。
         if wasLike {
           try await TiebaForumFeedAPI.unlike(forumId: card.forumId, forumName: self.forumName, tbs: tbs)
+          guard self.isCurrentAccount(epoch) else { return }
           self.card?.isLike = false
           self.updateHeader()
           TiebaStatusPill.shared.show(message: "取消关注成功", style: .success)
@@ -465,6 +513,7 @@ extension TiebaForumViewController {
             forumName: self.forumName,
             tbs: tbs
           )
+          guard self.isCurrentAccount(epoch) else { return }
           self.card?.isLike = true
           if let levelId = result.levelId, levelId > 0 { self.card?.levelId = levelId }
           if let levelName = result.levelName, !levelName.isEmpty { self.card?.levelName = levelName }
@@ -480,6 +529,7 @@ extension TiebaForumViewController {
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         self.refreshMoreMenu()
       } catch {
+        guard self.isCurrentAccount(epoch) else { return }
         // 回滚乐观翻转：按钮/菜单一起回到原态，再报错。
         self.card?.isLike = wasLike
         self.updateHeader()
@@ -495,7 +545,9 @@ extension TiebaForumViewController {
       promptLogin("请先登录")
       return
     }
-    guard let card else { return }
+    // 「已签到」也能点：页面开着过了零点，昨天的勾号不算数，校正后接着签今天的。
+    refreshSignState()
+    guard let card, !needsAccountState else { return }
     if card.isSignIn {
       TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
       return
@@ -504,19 +556,24 @@ extension TiebaForumViewController {
     isSubmittingSign = true
     TiebaSceneHaptics.fire("action-success")
     // 换号或跨天后才返回的结果不能记到新账号、新一天名下。
+    let epoch = accountEpoch
     let generation = TiebaFollowedForums.generation
     let day = TiebaFollowedForums.today()
     Task { @MainActor in
-      defer { self.isSubmittingSign = false }
+      // 换号时标记已经清过，之后它归新账号的签到用。
+      defer { if epoch == self.accountEpoch { self.isSubmittingSign = false } }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
+      guard self.isCurrentAccount(epoch) else { return }
       do {
         let outcome = try await TiebaForumFeedAPI.sign(
           forumName: self.forumName,
           tbs: tbs,
           forumId: card.forumId
         )
-        guard generation == TiebaFollowedForums.generation, day == TiebaFollowedForums.today() else { return }
+        guard self.isCurrentAccount(epoch), generation == TiebaFollowedForums.generation,
+          day == TiebaFollowedForums.today()
+        else { return }
         // 「我的」、签到页和关注列表共用这份勾号。
         TiebaFollowedForums.markSigned([card.forumId], generation: generation)
         if case .signed(let exp) = outcome {
@@ -532,6 +589,7 @@ extension TiebaForumViewController {
           TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         }
       } catch {
+        guard self.isCurrentAccount(epoch) else { return }
         let reason = (error as? TiebaViewModelError)?.message
           ?? (error as? TiebaSignSummary.BatchError)?.message ?? ""
         TiebaStatusPill.shared.show(
@@ -552,6 +610,26 @@ extension TiebaForumViewController {
       card?.curScore = curScore
     }
     updateHeader()
+  }
+
+  /// 名片上的签到状态只管取到它的那一天（北京时间）：页面开着过了零点，昨天的勾号就不算数。
+  /// 在「我的」或签到页签过的，以关注列表里今天的勾号为准。返回显示有没有变。
+  @discardableResult
+  func syncSignState() -> Bool {
+    guard let current = card, !needsAccountState else { return false }
+    let today = TiebaFollowedForums.today()
+    let isSigned = current.isSignIn && current.signDay == today
+      || TiebaFollowedForums.currentSnapshot()?
+        .contains(where: { $0.forumId == current.forumId && $0.isSign }) == true
+    card?.signDay = today
+    guard isSigned != current.isSignIn else { return false }
+    card?.isSignIn = isSigned
+    return true
+  }
+
+  /// 回到本页、回到前台、过了零点或点签到时核对一次，变了才重画页头。
+  func refreshSignState() {
+    if syncSignState() { updateHeader() }
   }
 
   func promptLogin(_ message: String) {
@@ -597,19 +675,25 @@ extension TiebaForumViewController {
     )
   }
 
+  /// 换排序只管当前板块：别的板块已经按原来的顺序翻了几页，跟着换会前后对不上。
+  func setSort(_ value: Int) {
+    guard value != semantics(currentTab).sort else { return }
+    TiebaSceneHaptics.fire("toggle")
+    boardSorts[currentTab] = value
+    resetBoard(currentTab)
+    updateHeader()
+    load(tab: currentTab, page: 1)
+  }
+
   func setClassify(_ id: String?) {
     guard id != classifyId else { return }
     TiebaSceneHaptics.fire("toggle")
     classifyId = id
     let goodTab = boards.firstIndex { $0.kind == .good } ?? 2
     guard boards.indices.contains(goodTab) else { return }
-    buckets[goodTab] = []
-    rowInputsVersion += 1
-    pages[goodTab] = 1
-    hasMores[goodTab] = true
+    // 旧分类的在途请求一并作废，避免分类来回切时旧键挡住新分类请求（审计 B3：取消而非静默丢弃）。
+    resetBoard(goodTab)
     updateHeader()
-    // 旧分类的在途请求先作废，避免分类来回切时旧键挡住新分类请求（审计 B3：取消而非静默丢弃）。
-    invalidateInFlight(tab: goodTab)
     if currentTab == goodTab { load(tab: goodTab, page: 1) }
   }
 

@@ -19,6 +19,12 @@ struct TiebaForumSubTab: Sendable, Equatable {
   let title: String
 }
 
+/// 板块能选的一种排序。`id` 就是请求里的 sort_type：0 = 按回复、1 = 按发帖，通用板块可能还有别的值。
+struct TiebaForumSortOption: Sendable, Equatable {
+  let id: Int
+  let title: String
+}
+
 /// 板块列表的取数通道。
 enum TiebaForumBoardEndpoint: Sendable, Equatable {
   /// 标准列表：走 `/c/f/frs/page`（与改造前完全一致的三档语义）。
@@ -39,6 +45,8 @@ struct TiebaForumBoard: Sendable, Equatable {
   /// 是否服务端下发（false = 本地回退三档）。
   let isServerBoard: Bool
   let subTabs: [TiebaForumSubTab]
+  /// 服务端给通用板块下发的排序项（nav_tab_info 的 sort_menu）。
+  var sortMenu: [TiebaForumSortOption] = []
 
   var isGood: Bool {
     if case .frsPage(_, let isGood) = endpoint { return isGood }
@@ -47,6 +55,20 @@ struct TiebaForumBoard: Sendable, Equatable {
 
   /// 精品档才需要「分类」筛选。
   var supportsClassify: Bool { kind == .good }
+
+  /// 这个板块能换的排序，空 = 不能换。「最新」固定两种，通用板块听服务端的；热门、精品的顺序
+  /// 由服务端定。
+  var sortOptions: [TiebaForumSortOption] {
+    switch kind {
+    case .latest:
+      return [
+        TiebaForumSortOption(id: 0, title: "按回复时间"),
+        TiebaForumSortOption(id: 1, title: "按发帖时间"),
+      ]
+    case .server: return sortMenu.count > 1 ? sortMenu : []
+    case .hot, .good: return []
+    }
+  }
 }
 
 // MARK: - 板块解析（FrsPage.nav_tab_info / frs_tab_info → 板块）
@@ -173,7 +195,10 @@ enum TiebaForumBoards {
       ),
       isDefault: tab.isDefault == 1,
       isServerBoard: true,
-      subTabs: subTabs
+      subTabs: subTabs,
+      sortMenu: tab.sortMenu.compactMap { item in
+        item.text.isEmpty ? nil : TiebaForumSortOption(id: Int(item.sourceID), title: item.text)
+      }
     )
   }
 
@@ -232,6 +257,8 @@ enum TiebaForumBoardAPI {
   /// 吧页首屏：frs/page 拿 nav_tab_info（+吧名片/分类）。`rn` 压到 1 —— 只要 tab 元数据。
   static func bootstrap(forumName: String) async throws -> TiebaForumBoardBootstrap {
     let encodedKw = encodedForumName(forumName)
+    // 签到状态按发请求那天算，见 TiebaForumFeedAPI.page。
+    let day = TiebaFollowedForums.today()
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/page",
       cmd: "301001&format=protobuf",
@@ -261,9 +288,11 @@ enum TiebaForumBoardAPI {
     }
 
     let decoded = try TiebaForumAPI.decodeFrsPageTyped(data: data, page: 1, forumName: forumName)
+    var card = decoded.page.card
+    card?.signDay = day
     return TiebaForumBoardBootstrap(
       boards: decoded.boards ?? TiebaForumBoards.fallback,
-      card: decoded.page.card,
+      card: card,
       classifies: decoded.page.classifies
     )
   }
@@ -322,12 +351,14 @@ enum TiebaForumBoardAPI {
     page: Int
   ) async throws -> TiebaForumFeedPage {
     let encodedKw = encodedForumName(forumName)
+    // 带上缓存代际，理由同 TiebaForumFeedAPI.fetchRawPageData。
+    let cacheMark = TiebaPageCache.shared.invalidationMark
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/generalTabList",
       cmd: "309622&format=protobuf",
       extraHeaders: ["forum_name": encodedKw],
       clientVersion: TiebaForumAPI.forumListClientVersion,
-      coalescingKey: "forumtab|\(encodedKw)|\(tabID)|\(sortType)|\(page)"
+      coalescingKey: "forumtab|\(encodedKw)|\(tabID)|\(sortType)|\(page)|\(cacheMark)"
     ) { common in
       var request = Tieba_GeneralTabList_GeneralTabListRequestData()
       request.common = common

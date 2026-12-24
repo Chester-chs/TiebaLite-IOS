@@ -58,6 +58,7 @@ extension TiebaForumViewController {
   func startBootstrap() {
     let forumName = self.forumName
     let uid = TiebaSession.activeUid
+    accountUid = uid
     Task { @MainActor in
       var resolved: [TiebaForumBoard]?
       do {
@@ -90,6 +91,8 @@ extension TiebaForumViewController {
       self.currentTab = self.defaultBoardIndex()
       self.boardsBar.setSelected(self.currentTab, animated: false)
       self.installPaging()
+      // 排序和精品分类按板块显示，板块表到了就能用，不等首屏帖子。
+      self.refreshMoreMenu()
       self.loadBoardIfNeeded(self.currentTab)
     }
   }
@@ -103,6 +106,7 @@ extension TiebaForumViewController {
     hasMores = Array(repeating: true, count: newBoards.count)
     // 默认排序在发出首个请求前确定，避免其他板块先返回时改变正在加载的排序。
     sortType = TiebaPreferenceSnapshot.string("defaultSortType") == "1" ? 1 : 0
+    boardSorts.removeAll()
     inFlightLoads.removeAll()
     pendingBoardPages.removeAll()
     boardErrors.removeAll()
@@ -263,9 +267,9 @@ extension TiebaForumViewController {
     guard inFlightLoads[index] == nil else { return }
     if var pending = pendingBoardPages.removeValue(forKey: index) {
       if pending.key == loadKey(tab: index, page: pending.key.page) {
-        // 在没有名片时可以补齐；否则保留最新的关注、签到状态。
-        if card != nil { pending.result.card = nil }
-        apply(pending.result, tab: index, page: pending.key.page)
+        // 名片还缺当前账号的状态时可以补齐；否则保留最新的关注、签到状态。
+        if !needsAccountState { pending.result.card = nil }
+        apply(pending.result, tab: index, page: pending.key.page, seq: pending.seq)
         continueLoading(index)
         return
       }
