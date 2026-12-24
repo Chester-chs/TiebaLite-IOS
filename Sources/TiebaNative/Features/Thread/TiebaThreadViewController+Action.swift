@@ -78,7 +78,7 @@ extension TiebaThreadViewController {
     guard requireLogin(), runOnce("collect") else { return }
     let wasCollected = isCollected
     let next = !wasCollected
-    didToggleCollect = true
+    collectToggledUid = TiebaSession.activeUid
     applyCollectedState(next)
     TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
     Task { @MainActor in

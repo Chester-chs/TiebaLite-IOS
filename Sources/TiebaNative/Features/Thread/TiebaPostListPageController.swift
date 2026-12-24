@@ -298,6 +298,12 @@ class TiebaPostListPageController: UIViewController {
     return incoming.filter { seen.insert($0.id).inserted }
   }
 
+  /// 请求途中换了账号：里面的赞、投票、收藏都是旧账号的，整份不用，按加载失败处理、留下重试入口。
+  /// uid = 发请求时的 TiebaSession.activeUid。
+  func requireAccount(_ uid: String) throws {
+    guard uid == TiebaSession.activeUid else { throw TiebaAccountChangedError() }
+  }
+
   var presenterViewController: UIViewController { parent ?? self }
 
   /// 查看器顶栏标题：回复文字前 30 字（与旧实现同规则）。
@@ -395,4 +401,8 @@ class TiebaPostListPageController: UIViewController {
   func handlePostEvent(_ index: Int, _ event: TiebaPostRowEvent) {}
   /// 状态视图/列表切换后同步各页自己的 chrome（帖子页的浮动栏靠它显隐）。
   func applyChromeVisibility() {}
+}
+
+private struct TiebaAccountChangedError: LocalizedError {
+  var errorDescription: String? { "账号已切换，请重新加载" }
 }

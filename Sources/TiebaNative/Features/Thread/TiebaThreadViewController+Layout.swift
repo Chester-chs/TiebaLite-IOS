@@ -76,23 +76,36 @@ extension TiebaThreadViewController {
     return nil
   }
 
-  /// 裁掉开头的楼层后，把刚才读的那一行放回屏幕上原来的位置。
-  func restoreReading(at anchor: (postId: String, offset: CGFloat)) {
-    guard let index = rowPosts.firstIndex(where: { $0.id == anchor.postId }) else { return }
-    let collectionView = list.collectionView
-    // 旧的滚动量此刻压在新列表的末尾，量布局时会被当成又触底一次、连着翻好几页。
-    list.reachEndArmed = false
-    collectionView.layoutIfNeeded()
-    if let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame {
-      setScrollOffset(frame.minY - anchor.offset)
+  /// 裁掉开头的楼层、或换了只看楼主 / 排序之后，把滚动位置摆对。
+  /// 摆好之前 loadMore 不理会触底：旧的滚动量压在新列表末尾，会连着翻好几页。
+  func settleScrollPosition(readingAnchor anchor: (postId: String, offset: CGFloat)?) {
+    if let anchor {
+      restoreReading(at: anchor)
+    } else {
+      // 换档；或者正在读的楼层也被裁掉了，离它最近的就是剩下的第一条回复。
+      scrollToRepliesIfPassed()
     }
+    restoresReadingPosition = false
+    scrollsToReplies = false
+    // 按摆好的位置重新判断一次触底：短列表填不满一屏，要接着翻页。
     list.reachEndArmed = true
     list.reachEndGateDirty = true
+    list.setNeedsLayout()
   }
 
-  /// 换了只看楼主 / 排序后从回复开头看起：工具栏已经滚出屏幕顶部才动，停在工具栏上。
+  /// 把刚才读的那一行放回屏幕上原来的位置。
+  private func restoreReading(at anchor: (postId: String, offset: CGFloat)) {
+    guard let index = rowPosts.firstIndex(where: { $0.id == anchor.postId }) else { return }
+    let collectionView = list.collectionView
+    collectionView.layoutIfNeeded()
+    guard let frame = collectionView.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame
+    else { return }
+    setScrollOffset(frame.minY - anchor.offset)
+  }
+
+  /// 从回复开头看起：工具栏已经滚出屏幕顶部才动，停在工具栏上。
   /// 不动的话，长列表换成短列表会直接停在末尾。
-  func scrollToRepliesIfPassed() {
+  private func scrollToRepliesIfPassed() {
     let collectionView = list.collectionView
     collectionView.layoutIfNeeded()
     guard let main = lastPublishedModels.first, main.isMain,

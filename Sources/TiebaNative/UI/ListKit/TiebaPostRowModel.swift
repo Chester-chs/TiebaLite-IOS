@@ -47,7 +47,9 @@ enum TiebaPostRowIdentity {
     let author = "\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|"
       + "\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)"
     let counts = "\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(post.subPostNum)"
-    return "\(post.id)|\(post.floor)|\(author)|\(post.createTimeMs)|\(counts)|\(poll)|"
+    // 楼中楼预览：总数没变，露出来的那三条也可能换了。
+    let subPosts = post.subPosts.map(\.id).joined(separator: ",")
+    return "\(post.id)|\(post.floor)|\(author)|\(post.createTimeMs)|\(counts)|\(poll)|\(subPosts)|"
       + "\(post.content.count)|\(images)|\(post.plainText)"
   }
 }

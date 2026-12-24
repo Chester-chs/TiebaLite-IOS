@@ -434,6 +434,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
+    let uid = TiebaSession.activeUid
     if rowPosts.isEmpty {
       emptySurface.isHidden = true
       showState(.loading)
@@ -451,6 +452,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           forumId: self.forumId,
           page: 1
         )
+        try self.requireAccount(uid)
         self.apply(page, replacing: true, generation: generation, editsBefore: edits)
         if generation == self.loadGeneration, self.isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
@@ -477,6 +479,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     list.footerState = .loading
     let generation = loadGeneration
     let edits = editRevision
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
       var didFail = false
       defer {
@@ -495,6 +498,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           page: self.currentPage + 1
         )
         guard generation == self.loadGeneration else { return }
+        try self.requireAccount(uid)
         self.apply(page, replacing: false, generation: generation, editsBefore: edits)
       } catch {
         guard generation == self.loadGeneration else { return }

@@ -312,7 +312,8 @@ enum TiebaThreadAPI {
         page: page,
         postId: postId,
         seeLz: seeLz,
-        sort: sort
+        sort: sort,
+        cacheMark: cacheMark
       )
       // 先取时间再解码、落缓存：这一页自己写进缓存的时间不会早于它。
       let fetchedAt = TiebaPageCache.nowMilliseconds()
@@ -386,7 +387,8 @@ enum TiebaThreadAPI {
         page: page,
         postId: postId,
         seeLz: seeLz,
-        sort: sort
+        sort: sort,
+        cacheMark: cacheMark
       ) else { return }
       guard TiebaPageCache.isScopeCurrent(scope),
             (try? await decodePageData(data, threadId: threadId, page: page)) != nil else { return }
@@ -410,11 +412,14 @@ enum TiebaThreadAPI {
     page: Int,
     postId: String?,
     seeLz: Bool,
-    sort: TiebaThreadSort
+    sort: TiebaThreadSort,
+    cacheMark: Int
   ) async throws -> Data {
     // 业务语义合并键：预热、SWR 回源与用户进帖拉的是同一页时必须合并在途
     // （commonRequest 的毫秒时间戳让 body 哈希必不同，不传键合并率恒 0）。
-    let coalescingKey = "threadpage|\(threadId)|\(page)|\(postId ?? "")|\(seeLz ? "lz" : "all")|\(sort.rawValue)"
+    // 带上缓存代际：点赞后重新拉的这一页，不能并到点赞前就在途的请求上，拿回旧状态。
+    let coalescingKey = "threadpage|\(threadId)|\(page)|\(postId ?? "")|\(seeLz ? "lz" : "all")"
+      + "|\(sort.rawValue)|\(cacheMark)"
     return try await TiebaForumAPI.protoPost(
       path: "/c/f/pb/page",
       cmd: "302001&format=protobuf",
@@ -531,9 +536,13 @@ enum TiebaThreadAPI {
 
     var posts = data.postList.map { post($0, threadId: threadId, users: users) }
     // firstFloorPost 恒并入头部（倒序时楼主楼可能只在这里下发）；按 id 去重。
+    // 热门档不带楼层号，这里补成 1 楼：钉主贴、挂投票、补图都按 floor == 1 认。
     if data.hasFirstFloorPost, data.firstFloorPost.id != 0 || !data.firstFloorPost.content.isEmpty {
-      let first = post(data.firstFloorPost, threadId: threadId, users: users)
-      if !posts.contains(where: { $0.id == first.id }) {
+      var first = post(data.firstFloorPost, threadId: threadId, users: users)
+      if first.floor == 0 { first.floor = 1 }
+      if let index = posts.firstIndex(where: { $0.id == first.id }) {
+        posts[index].floor = first.floor
+      } else {
         posts.insert(first, at: 0)
       }
     }

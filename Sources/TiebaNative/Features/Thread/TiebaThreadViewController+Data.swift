@@ -16,6 +16,7 @@ extension TiebaThreadViewController {
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
+    let uid = TiebaSession.activeUid
     isLoading = true
     isLoadingMore = false
     // 换档要等一次服务端往返（~1.3s）：期间挂个 spinner 药丸，否则点完界面毫无反应
@@ -38,6 +39,7 @@ extension TiebaThreadViewController {
           preferCache: false
         )
         guard generation == self.loadGeneration else { return }
+        try self.requireAccount(uid)
         self.apply(
           page, replacing: true, generation: generation, editsBefore: edits, keepMain: true)
         self.pill.hide()
@@ -60,6 +62,7 @@ extension TiebaThreadViewController {
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
+    let uid = TiebaSession.activeUid
     Task { @MainActor in
       defer {
         if generation == self.loadGeneration { self.isLoading = false }
@@ -74,6 +77,7 @@ extension TiebaThreadViewController {
           cacheNotBefore: self.listFetchedAt
         )
         guard generation == self.loadGeneration else { return }
+        try self.requireAccount(uid)
         self.apply(result, replacing: true, generation: generation, editsBefore: edits)
         if result.current == page {
           self.list.scrollToTop(animated: true)
@@ -122,9 +126,10 @@ extension TiebaThreadViewController {
         }?.id
       }
       thread = page.thread ?? thread
-      if !didToggleCollect, let info = page.thread {
+      let uid = TiebaSession.activeUid
+      if collectToggledUid != uid, let info = page.thread {
         // 从收藏页进来的一定已收藏；其余以服务端为准。
-        isCollected = info.isCollected || fromFavorites
+        isCollected = info.isCollected || (fromFavorites && uid == entryUid)
       }
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
       // 那就保留上一份钉住的主贴（换掉 = 主贴卡整块消失，用户实证"切排序主贴没了"）。
@@ -352,7 +357,7 @@ extension TiebaThreadViewController {
       if self.editRevision != editsBefore {
         self.refreshEditedRows(in: &page, since: editsBefore, main: mainContext)
       }
-      let anchor = self.restoresReadingPosition && self.list.pageKey != key
+      let anchor = self.restoresReadingPosition
         ? self.readingAnchor(within: Set(page.posts.map(\.id)))
         : nil
       self.hasLandedFirstPage = true
@@ -373,13 +378,8 @@ extension TiebaThreadViewController {
       // 主贴行（下标 0）的模型实例没换，重配时 apply 直接返回 —— 页码必须显式只刷工具栏，
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
-      if let anchor {
-        self.restoresReadingPosition = false
-        self.restoreReading(at: anchor)
-      }
-      if self.scrollsToReplies {
-        self.scrollsToReplies = false
-        self.scrollToRepliesIfPassed()
+      if self.restoresReadingPosition || self.scrollsToReplies {
+        self.settleScrollPosition(readingAnchor: anchor)
       }
       self.scrollToLandingPostIfNeeded()
       self.refreshMediaVisibility()
