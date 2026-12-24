@@ -227,8 +227,12 @@ enum TiebaFollowedForums {
     }
     lock.withLock {
       guard generation == cacheGeneration, let current = memory else { return }
-      let filtered = current.forums.filter { $0.forumId != forumId }
-      memory = CacheEntry(expiresAt: current.expiresAt, forums: filtered, day: current.day)
+      // 内存里可能还是昨天的列表，而写盘一律记成今天的：先摘掉旧勾号，否则昨天签过的吧
+      // 今天全算已签，一键签到和自动签到都会跳过它们。
+      let today = dayKey()
+      let forums = current.day == today ? current.forums : withoutSigns(current.forums)
+      let filtered = forums.filter { $0.forumId != forumId }
+      memory = CacheEntry(expiresAt: current.expiresAt, forums: filtered, day: today)
       writeDiskCache(filtered)
     }
   }

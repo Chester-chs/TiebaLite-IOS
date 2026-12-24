@@ -89,6 +89,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     forumContext = TiebaUserCardBridge.consumeProfileContext(matching: uid)
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
+    likeSubmitter.onLikeChange = { [weak self] threadId, liked in
+      self?.applyLike(threadId: threadId, liked: liked)
+    }
     list.isHidden = true
     stateView.isHidden = true
     skeletonView.isHidden = true

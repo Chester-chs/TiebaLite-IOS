@@ -87,21 +87,11 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var classifyId: String?
   var classifies: [TiebaForumClassify] = []
   var expandedIds: Set<String> = []
-  /// 用户点过赞或取消过的帖子（按帖子 id 记）。
-  struct LikeState {
-    /// 最后一次点成的状态；之后有更新的列表数据就跟着服务端改。
-    var liked: Bool
-    /// 每点一次加一。赞、取消、再赞之后状态和第一次相同，只有版本认得出中间又点过。
-    var version = 0
-    /// 有请求在途（同一帖一次只提交一个）。
-    var isSubmitting = false
-    /// 上面的状态定下来时，列表请求发到了第几个（loadSeq）。序号不比它大的请求可能是在这之前
-    /// 发出的，带回来的点赞状态不能用。
-    var settledSeq = 0
-  }
-  var likes: [String: LikeState] = [:]
+  let likeSubmitter = TiebaThreadLikeSubmitter()
   /// 签到请求在途：连点不重复提交。
   var isSubmittingSign = false
+  /// 关注、取消关注请求在途，同样不重复提交。
+  var isSubmittingFollow = false
   /// 板块首屏失败的错误文案（还一条帖子没有时挂在板块提示层上；重拉或拿到帖子即清）。
   var boardErrors: [Int: String] = [:]
   /// 首屏已落地过的板块：区分「还没拉过」和「拉了但一条没有」（后者才提示没有帖子）。
@@ -117,7 +107,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var loadSeq = 0
   var inFlightLoads: [Int: (key: LoadKey, seq: Int, userRefresh: Bool)] = [:]
   /// 列表行按 currentTab 生成。离屏时只暂存数据，回到该板块再交给对应列表。
-  var pendingBoardPages: [Int: (key: LoadKey, seq: Int, result: TiebaForumFeedPage)] = [:]
+  var pendingBoardPages: [Int: (key: LoadKey, mark: LoadMark, result: TiebaForumFeedPage)] = [:]
+  /// 发列表请求前记下本机改到了第几次。回来时对得上，才能用它带的点赞、关注和签到状态。
+  struct LoadMark {
+    /// 见 TiebaThreadLikeSubmitter.reconcile。
+    let likes: Int
+    /// 见 cardRevision。
+    let card: Int
+  }
+  /// 用户改过几次名片上的状态：点关注、关注有了结果、签到成功各加一。
+  var cardRevision = 0
   /// 首屏先用了过期缓存、还要再请求一次的板块。
   var boardsToRefresh: Set<Int> = []
   /// 当前请求收尾后要自动接着拉下一页的板块（上一页没有可看的帖子，或首屏请求期间滑到了底）。
@@ -275,9 +274,11 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
-    // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
     let columnWidth = view.bounds.width
-    for driver in drivers.values { driver.updateWidth(columnWidth) }
+    // 行宽契约 = 列表宽 − 2×horizontalInset。各板块的列表都与本页同宽；声明的内缩是 0，
+    // 但 iPad 上内容列限宽居中，要减掉两侧留白，否则测好的行全部对不上宽度。
+    let rowWidth = columnWidth - TiebaLayout.columnInset(for: columnWidth) * 2
+    for driver in drivers.values { driver.updateWidth(rowWidth) }
     if pagingBuilt, columnWidth > 0 {
       let height = pagingHeaderHeight(forWidth: columnWidth)
       if lastPagingHeaderHeight != height {

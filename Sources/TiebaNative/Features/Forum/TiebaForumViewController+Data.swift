@@ -84,6 +84,7 @@ extension TiebaForumViewController {
     let skipsCache = userRefresh || revalidating || (card != nil && needsAccountState)
     loadSeq += 1
     let seq = loadSeq
+    let mark = LoadMark(likes: likeSubmitter.mark, card: cardRevision)
     inFlightLoads[tab] = (key, seq, userRefresh)
     pendingBoardPages[tab] = nil
     boardsToAutoFill.remove(tab)
@@ -135,7 +136,7 @@ extension TiebaForumViewController {
             self.boardsToRefresh.insert(tab)
           } else {
             // 置顶帖跨板块共用，离屏回包不能改动正在展示的行索引。
-            self.pendingBoardPages[tab] = (key, seq, result)
+            self.pendingBoardPages[tab] = (key, mark, result)
           }
           return
         }
@@ -148,7 +149,7 @@ extension TiebaForumViewController {
             && (self.pages[tab] > 1 || self.presentedViewController != nil
               || self.boardLists[tab]?.content.isAtTop != true)
         }
-        self.apply(result, tab: tab, page: page, seq: seq, keepsRows: keepsRows)
+        self.apply(result, tab: tab, page: page, mark: mark, keepsRows: keepsRows)
         guard current.userRefresh else { return }
         if !result.isFromCache {
           TiebaSceneHaptics.fire("toggle")
@@ -219,8 +220,8 @@ extension TiebaForumViewController {
     // 板块表还没到：进吧的请求回来发现换了账号，会自己按新账号重来。
     guard pagingBuilt else { return }
     card = card?.withoutAccountState()
-    likes.removeAll()
     isSubmittingSign = false
+    isSubmittingFollow = false
     for tab in boards.indices { resetBoard(tab) }
     updateHeader()
     load(tab: currentTab, page: 1)
@@ -258,12 +259,16 @@ extension TiebaForumViewController {
     continueLoading(tab)
   }
 
-  /// `seq`：取这份数据的请求序号，用来判断它是不是点赞之前发出的。
+  /// `mark`：发请求前的记号，之后才点的赞、关注和签到以本机为准。
   /// `keepsRows`：只更新吧名片，帖子列表不动，有新帖时提示一句。
-  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, seq: Int, keepsRows: Bool = false) {
+  func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, mark: LoadMark, keepsRows: Bool = false) {
     // 旧缓存里的名片不能盖掉已经拿到的关注、签到状态。
     if let card = result.card, !result.isFromCache || needsAccountState {
-      self.card = card
+      if let current = self.card, !needsAccountState, mark.card != cardRevision {
+        self.card = card.keepingAccountState(of: current)
+      } else {
+        self.card = card
+      }
       cardIsFromCache = result.isFromCache
       if !card.tbs.isEmpty { TiebaBackgroundSnapshot.shared.tbs = card.tbs }
       if !result.classifies.isEmpty { classifies = result.classifies }
@@ -278,7 +283,7 @@ extension TiebaForumViewController {
     }
     let visibleBefore = page == 1 ? 0 : makeTypedInputs().count
     var threads = result.threads
-    reconcileLikes(in: &threads, seq: seq, isFromCache: result.isFromCache)
+    likeSubmitter.reconcile(&threads, since: result.isFromCache ? 0 : mark.likes)
     rowInputsVersion += 1
     if page == 1 {
       buckets[tab] = threads

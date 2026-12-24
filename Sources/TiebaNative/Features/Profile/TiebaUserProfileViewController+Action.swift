@@ -313,13 +313,10 @@ extension TiebaUserProfileViewController {
   }
 
   /// 点赞是帖子级的：回复 tab 里同一帖可能占好几行，要一起变。
-  /// 已经是这个状态的行不动，计数才不会重复加减。
   func applyLike(threadId: String, liked: Bool) {
     updatePosts { input in
-      guard input.item.threadId == threadId, input.item.hasAgree != liked else { return false }
-      input.item.hasAgree = liked
-      input.item.zanNum = max(0, input.item.zanNum + (liked ? 1 : -1))
-      return true
+      guard input.item.threadId == threadId else { return false }
+      return input.item.setLiked(liked)
     }
   }
 

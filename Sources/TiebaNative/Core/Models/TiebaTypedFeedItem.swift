@@ -190,6 +190,15 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
     return (id, nil)
   }
 
+  /// 改红心并同步计数；本来就是这个状态时不动，返回 false。
+  @discardableResult
+  public mutating func setLiked(_ liked: Bool) -> Bool {
+    guard hasAgree != liked else { return false }
+    hasAgree = liked
+    zanNum = max(0, zanNum + (liked ? 1 : -1))
+    return true
+  }
+
   /// 复制帖子纯文本（标题 + 正文，不含图片）。
   public var plainTextForCopy: String {
     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -437,12 +446,24 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     mix(item.isVideo ? 1 : 0)
     mix(item.forumIdentity ? 1 : 0)
     mix(item.showForumPill ? 1 : 0)
+    // 行模型里用到的字段都要混进来，少一个就会拿到旧模型（看大图、存图用的还是旧地址）。
+    mixStr(item.videoPoster)
+    switch item.showIpLocationOverride {
+    case .none: mix(0)
+    case .some(false): mix(1)
+    case .some(true): mix(2)
+    }
     mix(UInt64(item.mediaList.count))
     for m in item.mediaList {
       mixStr(m.src)
+      mixStr(m.smallSrc)
+      mixStr(m.originSrc)
       mix(m.width.bitPattern)
       mix(m.height.bitPattern)
+      mix(m.isLongPic ? 1 : 0)
+      mix(m.showOriginalBtn ? 1 : 0)
     }
+    mix(item.isShareThread ? 1 : 0)
     if let origin = item.originThread {
       mixStr(origin.threadId)
       mixStr(origin.forumName)

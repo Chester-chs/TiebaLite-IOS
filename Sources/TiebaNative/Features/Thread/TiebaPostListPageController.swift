@@ -20,8 +20,13 @@ class TiebaPostListPageController: UIViewController {
       forName: TiebaSession.didChangeNotification, object: nil, queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
-        // 被别的页面盖住时先不动，再次出现时会自己对一遍。
-        guard let self, self.isOnScreen else { return }
+        guard let self else { return }
+        // 被别的页面盖住时先不动，再次出现时会自己对一遍。盖着时换走又换回来，那时只比账号
+        // 看不出变过，所以先记下。
+        guard self.isOnScreen else {
+          if TiebaSession.activeUid != self.accountUid { self.missedAccountChange = true }
+          return
+        }
         self.reloadIfAccountChanged()
       }
     }
@@ -80,6 +85,8 @@ class TiebaPostListPageController: UIViewController {
   private(set) var accountUid = TiebaSession.activeUid
   /// 每换一次账号加一。投票、点踩和整页测量开始前记下它，结果回来对不上就不用。
   private(set) var accountEpoch = 0
+  /// 被别的页面盖住期间换过账号，哪怕后来又换了回来。
+  private var missedAccountChange = false
   /// 本机改过赞 / 踩 / 投票的楼层 → 改动序号（见 markEdited / keepsLocalState）。
   private var editedRows: [String: Int] = [:]
   var editRevision: Int { TiebaThreadLedger.shared.revision }
@@ -272,7 +279,8 @@ class TiebaPostListPageController: UIViewController {
   /// 登录会连发几次会话通知，资料回填也发同一条，uid 没变就不动。
   func reloadIfAccountChanged() {
     let uid = TiebaSession.activeUid
-    guard uid != accountUid else { return }
+    guard uid != accountUid || missedAccountChange else { return }
+    missedAccountChange = false
     accountUid = uid
     accountEpoch += 1
     // 在途的请求到此全部作废，由下面这次重取接手。
@@ -306,19 +314,23 @@ class TiebaPostListPageController: UIViewController {
     TiebaThreadLedger.Key(uid: accountUid, threadId: ledgerThreadId, item: item)
   }
 
-  /// 点赞 / 取消。objType：3 = 整帖（postId 是首楼），1 = 楼层，2 = 楼中楼的回复。
+  /// 点赞 / 取消。objType：3 = 整帖（postId 是首楼 id，没把握就传空串），1 = 楼层，2 = 楼中楼的回复。
   func submitLike(_ liked: Bool, item: TiebaThreadLedger.Item, postId: String, objType: Int) {
     let key = ledgerKey(item)
     TiebaThreadLedger.shared.set(
       liked,
       for: key,
       send: { liked in
+        guard item != .threadLike else {
+          try await TiebaThreadLedger.shared.sendThreadLike(liked, for: key, knownFirstPostId: postId)
+          return
+        }
         try await TiebaThreadActionAPI.setAgree(
           threadId: key.threadId, postId: postId, agree: liked, objType: objType, uid: key.uid)
       },
       finish: { [weak self] liked, failure in
-        guard failure == nil else {
-          self?.announce(success: false, text: "点赞失败，请稍后重试")
+        if let failure {
+          self?.announce(success: false, text: TiebaThreadLedger.likeFailureText(failure))
           return
         }
         self?.announce(success: true, text: liked ? "点赞成功" : "已取消点赞")
@@ -429,6 +441,8 @@ class TiebaPostListPageController: UIViewController {
   enum State {
     case loading
     case empty
+    /// 有回复，但全被「隐藏屏蔽内容」挡掉了。
+    case blocked(canLoadMore: Bool)
     case error(String)
   }
 
@@ -444,6 +458,19 @@ class TiebaPostListPageController: UIViewController {
       config.image = UIImage(systemName: "bubble.left")
       config.text = "暂无回复"
       config.secondaryText = emptySecondaryText
+      stateView.configuration = config
+    case .blocked(let canLoadMore):
+      var config = UIContentUnavailableConfiguration.empty()
+      config.image = UIImage(systemName: "bubble.left.and.bubble.right")
+      config.text = canLoadMore ? "前面的回复都没能显示" : "回复都被屏蔽了"
+      config.secondaryText = canLoadMore ? "后面还有，可以接着加载" : "关闭「隐藏屏蔽内容」后可以看到"
+      var button = UIButton.Configuration.borderedProminent()
+      button.title = canLoadMore ? "继续加载" : "刷新"
+      config.button = button
+      config.buttonProperties.primaryAction = UIAction { [weak self] _ in
+        TiebaSceneHaptics.fire("press")
+        if canLoadMore { self?.continueBlockedPage() } else { self?.reload() }
+      }
       stateView.configuration = config
     case .error(let message):
       var config = UIContentUnavailableConfiguration.empty()
@@ -495,6 +522,8 @@ class TiebaPostListPageController: UIViewController {
   func applyInsets() {}
   func reload() {}
   func loadMore() {}
+  /// 整页回复都被屏蔽时，用户点了「继续加载」。
+  func continueBlockedPage() {}
   func publish(fresh: Bool) {}
   func handlePostEvent(_ index: Int, _ event: TiebaPostRowEvent) {}
   /// 状态视图/列表切换后同步各页自己的 chrome（帖子页的浮动栏靠它显隐）。

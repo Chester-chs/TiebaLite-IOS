@@ -35,6 +35,21 @@ struct TiebaForumCard: Sendable {
     copy.threadCount = threadCount
     return copy
   }
+
+  /// 公开资料和凭据用这一份，关注、等级、签到沿用 `current`：请求发出之后用户又点过关注或签到，
+  /// 这一份带回来的还是点之前的状态。
+  func keepingAccountState(of current: TiebaForumCard) -> TiebaForumCard {
+    var copy = self
+    copy.isLike = current.isLike
+    copy.levelId = current.levelId
+    copy.levelName = current.levelName
+    copy.curScore = current.curScore
+    copy.levelupScore = current.levelupScore
+    copy.isSignIn = current.isSignIn
+    copy.contSignNum = current.contSignNum
+    copy.signDay = current.signDay
+    return copy
+  }
 }
 
 struct TiebaForumClassify: Sendable {

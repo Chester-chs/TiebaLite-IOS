@@ -30,10 +30,12 @@ extension TiebaExploreFeedViewController {
       }
       do {
         try Task.checkCancellation()
+        let mark = likeSubmitter.mark
         let result = try await fetch(page: 1)
         guard isCurrentAccount, generation == loadGeneration else { return }
         pageTag = result.pageTag
         items = result.items
+        likeSubmitter.reconcile(&items, since: mark)
         hasMore = result.hasMore
         page = 1 + result.pagesConsumed
         lastLoadedAt = Date()
@@ -79,8 +81,10 @@ extension TiebaExploreFeedViewController {
       }
       do {
         try Task.checkCancellation()
-        let result = try await fetch(page: page)
+        let mark = likeSubmitter.mark
+        var result = try await fetch(page: page)
         guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
+        likeSubmitter.reconcile(&result.items, since: mark)
         page += result.pagesConsumed
         pageTag = result.pageTag
         hasMore = result.hasMore
@@ -201,11 +205,12 @@ extension TiebaExploreFeedViewController {
     guard isCurrentAccount, segment == .personalized || isLoggedIn else { return nil }
     let snapshot = TiebaFeedAPI.cachedSnapshot(segment: snapshotSegment)
     guard !snapshot.isEmpty else { return nil }
-    let filtered = TiebaFeedFilter.visible(
+    var filtered = TiebaFeedFilter.visible(
       snapshot,
       filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true),
       applyQualityThresholds: segment == .personalized
     )
+    likeSubmitter.reconcile(&filtered, since: 0)
     return filtered.isEmpty ? nil : filtered
   }
 

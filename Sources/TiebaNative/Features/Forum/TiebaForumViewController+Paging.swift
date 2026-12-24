@@ -269,7 +269,7 @@ extension TiebaForumViewController {
       if pending.key == loadKey(tab: index, page: pending.key.page) {
         // 名片还缺当前账号的状态时可以补齐；否则保留最新的关注、签到状态。
         if !needsAccountState { pending.result.card = nil }
-        apply(pending.result, tab: index, page: pending.key.page, seq: pending.seq)
+        apply(pending.result, tab: index, page: pending.key.page, mark: pending.mark)
         continueLoading(index)
         return
       }

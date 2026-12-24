@@ -62,8 +62,10 @@ extension TiebaThreadViewController {
   /// 时映射层会拿**帖子 id** 顶上（TiebaThreadAPI 的兜底），拿它当 post_id 发出去
   /// 服务端按"该楼层不存在"回错，表现就是"点收藏永远失败"（旧实现/Kotlin 传的都是
   /// 首楼 id：旧实现 = 钉住主贴 id，Kotlin = 可见楼 id）。
+  ///
+  /// 屏上钉着的主贴也可能是整页第一条顶替的（见 apply），楼层号是 1 才算数；没有就回空串。
   private var firstFloorPostId: String {
-    if let id = mainPost?.id, !id.isEmpty { return id }
+    if let main = mainPost, main.floor == 1, !main.id.isEmpty { return main.id }
     let fromThread = thread?.firstPostId ?? ""
     // 与帖子 id 相同即可断定那是映射层的兜底值，不是真首楼 id。
     return (fromThread.isEmpty || fromThread == threadId) ? "" : fromThread
@@ -77,7 +79,9 @@ extension TiebaThreadViewController {
     favoritesHintUid = nil
     let next = !isCollected
     let key = ledgerKey(.collect)
-    let postId = firstFloorPostId
+    // 收藏接口认任何一层的 id，它同时是「上次看到哪」：没有首楼就用屏上第一条。
+    let postId = firstFloorPostId.isEmpty
+      ? (mainPost?.id ?? posts.first?.id ?? "") : firstFloorPostId
     TiebaThreadLedger.shared.set(
       next,
       for: key,
@@ -87,10 +91,14 @@ extension TiebaThreadViewController {
       },
       // 强引用本页：缩略图取自主贴，退出帖子页之后才等到结果也要写进去。
       finish: { collected, failure in
-        if collected {
-          self.saveFavoriteImages(threadId: key.threadId)
-        } else {
-          self.removeFavoriteImages(threadId: key.threadId)
+        let isUnknown = failure.map(TiebaThreadActionAPI.isOutcomeUnknown) ?? false
+        // 结果没确认就先不动缩略图：收藏可能其实成功了，删掉收藏页就没有图了。
+        if !isUnknown {
+          if collected {
+            self.saveFavoriteImages(threadId: key.threadId)
+          } else {
+            self.removeFavoriteImages(threadId: key.threadId)
+          }
         }
         guard let failure else {
           if self.isOnScreen { TiebaSceneHaptics.fire("action-success") }
@@ -98,6 +106,10 @@ extension TiebaThreadViewController {
         }
         // 点的时候已经提示过成功，没成就要更正，离开了这一页也一样。
         TiebaSceneHaptics.fire("action-fail")
+        guard !isUnknown else {
+          TiebaStatusPill.shared.show(message: "网络中断，收藏结果未确认，刷新后可查看", style: .error)
+          return
+        }
         // 透出真实原因：LocalizedError 的文案优先；网络层错误（超时/断连）不是
         // LocalizedError，只有 localizedDescription 有内容——只读前者会让失败一律
         // 退化成兜底的"收藏失败"，查不到真因（用户 2026-09-19 复报）。
@@ -130,7 +142,7 @@ extension TiebaThreadViewController {
     // 主贴（1 楼）的赞在服务端是**帖级赞**：obj_type=3 + 首楼 pid。拿 obj_type=1 打首楼
     // 会被服务端按"楼层不存在"拒绝——issue #13 反馈的"帖子页主贴右上角红心 100% 失败"，
     // 而底栏浮条用同一个 pid + obj_type=3 是成功的。所以主贴红心也走帖级链路。
-    if post.id == mainPost?.id {
+    if post.id == firstFloorPostId {
       agreeThread()
       return
     }
@@ -144,16 +156,15 @@ extension TiebaThreadViewController {
   /// 帖级点赞：底栏浮条和主贴红心共用。
   private func agreeThread() {
     guard let thread, requireLogin(),
-          !inFlight.contains("disagree:\(mainPost?.id ?? "")")
+          !inFlight.contains("disagree:\(firstFloorPostId)")
     else { return }
     // 触觉在**触摸回调里同步发**，不等请求也不等界面刷新。
     TiebaSceneHaptics.fire("like")
     submitLike(
       !thread.hasAgree,
       item: .threadLike,
-      // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
-      // 几乎恒有 mainPost，这条只是兜底）。
-      postId: firstFloorPostId.isEmpty ? threadId : firstFloorPostId,
+      // 没有首楼 id 时传空串，提交前会现查（见 sendThreadLike）。
+      postId: firstFloorPostId,
       objType: 3)
   }
 
@@ -262,8 +273,8 @@ extension TiebaThreadViewController {
 
   func openSubPosts(_ post: TiebaThreadPost) {
     guard !post.id.isEmpty else { return }
-    // 主贴一定是首楼：楼中楼页靠楼层号认出它，赞它时才会按整帖的赞提交。
-    let floor = post.id == mainPost?.id ? 1 : post.floor
+    // 楼中楼页靠楼层号认出首楼，赞它时才会按整帖的赞提交。
+    let floor = post.id == firstFloorPostId ? 1 : post.floor
     TiebaNavigator.shared.navigate(
       .subposts(
         threadId: threadId,
@@ -399,7 +410,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
   /// 不额外发一次取消赞请求），失败把赞态与 thread 浮条一起回滚。
   private func toggleDisagree(postId: String) {
     guard let snapshot = sourcePost(id: postId) else { return }
-    let isMain = postId == mainPost?.id
+    let isMain = postId == firstFloorPostId
     let actionKey = "disagree:\(postId)"
     // 踩和赞是服务端同一个互斥状态，同时在途时谁先回来都会把另一个退错。
     guard requireLogin(),
@@ -407,8 +418,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           runOnce(actionKey)
     else { return }
     let next = !snapshot.isDisagree
-    // 主贴踩落到首楼 id（与点赞同判据）；objs_type 3 = 帖级、1 = 楼层。
-    let targetPostId = isMain && firstFloorPostId.isEmpty == false ? firstFloorPostId : postId
+    // obj_type 与点赞同判据：3 = 帖级（首楼）、1 = 楼层。
     let objType = isMain ? 3 : 1
     let clearsAgree = next && snapshot.isAgree
     let clearsThreadAgree = next && isMain && thread?.hasAgree == true
@@ -424,7 +434,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       do {
         try await TiebaThreadActionAPI.setDisagree(
           threadId: self.thread?.id ?? self.threadId,
-          postId: targetPostId,
+          postId: postId,
           disagree: next,
           objType: objType,
           uid: uid

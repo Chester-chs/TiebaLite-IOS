@@ -130,13 +130,15 @@ extension TiebaThreadViewController {
       // 拿整页第一条顶替只限普通方式打开的第 1 页：带锚点或跳到后面的页，第一条是普通回复。
       let op = page.posts.first { $0.floor == 1 }
       if keepMain {
-        if mainPost == nil { mainPost = op }
+        // 屏上的主贴是顶替的（见下），等到真首楼就换过来。
+        if let op, mainPost?.floor != 1 { mainPost = op }
       } else if let op = op ?? (anchor == nil && page.current <= 1 ? page.posts.first : nil) {
         mainPost = op
       }
       posts = Self.uniquePosts(page.posts, excluding: Set([mainPost?.id].compactMap { $0 }))
       scrollsToReplies = keepMain
       restoresReadingPosition = false
+      autoFilledPages = 0
     } else {
       // 翻页回来的帖子信息可能比屏上的旧（点赞数、已赞、回复数）：只在还没有时补上。
       if thread == nil { thread = page.thread }
@@ -375,6 +377,11 @@ extension TiebaThreadViewController {
       // 提前返回，页码只能走「就地更新 + 只刷工具栏」；写回放在 MainActor 上，
       // 避免后台测量线程去动行视图已经持有的模型。
       if let main = page.models.first(where: { $0.isMain }) { main.updateToolbar(toolbar) }
+      guard !page.models.isEmpty else {
+        self.landBlockedPage(stagedHeadKey: staging ? key : nil, generation: generation)
+        return
+      }
+      self.autoFilledPages = 0
       TiebaPostRowMetrics.shared.prepare(pageKey: key, models: page.models)
       TiebaKindRowPages.shared.publish(
         pageKey: key, kinds: Array(repeating: .post, count: page.models.count))
@@ -399,6 +406,28 @@ extension TiebaThreadViewController {
     } else {
       driver.publishPrepared(
         fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land, replay: replay)
+    }
+  }
+
+  /// 没有主贴（从中间某页进来），这批回复又全被屏蔽规则藏掉了。列表没有行就不会露出来，
+  /// 也报不了触底，要在这里接着往后找；连着几页都没有就停下，由用户点「继续加载」。
+  private func landBlockedPage(stagedHeadKey: String?, generation: Int) {
+    scrollsToReplies = false
+    restoresReadingPosition = false
+    // 只是首屏头几楼没有，后面的楼层还没测。
+    if let stagedHeadKey {
+      scheduleFirstScreenTailAppend(headKey: stagedHeadKey, generation: generation)
+      return
+    }
+    // 上一页的行还在列表里：不拿掉的话，下次 showList 会先把它们露出来。
+    list.setPage(pageKey: "\(pageKey)-cleared")
+    refreshMediaVisibility()
+    if hasMore, autoFilledPages < Self.maxAutoFilledPages {
+      autoFilledPages += 1
+      showState(.loading)
+      loadMore()
+    } else {
+      showState(.blocked(canLoadMore: hasMore))
     }
   }
 

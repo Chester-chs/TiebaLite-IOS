@@ -274,7 +274,7 @@ public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked S
 /// 都会复现"点进帖子退回来只剩一张卡"的静默留白，所以收敛到一处：
 ///   - 整页淘汰，不逐行（半个页面的高度缺失比多留几页更糟）；
 ///   - **在显页跳过**（用户正在看的页被挤掉 = 行内容静默留白，见 TiebaRowPagePins）；
-///   - 全部 pinned 时允许暂时超上限（宁可多留，不可删在显页）；
+///   - 全部 pinned 时允许暂时超上限（宁可多留，不可删在显页，也不删刚发布的这一页）；
 ///   - maxPages = 8（上一页 + 当前页 + 预取页）。
 ///
 /// Value 由调用方定形（行模型数组 / 页记录 / 原始字典都行），order 由本类维护。
@@ -302,7 +302,8 @@ public nonisolated final class TiebaPageStore<Key: Hashable, Value>: @unchecked 
       var overflow = pages.count - maxPages
       for entry in pages.sorted(by: { $0.value.order < $1.value.order }) {
         guard overflow > 0 else { break }
-        guard !pinned.contains(pinKey(entry.key)) else { continue }
+        // 别的页都在显时，唯一没登记的就是刚发布的这一页（列表随后才登记它）。
+        guard entry.key != key, !pinned.contains(pinKey(entry.key)) else { continue }
         pages.removeValue(forKey: entry.key)
         overflow -= 1
       }

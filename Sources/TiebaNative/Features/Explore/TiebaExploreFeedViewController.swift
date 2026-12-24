@@ -131,6 +131,9 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
     stateView.passesThroughBackgroundTouches = true
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    likeSubmitter.onLikeChange = { [weak self] threadId, liked in
+      self?.applyLike(threadId: threadId, liked: liked)
+    }
     // 按下预载：手指按住卡片约 0.08 秒就开始拉这帖首屏（松手进帖时内存命中或合并在途请求）。
     list.onRowPressBegan = { [weak self] index in
       guard let id = self?.item(at: index)?.id, !id.isEmpty else { return }

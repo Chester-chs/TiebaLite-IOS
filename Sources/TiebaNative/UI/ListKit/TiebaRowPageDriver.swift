@@ -28,6 +28,9 @@ public final class TiebaRowPageDriver {
   /// 上次发布带的"落地钩子"（搜索页的 reveal 用它）。与发布路径同生命周期：
   /// 宽度未就位而被推迟的那次发布，补发落地时也要补跑它 —— 否则首屏会停在隐藏状态。
   private var lastOnLanded: (@MainActor () -> Void)?
+  /// 有一次整页更换还没分到页键。强类型通道的内容身份在后台算，这期间来一次原地更新
+  /// （换主题、点赞）会顶掉它，换页这件事要由后来的那次接着做完。
+  private var owesNewPage = false
   /// 上一次「宿主自建模型」发布的重推入口：宽度变化 / 缺页自愈时用它以同页键重推。
   /// 两条发布路径互斥 —— 同一屏只走一条发布路径，谁发布谁就把另一条清空。
   private var replayPrepared: (@MainActor () -> Void)?
@@ -246,27 +249,47 @@ public final class TiebaRowPageDriver {
     }
   }
 
+  /// 强类型两条通道共用的开场：排号、记下换页意图，返回这一次要用的落地钩子。
+  ///
+  /// 上一次还没落地就被顶掉时，它的钩子（比如「首屏好了，露出列表」）不会再执行。这次没带
+  /// 钩子就接手它的，否则列表会一直藏着。
+  private func beginTypedPublish(
+    fresh: Bool, onLanded: (@MainActor () -> Void)?
+  ) -> (@MainActor () -> Void)? {
+    let previousUnlanded = landedSeq < publishSeq
+    publishSeq += 1
+    if fresh { owesNewPage = true }
+    let landing = onLanded ?? (previousUnlanded ? lastOnLanded : nil)
+    lastOnLanded = landing
+    return landing
+  }
+
+  /// 欠着的整页更换在这里分页键；旧行逐行没变、只是尾部追加时沿用原来的键。
+  private func assignTypedPageKey(
+    from previous: [TiebaRowDiff.Entry.Identity], to identities: [TiebaRowDiff.Entry.Identity]
+  ) {
+    guard owesNewPage else { return }
+    owesNewPage = false
+    if !previous.isEmpty, TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities) { return }
+    pageSeq += 1
+    pageKey = "\(keyPrefix)-\(pageSeq)"
+  }
+
   /// 纯强类型信息流发布通道：零 [String: Any]、零 @unchecked Sendable 包装、零字典递归哈希。
   public func publishTypedFeed(
     fresh: Bool,
     onLanded: (@MainActor () -> Void)? = nil,
     makeInputs: @escaping () -> [TiebaTypedFeedRowInput]
   ) {
-    publishSeq += 1
+    let onLanded = beginTypedPublish(fresh: fresh, onLanded: onLanded)
     let seq = publishSeq
     let inputs = makeInputs()
     lastMakeTypedInputs = makeInputs
     lastMakeTypedKindRows = nil
-    lastOnLanded = onLanded
     replayPrepared = nil
     guard lastWidth > 0 else {
       let identities = TiebaTypedFeedRowInput.identities(for: inputs)
-      let appendOnly = !lastTypedIdentities.isEmpty
-        && TiebaTypedFeedRowInput.isPrefix(left: lastTypedIdentities, right: identities)
-      if fresh, !appendOnly {
-        pageSeq += 1
-        pageKey = "\(keyPrefix)-\(pageSeq)"
-      }
+      assignTypedPageKey(from: lastTypedIdentities, to: identities)
       guard !pageKey.isEmpty else { return }
       lastTypedIdentities = identities
       return
@@ -278,12 +301,7 @@ public final class TiebaRowPageDriver {
         TiebaTypedFeedRowInput.identities(for: inputs)
       }.value
       guard let self, seq == self.publishSeq else { return }
-      let appendOnly = !previous.isEmpty
-        && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
-      if fresh, !appendOnly {
-        self.pageSeq += 1
-        self.pageKey = "\(self.keyPrefix)-\(self.pageSeq)"
-      }
+      self.assignTypedPageKey(from: previous, to: identities)
       guard !self.pageKey.isEmpty else { return }
       let key = self.pageKey
       let width = self.lastWidth
@@ -319,21 +337,15 @@ public final class TiebaRowPageDriver {
     onLanded: (@MainActor () -> Void)? = nil,
     makeRows: @escaping () -> [TiebaTypedKindRow]
   ) {
-    publishSeq += 1
+    let onLanded = beginTypedPublish(fresh: fresh, onLanded: onLanded)
     let seq = publishSeq
     let rows = makeRows()
     lastMakeTypedKindRows = makeRows
     lastMakeTypedInputs = nil
-    lastOnLanded = onLanded
     replayPrepared = nil
     guard lastWidth > 0 else {
       let identities = TiebaTypedKindRow.identities(for: rows)
-      let appendOnly = !lastTypedIdentities.isEmpty
-        && TiebaTypedFeedRowInput.isPrefix(left: lastTypedIdentities, right: identities)
-      if fresh, !appendOnly {
-        pageSeq += 1
-        pageKey = "\(keyPrefix)-\(pageSeq)"
-      }
+      assignTypedPageKey(from: lastTypedIdentities, to: identities)
       guard !pageKey.isEmpty else { return }
       lastTypedIdentities = identities
       return
@@ -345,12 +357,7 @@ public final class TiebaRowPageDriver {
         TiebaTypedKindRow.identities(for: rows)
       }.value
       guard let self, seq == self.publishSeq else { return }
-      let appendOnly = !previous.isEmpty
-        && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
-      if fresh, !appendOnly {
-        self.pageSeq += 1
-        self.pageKey = "\(self.keyPrefix)-\(self.pageSeq)"
-      }
+      self.assignTypedPageKey(from: previous, to: identities)
       guard !self.pageKey.isEmpty else { return }
       let key = self.pageKey
       let width = self.lastWidth

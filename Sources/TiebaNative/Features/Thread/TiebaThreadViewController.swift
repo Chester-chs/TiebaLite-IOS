@@ -76,6 +76,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var hasLandedFirstPage = false
   /// 这次换页只是裁掉了开头的楼层：落地后把正在读的那一楼放回原处。
   var restoresReadingPosition = false
+  /// 整页回复都被屏蔽时连着自动翻了几页（见 landBlockedPage）。
+  var autoFilledPages = 0
+  static let maxAutoFilledPages = 3
   /// 换了只看楼主 / 排序：落地后如果回复开头已经滚过去了，就回到那里。
   var scrollsToReplies = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。
@@ -378,9 +381,17 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       } catch {
         guard self.isCurrent(generation) else { return }
         didFail = true
+        // 一行都没有时列表是藏着的，页脚的「重试」看不见。
+        if self.rowPosts.isEmpty, self.list.isHidden { self.showState(.blocked(canLoadMore: true)) }
         if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
       }
     }
+  }
+
+  override func continueBlockedPage() {
+    autoFilledPages = 0
+    showState(.loading)
+    loadMore()
   }
 
   /// 已经有东西可看（只有主贴、一条回复都没有也算）：刷新和失败都不能把它换成整页状态。

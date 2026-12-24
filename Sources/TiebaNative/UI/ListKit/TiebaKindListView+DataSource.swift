@@ -242,15 +242,15 @@ extension TiebaKindListContentView {
     simpleModel(at: index, width: itemWidth)
   }
 
-  /// simple 行模型：**内容身份优先**，位置兜底。
+  /// simple 行模型：有内容身份的行只按身份取。
   /// [精简] 行级度量缓存的键 =（内容身份, 宽度），所以本页的度量页索引被整页 LRU 挤掉
   /// 之后，同一行内容仍能命中（可能是别的页/别的屏测出来的那一份；值身份相同 ⇒ 渲染相同）。
-  /// 位置查询保留：没传内容身份的路径（帖子页、旧调用方）行为不变。
+  /// 身份没命中时不能退回位置：同一页键下旧宽度的索引还在，那个位置上可能是已经删掉的行。
+  /// 位置查询只留给没传内容身份的路径（帖子页、旧调用方）。
   func simpleModel(at index: Int, width: CGFloat) -> TiebaSimpleRowModel? {
     guard !pageKey.isEmpty else { return nil }
-    if let identity = contentIdentity(at: index),
-       let row = TiebaSimpleRowMetrics.shared.row(identity: identity, containerWidth: width) {
-      return row
+    if let identity = contentIdentity(at: index) {
+      return TiebaSimpleRowMetrics.shared.row(identity: identity, containerWidth: width)
     }
     guard let sub = subIndex(at: index) else { return nil }
     return TiebaSimpleRowMetrics.shared.row(pageKey: pageKey, containerWidth: width, index: sub)
@@ -261,13 +261,12 @@ extension TiebaKindListContentView {
     feedModel(at: index, width: itemWidth)
   }
 
-  /// 信息流行模型：内容身份优先，位置兜底（同 simpleModel）。
+  /// 信息流行模型：有内容身份的行只按身份取（同 simpleModel）。
   /// 位置分支是与 TiebaFeedRowView 完全相同的查询（行视图只拿得到 pageKey/下标）。
   func feedModel(at index: Int, width: CGFloat) -> TiebaFeedRowModel? {
     guard !pageKey.isEmpty else { return nil }
-    if let identity = contentIdentity(at: index),
-       let row = TiebaRowMetrics.shared.feedRow(identity: identity, containerWidth: width) {
-      return row
+    if let identity = contentIdentity(at: index) {
+      return TiebaRowMetrics.shared.feedRow(identity: identity, containerWidth: width)
     }
     guard let sub = subIndex(at: index) else { return nil }
     return TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: sub)

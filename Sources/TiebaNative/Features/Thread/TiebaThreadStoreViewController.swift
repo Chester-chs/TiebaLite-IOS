@@ -200,7 +200,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         removedCount = 0
         hasMore = result.hasMore
         list.footerState = hasMore ? .more : .none
-        publish(fresh: true)
+        // 已经有内容就原地更新：整页更换会让正开着的「更多」菜单失效，点了没反应。
+        publish(fresh: displayedItems.isEmpty)
         ensureAvatars()
       } catch {
         guard seq == loadSeq, account == currentAccount else { return }
@@ -554,7 +555,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     }
     removals[tid] = nil
     if keep {
-      publish(fresh: true)
+      publish(fresh: false)
     } else {
       // 撤销期结束或恢复失败后，才清理服务端列表不提供的封面。
       items.removeAll { $0.threadId == tid }

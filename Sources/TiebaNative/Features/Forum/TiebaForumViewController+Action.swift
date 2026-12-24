@@ -280,15 +280,17 @@ extension TiebaForumViewController {
     TiebaSceneHaptics.fire("sheet-present")
     // 面板开着时列表可能刷新、翻页，提交途中也可能切了板块：只记板块和帖子 id，不记行号。
     let tab = currentTab
+    let epoch = accountEpoch
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(item, tab: tab, ids: ids)
+      self?.submitDislike(item, tab: tab, epoch: epoch, ids: ids)
     }
     present(sheet, animated: true)
   }
 
-  func submitDislike(_ item: TiebaTypedFeedItem, tab: Int, ids: String) {
+  /// `epoch` = 打开面板时的账号。换了账号就不提交，回来的结果也不能去动新账号的列表。
+  func submitDislike(_ item: TiebaTypedFeedItem, tab: Int, epoch: Int, ids: String) {
     let threadId = item.id
-    guard !threadId.isEmpty else { return }
+    guard !threadId.isEmpty, isCurrentAccount(epoch) else { return }
     Task { @MainActor in
       do {
         try await TiebaFeedAPI.submitDislike(
@@ -296,6 +298,7 @@ extension TiebaForumViewController {
           dislikeIds: ids,
           forumId: card?.forumId ?? ""
         )
+        guard self.isCurrentAccount(epoch) else { return }
         TiebaSceneHaptics.fire("action-success")
         guard tab == self.currentTab, let list = self.boardLists[tab],
           let index = self.landedInputs[tab]?.firstIndex(where: { $0.item.id == threadId })
@@ -304,9 +307,11 @@ extension TiebaForumViewController {
           return
         }
         list.content.collapseRowThen(atIndex: index) { [weak self] in
-          self?.removeThreads { $0.id == threadId }
+          guard let self, self.isCurrentAccount(epoch) else { return }
+          self.removeThreads { $0.id == threadId }
         }
       } catch {
+        guard self.isCurrentAccount(epoch) else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }
@@ -356,106 +361,35 @@ extension TiebaForumViewController {
       promptLogin("请先登录后再操作")
       return
     }
+    let threadId = item.resolvedThreadTarget().threadId
+    guard !threadId.isEmpty else { return }
     // 刚点过的那次可能还没重排落地，item 仍是点之前的样子：以最近发布的那一行为准。
     let shown = publishedRows[currentTab]?.inputs.first { $0.item.id == id }?.item ?? item
     let liked = !shown.hasAgree
-    var state = likes[id] ?? LikeState(liked: liked)
-    let isSubmitting = state.isSubmitting
-    state.liked = liked
-    state.version += 1
-    state.isSubmitting = true
-    likes[id] = state
     TiebaSceneHaptics.fire("like")
-    applyLike(id: id, liked: liked)
-    // 请求在途时再点只改目标状态，等它回来再决定要不要接着提交。各发各的话，先点的那次迟到
-    // 失败会把后点的状态和计数也退回去。
-    guard !isSubmitting else { return }
-    submitLike(item, confirmed: shown.hasAgree)
-  }
-
-  /// 把 `likes` 里的目标状态提交给服务端。`confirmed` 是服务端当前的状态，失败时退回它。
-  func submitLike(_ item: TiebaTypedFeedItem, confirmed: Bool) {
-    let id = item.id
-    let threadId = item.threadId.isEmpty ? id : item.threadId
-    let knownPostId = item.firstPostId
-    let epoch = accountEpoch
-    Task { @MainActor in
-      var serverState = confirmed
-      // 列表没给首楼 id 时要现查；拿帖子 id 顶替会赞到不存在的楼层。
-      let postId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
-        threadId: threadId, known: knownPostId)
-      while self.isCurrentAccount(epoch), let target = self.likes[id], target.liked != serverState {
-        var succeeded = true
-        do {
-          guard let postId else { throw TiebaForumAPIError.invalidResponse }
-          try await TiebaThreadActionAPI.setAgree(
-            threadId: threadId, postId: postId, agree: target.liked)
-        } catch {
-          // 「已经点过赞」：目标状态其实已经达成。
-          succeeded = TiebaThreadActionAPI.isAlreadyAgreed(error)
-        }
-        if succeeded { serverState = target.liked }
-        // 等结果时换了账号：页面上已经是（或马上换成）别人的状态，这次的成败都不写回去。
-        guard self.isCurrentAccount(epoch), let latest = self.likes[id] else { break }
-        // 已经离开本页就不出声，否则提示会弹在别的页面上。
-        let isShowing = self.viewIfLoaded?.window != nil
-        if succeeded, latest.liked == serverState {
-          if isShowing {
-            TiebaSceneHaptics.fire("action-success")
-            TiebaStatusPill.shared.show(message: serverState ? "点赞成功" : "已取消点赞", style: .success)
-          }
-        } else if !succeeded, latest.version == target.version {
-          self.likes[id]?.liked = serverState
-          self.applyLike(id: id, liked: serverState)
-          if isShowing {
-            TiebaSceneHaptics.fire("action-fail")
-            TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-          }
-        }
-        // 其余是等结果时又点过：旧请求的成败都不算数，回到循环按最后一次点击决定还要不要提交。
-      }
-      // 换过账号的话整份点赞状态已经清掉重记，这里不能再动。
-      guard epoch == self.accountEpoch else { return }
-      self.likes[id]?.isSubmitting = false
-      self.likes[id]?.settledSeq = self.loadSeq
+    applyLike(threadId: threadId, liked: liked)
+    likeSubmitter.submit(
+      threadId: threadId, knownFirstPostId: item.firstPostId, liked: liked
+    ) { [weak self] outcome in
+      guard let self else { return }
+      applyLike(threadId: threadId, liked: outcome.liked)
+      outcome.announce(on: self)
     }
   }
 
-  /// 同一帖可能在几个板块里各有一份。已经是目标状态的不再加减，否则来回点几次计数就错了。
-  func applyLike(id: String, liked: Bool) {
+  /// 同一帖可能在几个板块里各有一份，要一起变。
+  func applyLike(threadId: String, liked: Bool) {
     var changed = false
     for tab in buckets.indices {
-      for index in buckets[tab].indices where buckets[tab][index].id == id {
+      for index in buckets[tab].indices
+      where buckets[tab][index].resolvedThreadTarget().threadId == threadId {
         if buckets[tab][index].setLiked(liked) { changed = true }
       }
     }
-    for tab in Array(pendingBoardPages.keys) {
-      guard var pending = pendingBoardPages[tab] else { continue }
-      for index in pending.result.threads.indices where pending.result.threads[index].id == id {
-        pending.result.threads[index].setLiked(liked)
-      }
-      pendingBoardPages[tab] = pending
-    }
+    // 切走期间到的数据落地时会按账本再对一遍，这里不用改。
     guard changed else { return }
     rowInputsVersion += 1
     publish(fresh: false)
-  }
-
-  /// 新数据落地时对一遍点赞。`seq` 是取这份数据的请求序号：点赞还没结果、数据是旧缓存，或请求
-  /// 在点赞有结果之前就发出去了，都沿用用户点的状态；其余以服务端为准。
-  func reconcileLikes(in threads: inout [TiebaTypedFeedItem], seq: Int, isFromCache: Bool) {
-    guard !likes.isEmpty else { return }
-    for index in threads.indices {
-      let id = threads[index].id
-      guard let state = likes[id] else { continue }
-      if state.isSubmitting || isFromCache || seq <= state.settledSeq {
-        threads[index].setLiked(state.liked)
-      } else {
-        // 不删记录：别的板块可能还有更早发出的请求没回来，到时要拿这次的结果挡住它。
-        likes[id]?.liked = threads[index].hasAgree
-        likes[id]?.settledSeq = seq
-      }
-    }
   }
 
   func blockAuthor(_ item: TiebaTypedFeedItem) {
@@ -487,14 +421,24 @@ extension TiebaForumViewController {
       TiebaStatusPill.shared.show(message: "正在更新关注状态，请稍后再试", style: .info)
       return
     }
+    guard !isSubmittingFollow else { return }
+    isSubmittingFollow = true
     TiebaSceneHaptics.fire("favorite")
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
     let wasLike = card.isLike
     self.card?.isLike = !wasLike
+    cardRevision += 1
     updateHeader()
     let epoch = accountEpoch
     Task { @MainActor in
+      // 换号时标记已经清过，之后它归新账号用。
+      defer {
+        if epoch == self.accountEpoch {
+          self.isSubmittingFollow = false
+          self.cardRevision += 1
+        }
+      }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
       // 请求带的是当前账号的凭据，换了账号就不能再按旧账号的关注状态发；结果回来后同样要核对。
@@ -574,6 +518,7 @@ extension TiebaForumViewController {
         guard self.isCurrentAccount(epoch), generation == TiebaFollowedForums.generation,
           day == TiebaFollowedForums.today()
         else { return }
+        self.cardRevision += 1
         // 「我的」、签到页和关注列表共用这份勾号。
         TiebaFollowedForums.markSigned([card.forumId], generation: generation)
         if case .signed(let exp) = outcome {
@@ -806,16 +751,5 @@ extension TiebaForumViewController {
         params: [["v": 200]]
       )
     }
-  }
-}
-
-private extension TiebaTypedFeedItem {
-  /// 改红心并同步计数；本来就是这个状态时不动，返回 false。
-  @discardableResult
-  mutating func setLiked(_ liked: Bool) -> Bool {
-    guard hasAgree != liked else { return false }
-    hasAgree = liked
-    zanNum = max(0, zanNum + (liked ? 1 : -1))
-    return true
   }
 }

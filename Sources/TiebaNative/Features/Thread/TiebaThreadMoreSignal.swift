@@ -39,7 +39,7 @@ final class TiebaThreadMoreSignal {
   }
 }
 
-/// 帖子页和楼中楼共用的点赞、收藏账本。三条规则：
+/// 点赞、收藏账本。帖子页、楼中楼和各个帖子列表（经 TiebaThreadLikeSubmitter）共用。三条规则：
 /// 1. 一条 = 账号 + 帖子 + 对象，同时只有一个请求在途。连点只改「最后要的状态」，
 ///    请求回来再看要不要补发。
 /// 2. 没提交成功就退回服务端最后确认过的状态。两页各记各的旧值，一页的失败会把
@@ -83,12 +83,18 @@ final class TiebaThreadLedger {
   private var records: [Key: Record] = [:]
   private var requests: [Key: Request] = [:]
   private let pages = NSHashTable<TiebaPostListPageController>.weakObjects()
+  private let lists = NSHashTable<TiebaThreadLikeSubmitter>.weakObjects()
 
   private init() {}
 
   /// 页面打开时登记一次，之后它这个帖子的变动都会送到 showLedgerValue。
   func register(_ page: TiebaPostListPageController) {
     pages.add(page)
+  }
+
+  /// 帖子列表登记一次，之后任何一处改了整帖的赞都会送到 onLikeChange。
+  func register(_ list: TiebaThreadLikeSubmitter) {
+    lists.add(list)
   }
 
   func advance() -> Int {
@@ -124,6 +130,27 @@ final class TiebaThreadLedger {
     notify(key, value: shown)
     guard !isRunning else { return }
     Task { await submit(key) }
+  }
+
+  /// 提交整帖的赞。服务端只认首楼 id：`knownFirstPostId` 不可信就现查一次，查不到算失败，
+  /// 不能拿帖子 id 或别的楼层顶替。
+  func sendThreadLike(_ wanted: Bool, for key: Key, knownFirstPostId: String) async throws {
+    guard let postId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+      threadId: key.threadId, known: knownFirstPostId)
+    else { throw NoFirstPostError() }
+    // 查首楼期间又点了一次，已经不要这个状态了：不发，由 submit 按最后一次点击决定。
+    guard records[key]?.shown == wanted else { throw CancellationError() }
+    try await TiebaThreadActionAPI.setAgree(
+      threadId: key.threadId, postId: postId, agree: wanted, uid: key.uid)
+  }
+
+  private struct NoFirstPostError: Error {}
+
+  /// 点赞没成的提示。超时、连接中断时服务端可能已经收到，不能说死是失败。
+  static func likeFailureText(_ error: any Error) -> String {
+    TiebaThreadActionAPI.isOutcomeUnknown(error)
+      ? "网络中断，点赞结果未确认，刷新后可查看"
+      : "点赞失败，请稍后重试"
   }
 
   private func submit(_ key: Key) async {
@@ -172,5 +199,7 @@ final class TiebaThreadLedger {
     where page.accountUid == key.uid && page.ledgerThreadId == key.threadId {
       page.showLedgerValue(value, for: key.item)
     }
+    guard key.item == .threadLike, key.uid == TiebaSession.activeUid else { return }
+    for list in lists.allObjects { list.onLikeChange?(key.threadId, value) }
   }
 }

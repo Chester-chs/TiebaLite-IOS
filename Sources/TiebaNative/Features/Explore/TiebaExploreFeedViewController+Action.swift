@@ -151,23 +151,20 @@ extension TiebaExploreFeedViewController {
     }
     let next = !current.hasAgree
     TiebaSceneHaptics.fire("like")
-    applyLike(id: id, liked: next)
+    applyLike(threadId: threadId, liked: next)
     likeSubmitter.submit(
       threadId: threadId, knownFirstPostId: current.firstPostId, liked: next
     ) { [weak self] outcome in
       guard let self else { return }
-      applyLike(id: id, liked: outcome.liked)
+      applyLike(threadId: threadId, liked: outcome.liked)
       outcome.announce(on: self)
     }
   }
 
-  /// 按帖子 id 改点赞态；已经是这个状态就不动，计数才不会重复加减。
-  func applyLike(id: String, liked: Bool) {
+  func applyLike(threadId: String, liked: Bool) {
     var changed = false
-    for index in items.indices where items[index].id == id && items[index].hasAgree != liked {
-      items[index].hasAgree = liked
-      items[index].zanNum = max(0, items[index].zanNum + (liked ? 1 : -1))
-      changed = true
+    for index in items.indices where items[index].resolvedThreadTarget().threadId == threadId {
+      if items[index].setLiked(liked) { changed = true }
     }
     if changed { publishInPlace() }
   }

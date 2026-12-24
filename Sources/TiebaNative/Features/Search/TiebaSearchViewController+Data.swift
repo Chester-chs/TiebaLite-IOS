@@ -265,17 +265,17 @@ extension TiebaSearchViewController {
       do {
         switch target {
         case .thread:
+          let mark = likeSubmitter.mark
           let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
           guard seq == requestSeq else { return }
-          if reset {
-            threadHits = dedupedThreads(visibleThreadHits(result.hits), excluding: [])
-          } else {
-            threadHits.append(
-              contentsOf: dedupedThreads(
-                visibleThreadHits(result.hits), excluding: Set(threadHits.map(\.id))
-              )
-            )
+          var hits = dedupedThreads(
+            visibleThreadHits(result.hits), excluding: reset ? [] : Set(threadHits.map(\.id)))
+          for index in hits.indices {
+            if let liked = likeSubmitter.liked(threadId: hits[index].id, since: mark) {
+              hits[index].item.setLiked(liked)
+            }
           }
+          threadHits = reset ? hits : threadHits + hits
           page = requestPage
           hasMore = result.hasMore
         // 吧/人两桶不分页，**不写 hasMore**：它跨 tab 共享，这里清零会把贴桶的分页游标

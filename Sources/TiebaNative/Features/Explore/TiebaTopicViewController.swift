@@ -61,6 +61,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
+    likeSubmitter.onLikeChange = { [weak self] threadId, liked in
+      self?.applyLike(threadId: threadId, liked: liked)
+    }
     list.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
@@ -296,10 +299,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 拉一页。途中换了账号的话，回来的红心是上一个账号的，按没赞显示（同 clearLikes）。
   private func fetchPage(_ number: Int) async throws -> TiebaTopicDetail {
     let uid = TiebaSession.activeUid
+    let mark = likeSubmitter.mark
     var result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: number)
     if uid != TiebaSession.activeUid {
       for index in result.threads.indices { result.threads[index].hasAgree = false }
     }
+    likeSubmitter.reconcile(&result.threads, since: mark)
     return result
   }
 
@@ -520,27 +525,24 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    let threadId = current.resolvedThreadTarget().threadId
+    guard !threadId.isEmpty else { return }
     let next = !current.hasAgree
     TiebaSceneHaptics.fire("like")
-    applyLike(id: id, liked: next)
+    applyLike(threadId: threadId, liked: next)
     likeSubmitter.submit(
-      threadId: current.threadId.isEmpty ? id : current.threadId,
-      knownFirstPostId: current.firstPostId,
-      liked: next
+      threadId: threadId, knownFirstPostId: current.firstPostId, liked: next
     ) { [weak self] outcome in
       guard let self else { return }
-      applyLike(id: id, liked: outcome.liked)
+      applyLike(threadId: threadId, liked: outcome.liked)
       outcome.announce(on: self)
     }
   }
 
-  /// 按帖子 id 改点赞态；已经是这个状态就不动，计数才不会重复加减。
-  private func applyLike(id: String, liked: Bool) {
+  private func applyLike(threadId: String, liked: Bool) {
     var changed = false
-    for index in threads.indices where threads[index].id == id && threads[index].hasAgree != liked {
-      threads[index].hasAgree = liked
-      threads[index].zanNum = max(0, threads[index].zanNum + (liked ? 1 : -1))
-      changed = true
+    for index in threads.indices where threads[index].resolvedThreadTarget().threadId == threadId {
+      if threads[index].setLiked(liked) { changed = true }
     }
     if changed { publish(fresh: false) }
   }

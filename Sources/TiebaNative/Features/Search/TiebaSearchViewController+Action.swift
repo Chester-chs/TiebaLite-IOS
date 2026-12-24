@@ -207,14 +207,10 @@ extension TiebaSearchViewController {
     )
   }
 
-  /// 按帖子 id 改点赞态；已经是这个状态就不动，计数才不会重复加减。
-  private func applyLike(id: String, liked: Bool) {
+  func applyLike(id: String, liked: Bool) {
     var changed = false
-    for index in threadHits.indices
-    where threadHits[index].id == id && threadHits[index].item.hasAgree != liked {
-      threadHits[index].item.hasAgree = liked
-      threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum + (liked ? 1 : -1))
-      changed = true
+    for index in threadHits.indices where threadHits[index].id == id {
+      if threadHits[index].item.setLiked(liked) { changed = true }
     }
     if changed, activeTab == .thread { publish(fresh: false) }
   }
