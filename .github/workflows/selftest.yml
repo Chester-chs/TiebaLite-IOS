@@ -287,6 +287,9 @@ jobs:
       # 记录里的类型、调用栈要看原文才知道记得对不对（模拟器上没有账号，里面没有任何用户数据）。
       - name: Collect the app's own crash records
         if: always() && steps.build.outcome == 'success'
+        # 只收集诊断信息。simctl 偶尔会卡死，不能让它拖到整轮超时、丢掉后面的截图。
+        continue-on-error: true
+        timeout-minutes: 3
         run: |
           data="$(xcrun simctl get_app_container "$SIM_UDID" com.tiebalite.app data 2>/dev/null || true)"
           dir="$data/Library/Application Support/Diagnostics"
