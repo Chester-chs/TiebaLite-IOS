@@ -46,6 +46,8 @@ nonisolated enum TiebaRowText {
       storage = NSTextStorage(attributedString: attributed)
       layoutManager = NSLayoutManager()
       container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+      // 默认左右各留 5pt，量出来会比实际画的窄：刚好占满一行的标题被当成两行，卡片里多出一行空白。
+      container.lineFragmentPadding = 0
       storage.addLayoutManager(layoutManager)
       layoutManager.addTextContainer(container)
       measureStorage = storage
