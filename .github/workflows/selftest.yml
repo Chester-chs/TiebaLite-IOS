@@ -49,7 +49,7 @@ jobs:
   selftest:
     name: Self-test
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
-    timeout-minutes: 120
+    timeout-minutes: 140
     concurrency:
       group: selftest-${{ github.ref }}-${{ inputs.app_ref || 'head' }}-${{ inputs.runner || 'macos-26-intel' }}
       cancel-in-progress: true
@@ -312,7 +312,7 @@ jobs:
         id: compact
         if: always() && steps.build.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 35
+        timeout-minutes: 45
         working-directory: harness
         run: |
           if [ ! -f .maestro/variants/15-compact.yaml ]; then
@@ -330,8 +330,35 @@ jobs:
             com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")"
           xcrun simctl boot "$udid"
           xcrun simctl bootstatus "$udid" -b
+          # 和主流程的模拟器一样先停掉推送和横幅服务。新建的模拟器里 apsd 连不上服务器会一直重试，
+          # 90 秒刷十万行日志，整台模拟器跟着变慢（run 51602073209）。
+          for service in com.apple.apsd com.apple.followupd com.apple.generativeexperiencesd; do
+            for domain in system user/foreground "user/$(id -u)"; do
+              xcrun simctl spawn "$udid" launchctl disable "$domain/$service" >/dev/null 2>&1 || true
+              xcrun simctl spawn "$udid" launchctl bootout "$domain/$service" >/dev/null 2>&1 || true
+            done
+          done
           xcrun simctl install "$udid" "$APP_PATH"
           marker="$RUNNER_TEMP/compact-start"; touch "$marker"
+          # 界面查询超时的时候，只看日志分不清是 App 主线程卡住还是模拟器卡住。隔一会儿抓一次
+          # App 的调用栈（模拟器进程就在宿主机上），出问题时对着时间看停在哪一行。
+          mkdir -p "$OUT_DIR/compact-samples"
+          (
+            while sleep 20; do
+              pid="$(pgrep -x tiebalite | tail -1)" || continue
+              sample "$pid" 1 -mayDie -file "$OUT_DIR/compact-samples/$(date -u +%H%M%S).txt" >/dev/null 2>&1 || true
+            done
+          ) >/dev/null 2>&1 &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          run_limited() {
+            local seconds="$1" pid guard code=0; shift
+            "$@" & pid=$!
+            ( sleep "$seconds"; kill "$pid"; sleep 20; kill -9 "$pid" ) >/dev/null 2>&1 & guard=$!
+            wait "$pid" || code=$?
+            kill "$guard" 2>/dev/null || true
+            return "$code"
+          }
           failed=0
           for variant in large dark; do
             if [ "$variant" = large ]; then
@@ -341,7 +368,8 @@ jobs:
               xcrun simctl ui "$udid" content_size large
               xcrun simctl ui "$udid" appearance dark
             fi
-            maestro --device "$udid" test -e VARIANT="$variant" .maestro/variants/15-compact.yaml \
+            # 每一遍单独限时，大字号那遍卡住时深色那遍照样能跑，超时算失败。
+            run_limited 840 maestro --device "$udid" test -e VARIANT="$variant" .maestro/variants/15-compact.yaml \
               --test-output-dir "$OUT_DIR/maestro-compact/$variant" || failed=1
           done
           crashes="$(find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f -name 'tiebalite*' \
