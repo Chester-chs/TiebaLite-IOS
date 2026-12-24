@@ -511,7 +511,7 @@ extension TiebaForumViewController {
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
       do {
-        let result = try await TiebaForumFeedAPI.sign(
+        let outcome = try await TiebaForumFeedAPI.sign(
           forumName: self.forumName,
           tbs: tbs,
           forumId: card.forumId
@@ -519,10 +519,10 @@ extension TiebaForumViewController {
         guard generation == TiebaFollowedForums.generation, day == TiebaFollowedForums.today() else { return }
         // 「我的」、签到页和关注列表共用这份勾号。
         TiebaFollowedForums.markSigned([card.forumId], generation: generation)
-        if result.isSuccess {
-          self.markSigned(exp: result.exp)
+        if case .signed(let exp) = outcome {
+          self.markSigned(exp: exp)
           TiebaStatusPill.shared.show(
-            message: result.exp > 0 ? "签到成功，经验+\(result.exp)" : "签到成功",
+            message: exp > 0 ? "签到成功，经验+\(exp)" : "签到成功",
             style: .success
           )
         } else {
@@ -532,7 +532,8 @@ extension TiebaForumViewController {
           TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         }
       } catch {
-        let reason = (error as? TiebaViewModelError)?.message ?? ""
+        let reason = (error as? TiebaViewModelError)?.message
+          ?? (error as? TiebaSignSummary.BatchError)?.message ?? ""
         TiebaStatusPill.shared.show(
           message: reason.isEmpty ? "签到失败，请稍后重试" : "签到失败：\(reason)", style: .error
         )

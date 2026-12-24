@@ -31,12 +31,11 @@ nonisolated enum TiebaSignAPI {
   }
 
   static func sign(_ forum: TiebaForumInfo) async throws -> TiebaSignSummary.Outcome {
-    let result = try await TiebaForumFeedAPI.sign(
+    try await TiebaForumFeedAPI.sign(
       forumName: forum.forumName,
       tbs: try await TiebaSession.requireTbs(),
       forumId: forum.forumId
     )
-    return TiebaSignSummary.Outcome(code: result.isSuccess ? 0 : result.errorCode, exp: result.exp)
   }
 }
 

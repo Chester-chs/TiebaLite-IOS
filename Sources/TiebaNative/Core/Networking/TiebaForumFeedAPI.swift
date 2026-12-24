@@ -48,13 +48,6 @@ struct TiebaForumLikeResult {
   var levelupScore: Int?
 }
 
-struct TiebaForumSignResult {
-  var isSuccess = false
-  var exp = 0
-  var errorCode: Int?
-  var errorMessage = ""
-}
-
 enum TiebaForumFeedAPI {
   /// 吧帖子列表。sortType：-1 = 吧默认列表（热门/精品），0 = 按回复，1 = 按发帖（最新）。
   ///
@@ -317,7 +310,7 @@ enum TiebaForumFeedAPI {
 
   // MARK: - 签到
 
-  static func sign(forumName: String, tbs: String, forumId: String) async throws -> TiebaForumSignResult {
+  static func sign(forumName: String, tbs: String, forumId: String) async throws -> TiebaSignSummary.Outcome {
     guard !tbs.isEmpty else {
       throw TiebaForumAPIError.api(code: 400, message: "缺少 tbs，无法签到")
     }
@@ -328,32 +321,13 @@ enum TiebaForumFeedAPI {
       fields: fields,
       requestId: "native-forum-sign"
     )
-    // 当前接口把 user_info 放在顶层，旧返回包在 data 里。
     let nested = body["data"] as? [String: Any]
-    let raw = nested ?? body
-    let parsed = signFields(in: raw)
     if let error = TiebaViewModelMapper.getTiebaError(body) ?? nested.flatMap({ TiebaViewModelMapper.getTiebaError($0) }) {
       // 错误码不是数字时是 NaN，只能用 exactly 转换。
-      let code = Int(exactly: error.code)
-      guard TiebaSignSummary.isAlreadySigned(code) else { throw error }
-      return TiebaForumSignResult(isSuccess: false, exp: 0, errorCode: code, errorMessage: parsed.errorMessage)
+      guard TiebaSignSummary.isAlreadySigned(Int(exactly: error.code)) else { throw error }
+      return .alreadySigned
     }
-    // 没有报错不等于签上了：要有成功码或签到资料，空返回按失败处理。
-    let userInfo = (raw["user_info"] ?? raw["userInfo"]) as? [String: Any]
-    guard TiebaJSON.intValue(body["error_code"]) == 0 || userInfo?.isEmpty == false else {
-      throw TiebaForumAPIError.invalidResponse
-    }
-    return TiebaForumSignResult(isSuccess: true, exp: parsed.exp, errorCode: nil, errorMessage: "")
-  }
-
-  /// `raw.exp ?? user_info.sign_bonus_point`（双键兜底，否则"经验+0"）。
-  private static func signFields(in raw: [String: Any]) -> (exp: Int, errorMessage: String) {
-    let userInfo = (raw["user_info"] ?? raw["userInfo"]) as? [String: Any] ?? [:]
-    let exp = TiebaSimpleRowParser.double(raw["exp"])
-      ?? TiebaSimpleRowParser.double(userInfo["sign_bonus_point"] ?? userInfo["signBonusPoint"])
-      ?? 0
-    let message = TiebaSimpleRowParser.string(raw["error_msg"] ?? raw["errorMsg"]) ?? ""
-    return (max(0, Int(exp)), message)
+    return try TiebaSignSummary.singleOutcome(body)
   }
 
   // MARK: - 已关注吧缓存兜底
