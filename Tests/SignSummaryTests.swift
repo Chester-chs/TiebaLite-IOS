@@ -235,7 +235,10 @@ final class SignSummaryTests: XCTestCase {
       ["forum_id": "4", "signed": true],
       ["forum_id": "5", "signed": "1", "error": ["err_no": "0"]],
       ["forum_id": "6", "signed": "1", "error": ["err_no": ""]],
-    ], requested: ["1", "2", "3", "4", "5", "6"])
+      ["forum_id": "7", "signed": "1", "error_code": 42],
+      ["forum_id": "8", "signed": "0", "error_code": 42, "error": ["err_no": "160002"]],
+      ["forum_id": "9", "error_code": 0, "exp": 5, "error": ["err_no": 42]],
+    ], requested: ["1", "2", "3", "4", "5", "6", "7", "8", "9"])
     XCTAssertEqual(results, ["5": .signed(exp: 0), "6": .signed(exp: 0)])
   }
 
@@ -268,6 +271,10 @@ final class SignSummaryTests: XCTestCase {
       ["error_code": 0, "error": ["errno": 42]],
       ["user_info": ["is_sign_in": 0]],
       ["error_code": "0", "user_info": ["is_sign_in": "0"]],
+      ["error_code": 0, "user_info": ["is_sign_in": false]],
+      ["error_code": 0, "user_info": ["is_sign_in": "unknown"]],
+      ["error_code": "160002", "error": ["errno": 42]],
+      ["error_code": "42", "error": ["errno": "160002"]],
       ["user_info": ["sign_bonus_point": "8"]],
       ["data": ["error_code": "42"], "error_code": "0"],
     ]

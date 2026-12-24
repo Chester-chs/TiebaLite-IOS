@@ -59,24 +59,31 @@ struct TiebaSignSummary {
     return value
   }
 
-  /// 顶层报错或错误码非法时抛错；没带错误码不算错。
-  private static func checkErrors(_ response: [String: Any]) throws {
-    let nested = response["error"] as? [String: Any]
-    let nestedMessage = scalar(nested?["usermsg"]) ?? scalar(nested?["errmsg"])
-    let checks: [(code: Any?, message: String?)] = [
-      (response["error_code"], scalar(response["error_msg"])),
-      (nested?["errno"], nestedMessage),
-    ]
-    for check in checks {
-      guard let raw = present(check.code) else { continue }
-      let code = scalar(raw).flatMap { Int($0) }
-      if code != 0 { throw BatchError(code: code, message: check.message ?? "") }
+  /// 同一份返回可能在几个字段里各带一个错误码，全部收齐再判断。没有报错时返回 nil。
+  /// 「已签过」和别的错误同时出现时以别的错误为准，不能当成签上了。
+  private static func reportedError(in objects: [[String: Any]]) -> BatchError? {
+    var errors: [BatchError] = []
+    for object in objects {
+      let nested = object["error"] as? [String: Any]
+      let message = scalar(object["error_msg"]) ?? ""
+      let nestedMessage = scalar(nested?["usermsg"]) ?? scalar(nested?["errmsg"]) ?? ""
+      let codes: [(value: Any?, message: String)] = [
+        (object["error_code"], message), (object["errorCode"], message), (object["errno"], message),
+        (nested?["errno"], nestedMessage), (nested?["err_no"], nestedMessage),
+        (nested?["error_code"], nestedMessage),
+      ]
+      for item in codes {
+        guard let raw = present(item.value) else { continue }
+        let code = scalar(raw).flatMap { Int($0) }
+        if code != 0 { errors.append(BatchError(code: code, message: item.message)) }
+      }
     }
+    return errors.first { !isAlreadySigned($0.code) } ?? errors.first
   }
 
   /// 批量签到的结果列表在 info，旧返回在 sign_list。顶层报错或两者都没有时抛错。
   static func batchRows(_ response: [String: Any]) throws -> [[String: Any]] {
-    try checkErrors(response)
+    if let error = reportedError(in: [response]) { throw error }
     guard let rows = (response["info"] ?? response["sign_list"]) as? [[String: Any]] else {
       throw BatchError(code: nil, message: "")
     }
@@ -87,13 +94,13 @@ struct TiebaSignSummary {
   /// 签到资料在顶层 user_info，旧返回包在 data 里。
   static func singleOutcome(_ response: [String: Any]) throws -> Outcome {
     let bodies = [response, response["data"] as? [String: Any] ?? [:]]
-    do {
-      for body in bodies { try checkErrors(body) }
-    } catch let error as BatchError where isAlreadySigned(error.code) {
+    if let error = reportedError(in: bodies) {
+      guard isAlreadySigned(error.code) else { throw error }
       return .alreadySigned
     }
     let users = bodies.compactMap { ($0["user_info"] ?? $0["userInfo"]) as? [String: Any] }
-    let flags = users.compactMap { scalar($0["is_sign_in"] ?? $0["isSignIn"]) }
+    // 字段在但不是明确的 1（包括布尔值）按没签上算，只有没带这个字段才看成功码。
+    let flags = users.compactMap { present($0["is_sign_in"] ?? $0["isSignIn"]) }.map { scalar($0) }
     let hasSuccessCode = bodies.contains { scalar($0["error_code"]).flatMap { Int($0) } == 0 }
     guard flags.allSatisfy({ $0 == "1" }), !flags.isEmpty || hasSuccessCode else {
       throw BatchError(code: nil, message: "服务器没有确认签到结果")
@@ -116,18 +123,18 @@ struct TiebaSignSummary {
       guard let id = scalar(row["forum_id"]) ?? scalar(row["forumId"]),
         expected.contains(id), results[id] == nil
       else { continue }
+      let error = reportedError(in: [row])
       if let signed = row["signed"] {
-        let rawCode = present((row["error"] as? [String: Any])?["err_no"])
-        let code = scalar(rawCode).flatMap { Int($0) }
-        if isAlreadySigned(code) {
-          results[id] = .alreadySigned
-        } else if scalar(signed) == "1", rawCode == nil || code == 0 {
-          // 标记和错误码互相矛盾时不算签上，留给单吧补签确认。
+        // 标记和错误码互相矛盾时不算签上，留给单吧补签确认。
+        if let error {
+          if isAlreadySigned(error.code) { results[id] = .alreadySigned }
+        } else if scalar(signed) == "1" {
           results[id] = .signed(exp: 0)
         }
         continue
       }
       let code = scalar(row["error_code"] ?? row["errorCode"]).flatMap { Int($0) }
+      if code == 0, error != nil { continue }
       results[id] = Outcome(code: code, exp: TiebaJSON.int(row, "exp") ?? 0)
     }
     return results

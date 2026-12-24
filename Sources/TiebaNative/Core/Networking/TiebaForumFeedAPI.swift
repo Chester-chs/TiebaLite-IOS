@@ -322,10 +322,11 @@ enum TiebaForumFeedAPI {
       requestId: "native-forum-sign"
     )
     let nested = body["data"] as? [String: Any]
-    if let error = TiebaViewModelMapper.getTiebaError(body) ?? nested.flatMap({ TiebaViewModelMapper.getTiebaError($0) }) {
-      // 错误码不是数字时是 NaN，只能用 exactly 转换。
-      guard TiebaSignSummary.isAlreadySigned(Int(exactly: error.code)) else { throw error }
-      return .alreadySigned
+    // 错误码不是数字时是 NaN，只能用 exactly 转换。「已签过」留给下面统一判断。
+    if let error = TiebaViewModelMapper.getTiebaError(body) ?? nested.flatMap({ TiebaViewModelMapper.getTiebaError($0) }),
+      !TiebaSignSummary.isAlreadySigned(Int(exactly: error.code))
+    {
+      throw error
     }
     return try TiebaSignSummary.singleOutcome(body)
   }
