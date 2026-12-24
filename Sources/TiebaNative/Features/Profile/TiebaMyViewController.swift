@@ -414,6 +414,10 @@ private struct TiebaMyQuickAction {
 }
 
 private final class TiebaMyQuickActionTile: UIControl {
+  static var titleFont: UIFont { TiebaSimpleText.font(size: 13, weight: .semibold) }
+  static let titleInset: CGFloat = 6
+  static let titleMinimumScale: CGFloat = 0.85
+
   private let iconWell = UIView()
   private let iconView = UIImageView()
   private let titleLabel = UILabel()
@@ -442,12 +446,12 @@ private final class TiebaMyQuickActionTile: UIControl {
     iconView.isUserInteractionEnabled = false
     iconWell.addSubview(iconView)
 
-    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+    titleLabel.font = Self.titleFont
     titleLabel.textColor = .label
     titleLabel.textAlignment = .center
     titleLabel.numberOfLines = 1
     titleLabel.adjustsFontSizeToFitWidth = true
-    titleLabel.minimumScaleFactor = 0.85
+    titleLabel.minimumScaleFactor = Self.titleMinimumScale
     titleLabel.isUserInteractionEnabled = false
 
     subtitleLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 11, weight: .regular))
@@ -476,8 +480,8 @@ private final class TiebaMyQuickActionTile: UIControl {
       iconView.centerYAnchor.constraint(equalTo: iconWell.centerYAnchor),
       iconView.widthAnchor.constraint(equalToConstant: 19),
       iconView.heightAnchor.constraint(equalToConstant: 19),
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.titleInset),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.titleInset),
       stack.topAnchor.constraint(equalTo: topAnchor, constant: 12),
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
     ])
@@ -518,7 +522,7 @@ private final class TiebaMyQuickActionTile: UIControl {
   }
 
   func applyDynamicType() {
-    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+    titleLabel.font = Self.titleFont
     subtitleLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 11, weight: .regular))
   }
 
@@ -648,6 +652,8 @@ private final class TiebaMyHeaderView: UIView {
 
   /// 4 列快捷 Bento 舱。
   private let quickGrid = UIStackView()
+  private let quickRows = [UIStackView(), UIStackView()]
+  private var quickSplit = false
   private var quickTiles: [TiebaMyQuickActionTile] = []
 
   private var loggedIn = false
@@ -890,11 +896,17 @@ private final class TiebaMyHeaderView: UIView {
       cardContentStack.bottomAnchor.constraint(equalTo: heroCard.bottomAnchor, constant: -14),
     ])
 
-    // 快捷操作按可用入口等分宽度。
-    quickGrid.axis = .horizontal
+    // 快捷操作平时一排等分，字号大到标题放不下时分成两排。
+    quickGrid.axis = .vertical
     quickGrid.alignment = .fill
-    quickGrid.distribution = .fillEqually
     quickGrid.spacing = TiebaDesignSystem.Space.s
+    for row in quickRows {
+      row.axis = .horizontal
+      row.alignment = .fill
+      row.distribution = .fillEqually
+      row.spacing = TiebaDesignSystem.Space.s
+      quickGrid.addArrangedSubview(row)
+    }
     quickGrid.translatesAutoresizingMaskIntoConstraints = false
 
     outerStack.axis = .vertical
@@ -914,6 +926,7 @@ private final class TiebaMyHeaderView: UIView {
   }
 
   func fittingHeight(forWidth width: CGFloat) -> CGFloat {
+    updateQuickSplit(forWidth: width)
     let size = systemLayoutSizeFitting(
       CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
       withHorizontalFittingPriority: .required,
@@ -1025,12 +1038,34 @@ private final class TiebaMyHeaderView: UIView {
       let tile = TiebaMyQuickActionTile()
       tile.onTap = { [weak self] id in self?.onQuickActionTap?(id) }
       quickTiles.append(tile)
-      quickGrid.addArrangedSubview(tile)
     }
+    arrangeQuickTiles()
     let showsDetails = quickActions.contains { $0.subtitle != nil }
     for (tile, action) in zip(quickTiles, quickActions) {
       tile.configure(action, showsDetails: showsDetails)
     }
+  }
+
+  private func updateQuickSplit(forWidth width: CGFloat) {
+    let count = CGFloat(max(quickActions.count, 1))
+    let spacing = TiebaDesignSystem.Space.s
+    let column = (width - 2 * TiebaDesignSystem.Space.m - (count - 1) * spacing) / count
+    let title = quickActions.map {
+      TiebaSimpleText.singleLineWidth($0.title, font: TiebaMyQuickActionTile.titleFont)
+    }.max() ?? 0
+    let split = title * TiebaMyQuickActionTile.titleMinimumScale > column - 2 * TiebaMyQuickActionTile.titleInset
+    guard split != quickSplit else { return }
+    quickSplit = split
+    arrangeQuickTiles()
+  }
+
+  private func arrangeQuickTiles() {
+    let firstRow = quickSplit ? (quickTiles.count + 1) / 2 : quickTiles.count
+    for (index, tile) in quickTiles.enumerated() {
+      let row = quickRows[index < firstRow ? 0 : 1]
+      if tile.superview !== row { row.addArrangedSubview(tile) }
+    }
+    quickRows[1].isHidden = firstRow == quickTiles.count
   }
 
   private func applyAccessibility() {
