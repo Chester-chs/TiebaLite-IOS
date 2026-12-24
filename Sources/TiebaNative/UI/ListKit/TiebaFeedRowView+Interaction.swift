@@ -104,7 +104,7 @@ extension TiebaFeedRowView {
   /// iOS 侧本就是 UIAlertController(.actionSheet)，这里直出同一控件。
   /// 动作只回传上层（不感兴趣面板/屏蔽/复制标题全在业务层），原生不猜业务。
   @objc func handleMenuButtonTap() {
-    guard let model, !model.menuOptions.isEmpty,
+    guard let model, !model.menuOptions.isEmpty, let identity = cardMenuIdentity,
           let host = TiebaTopViewController.find() else { return }
     // 旧实现在弹面板前触发 press 触觉（同款）。
     TiebaSceneHaptics.fire("press")
@@ -115,7 +115,8 @@ extension TiebaFeedRowView {
     )
     for option in model.menuOptions {
       sheet.addAction(UIAlertAction(title: Self.menuTitle(for: option), style: .default) { [weak self] _ in
-        self?.onMenuAction?(option)
+        // 面板开着时列表可能刷新，本视图会被复用给另一张帖子。与长按菜单同一判据。
+        self?.emitCardMenuAction(option, identity: identity)
       })
     }
     sheet.addAction(UIAlertAction(title: "取消", style: .cancel))

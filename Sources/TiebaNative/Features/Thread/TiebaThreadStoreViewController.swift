@@ -44,6 +44,10 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var isMutating: Bool { removals.values.contains { $0.isRequesting } }
   private var accountKey: String?
   private var sessionObserver: TiebaPreferenceObservation?
+  /// 设置页改完排版偏好立即重测，不等用户离开再回来。
+  private var preferenceObservation: TiebaPreferenceObservation?
+  /// 上次发布时的排版偏好，变了才整页重推。
+  private var lastRowSignature = ""
   private var currentAccount: String? {
     TiebaUserAPI.isLoggedIn ? TiebaPageCache.currentAccountKey() : nil
   }
@@ -106,13 +110,22 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       }
     }
     sessionObserver = TiebaPreferenceObservation(observer: token)
+    preferenceObservation = TiebaPreferenceChange.observe(
+      keys: TiebaTypedFeedRowOptions.layoutPreferenceKeys
+    ) { [weak self] in
+      self?.republishIfPreferencesChanged()
+    }
     reload()
   }
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     // 从帖子页取消收藏/重新收藏后返回本页：每次出现重拉（首次由 viewDidLoad 负责）。
-    if appeared { reload() }
+    if appeared {
+      // 「重置所有设置」不逐键广播，这里再比对一次。重拉失败时也要用上新排版。
+      republishIfPreferencesChanged()
+      reload()
+    }
     appeared = true
   }
 
@@ -296,6 +309,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private func publish(fresh: Bool) {
     guard let account = accountKey, account == currentAccount else { return }
+    lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
     let rows = items.filter { removals[$0.threadId] == nil }
     // 列表后台测量期间，上屏的行仍对应上一份快照。落地后再切换点击和左滑的索引。
     driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
@@ -322,6 +336,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         ))
       }
     }
+  }
+
+  private func republishIfPreferencesChanged() {
+    guard !items.isEmpty,
+      TiebaTypedFeedRowOptions.current().layoutSignature != lastRowSignature
+    else { return }
+    publish(fresh: true)
   }
 
   private func emptyRows() -> [TiebaTypedKindRow] {

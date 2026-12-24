@@ -158,14 +158,13 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
       controller.republishAfterLayoutChange()
     }
-    // 偏好广播订阅（设置页改隐藏媒体/显示 IP/图片网格/正文字号/界面字号时本页可能
-    // 就在屏或在栈里）：重推列表行与页头，不等到下次 viewWillAppear。
+    // 偏好广播订阅（设置页改排版偏好时本页可能就在屏或在栈里）：
+    // 重推列表行与页头，不等到下次 viewWillAppear。
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
-    preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout", "cardContentFlush", TiebaListAppearance.key,
-      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
-    ]) { [weak self] in
+    preferenceObservation = TiebaPreferenceChange.observe(
+      keys: TiebaTypedFeedRowOptions.layoutPreferenceKeys
+    ) { [weak self] in
       guard let self else { return }
       if self.usesFeedCards != TiebaListAppearance.usesFeedCards { self.applyPalette() }
       // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。

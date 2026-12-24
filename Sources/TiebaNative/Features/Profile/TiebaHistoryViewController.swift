@@ -42,6 +42,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "history")
   private var isLoadingRows = true
+  /// 设置页改完排版偏好立即重测，不等用户离开再回来。
+  private var preferenceObservation: TiebaPreferenceObservation?
+  /// 当前这批行用的排版偏好，变了才整页重推。
+  private var lastRowSignature = ""
 
   /// 左滑删除（系统 UISwipeActionsConfiguration；视觉 = 原手写版）。
   private static let swipeActions: [[String: Any]] = [[
@@ -87,7 +91,18 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       skeletonView.topAnchor.constraint(equalTo: list.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
     ])
+    preferenceObservation = TiebaPreferenceChange.observe(
+      keys: TiebaTypedFeedRowOptions.layoutPreferenceKeys
+    ) { [weak self] in
+      self?.republishIfPreferencesChanged()
+    }
     reload()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    // 「重置所有设置」不逐键广播，回到本页时再比对一次。
+    republishIfPreferencesChanged()
   }
 
   override func viewDidLayoutSubviews() {
@@ -208,7 +223,9 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   /// 条目 → 页面行（分组标题行 + 数据行，同一数组里各自带条目引用）。
+  /// 排版偏好在这里写进每一行，签名也在这里记。
   private func rebuildRows() {
+    lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
     var built: [PageRow] = []
     for section in grouped(entries) {
       built.append(PageRow(row: sectionRow(section.title), entry: nil))
@@ -322,6 +339,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     }) {
       rows.map(\.row)
     }
+  }
+
+  private func republishIfPreferencesChanged() {
+    guard !entries.isEmpty,
+      TiebaTypedFeedRowOptions.current().layoutSignature != lastRowSignature
+    else { return }
+    rebuildRows()
+    publish(fresh: true)
   }
 
   /// 吧头像补齐（全站统一缓存；拉到新头像后原位重推行）。

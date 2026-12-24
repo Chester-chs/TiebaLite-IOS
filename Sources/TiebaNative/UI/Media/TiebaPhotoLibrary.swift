@@ -82,9 +82,14 @@ enum TiebaFeedImageActions {
     Task { @MainActor in
       do {
         let file = try await prepare(url: url, forumName: forumName)
+        defer { try? FileManager.default.removeItem(at: file) }
         try await TiebaPhotoLibrary.saveFile(uri: file.absoluteString)
         TiebaSceneHaptics.fire("action-success")
         showToast("保存成功", on: presenter)
+      } catch TiebaPhotoBrowserError.permissionDenied {
+        // 这个错误的描述是内部代号，不能直接给用户看。文案与看图页一致。
+        TiebaSceneHaptics.fire("action-fail")
+        showAlert(title: "权限不足", message: "请在设置中允许访问相册以保存图片", on: presenter)
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         showAlert(title: "保存失败", message: error.localizedDescription, on: presenter)
@@ -95,15 +100,18 @@ enum TiebaFeedImageActions {
   static func share(url: String, forumName: String?, presenter: UIViewController?, sourceRect: CGRect) {
     Task { @MainActor in
       do {
-        let file = try await prepare(url: url, forumName: forumName)
-        guard let presenter else { return }
-        TiebaShareSheet.present(
-          fileURL: file,
+        let file = TiebaShareTemporaryFile(try await prepare(url: url, forumName: forumName))
+        if let presenter, TiebaShareSheet.present(
+          fileURL: file.url,
           dialogTitle: watermarkText(forumName: forumName).isEmpty
             ? "分享图片" : "分享图片 — \(watermarkText(forumName: forumName))",
           from: presenter,
-          sourceRect: sourceRect
-        )
+          sourceRect: sourceRect,
+          completion: file.remove
+        ) { return }
+        // 面板没弹出来，completion 不会再来，文件在这里删。
+        file.remove()
+        TiebaShareSheet.showUnavailable()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         showAlert(title: "分享失败", message: error.localizedDescription, on: presenter)
@@ -112,6 +120,7 @@ enum TiebaFeedImageActions {
   }
 
   /// 源图落到临时文件；有水印偏好时渲染水印（TiebaImageWatermark）。
+  /// 每次调用的文件名都不同，返回的文件由调用方用完删除。
   private static func prepare(url: String, forumName: String?) async throws -> URL {
     guard let target = URL(string: url) else { throw TiebaPhotoBrowserError.invalidImageData }
     // 走 TiebaPhotoBrowser 暴露的 Nuke 取数入口：Referer 注入 + DataCache 与
@@ -122,9 +131,15 @@ enum TiebaFeedImageActions {
     try data.write(to: temp, options: .atomic)
     let text = watermarkText(forumName: forumName)
     guard !text.isEmpty else { return temp }
-    let output = try await TiebaImageWatermark.applyWatermark(sourceUri: temp.absoluteString, text: text)
-    guard let url = URL(string: output) else { return temp }
-    return url
+    do {
+      let output = try await TiebaImageWatermark.applyWatermark(sourceUri: temp.absoluteString, text: text)
+      guard let url = URL(string: output) else { return temp }
+      try? FileManager.default.removeItem(at: temp)
+      return url
+    } catch {
+      try? FileManager.default.removeItem(at: temp)
+      throw error
+    }
   }
 
   /// 与旧实现 resolveWatermarkText 同判据：username = 当前账号昵称，forum_name = 吧名。
@@ -154,7 +169,13 @@ enum TiebaFeedImageActions {
   }
 
   private static func showAlert(title: String, message: String, on presenter: UIViewController?) {
-    guard let presenter, presenter.presentedViewController == nil else { return }
+    // 宿主已离屏、正在收起或正展示别的页面时弹不出警告框，系统也不报错。改用窗口顶部的胶囊，失败才看得到。
+    guard let presenter, presenter.view.tiebaIsOnScreen, !presenter.isBeingDismissed,
+      presenter.presentedViewController == nil
+    else {
+      TiebaStatusPill.shared.show(message: "\(title) · \(message)", style: .error)
+      return
+    }
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "好", style: .default))
     presenter.present(alert, animated: true)

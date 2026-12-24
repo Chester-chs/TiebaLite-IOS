@@ -419,7 +419,10 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     mixStr(item.title)
     mixStr(item.abstractText)
     mixStr(item.authorNameShow)
+    // 没有昵称时标题显示它，「同时显示用户名」也用它。历史页会先出行、再补上这个字段。
+    mixStr(item.authorName)
     mixStr(item.authorPortrait)
+    mixStr(item.authorIP)
     mixStr(item.forumName)
     mixStr(item.forumAvatar)
     mix(item.zanNum.bitPattern)
@@ -459,6 +462,9 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     mix(options.imageContextMenu ? 1 : 0)
     mix(options.cardContextMenu ? 1 : 0)
     mix(options.hideActions ? 1 : 0)
+    // 行模型按指纹跨页复用。「更多」菜单各页不同，不混进来会带着别的页面的选项。
+    mix(UInt64(options.closeMenuOptions.count))
+    for option in options.closeMenuOptions { mixStr(option) }
     // 三种输入有各自的测量身份，避免不同页面复用相同帖子时套错宽度。
     switch options.useCardLayout {
     case .none: mix(0)

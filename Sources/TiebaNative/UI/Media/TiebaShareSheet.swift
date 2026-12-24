@@ -69,6 +69,17 @@ private final class TiebaPdfActivityItemSource: NSObject, UIActivityItemSource {
   }
 }
 
+/// 分享用的临时文件，由面板的回调闭包持有：面板关闭时删；没弹出来或回调没来，闭包释放时由 deinit 兜底。
+final class TiebaShareTemporaryFile {
+  let url: URL
+
+  init(_ url: URL) { self.url = url }
+
+  func remove() { try? FileManager.default.removeItem(at: url) }
+
+  deinit { remove() }
+}
+
 @MainActor
 enum TiebaShareSheet {
   /// 分享纯文本（帖子链接/吧链接/主页链接）。
@@ -76,7 +87,7 @@ enum TiebaShareSheet {
   /// 收编原先散在 8 个页面里的同一段：构造 UIActivityViewController + iPad
   /// popover 锚点（`(midX, maxY - 44)`、无箭头）+ present。那段连锚点数值都是
   /// 逐字复制的，改一处必漏七处。
-  /// - Returns: false = 宿主不在窗口上（调用方自己决定提示文案）。
+  /// - Returns: false = 没弹出来（宿主不在窗口上，或正在展示别的页面），提示已在这里给出。
   @discardableResult
   static func present(
     text: String,
@@ -84,11 +95,13 @@ enum TiebaShareSheet {
     from presenter: UIViewController,
     sourceRect: CGRect? = nil
   ) -> Bool {
-    guard presenter.view.tiebaIsOnScreen, !text.isEmpty else { return false }
+    guard !text.isEmpty else { return false }
     let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
     controller.title = dialogTitle
-    applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
-    presenter.present(controller, animated: true)
+    guard show(controller, from: presenter, sourceRect: sourceRect) else {
+      showUnavailable()
+      return false
+    }
     return true
   }
 
@@ -98,10 +111,10 @@ enum TiebaShareSheet {
   ///   - dialogTitle: 面板标题（旧分享库同名选项）。
   ///   - presenter: 呈现宿主。查看器传浏览器自身，上层调用传顶层 VC。
   ///   - sourceRect: iPad popover 锚点；nil = 底部居中（分享面板习惯）。
-  ///   - completion: 面板关闭后回调（成功/取消/失败都回调；旧实现的注释专门
-  ///     记过一版只在两个分支 resolve 的 bug——用户选了活动又在其后续弹窗里
-  ///     取消时 promise 泄漏，所以这里无条件回调）。
-  /// - Returns: false = 宿主不在窗口上（调用方自己决定提示文案，这里不弹 UI）。
+  ///   - completion: 面板关闭后回调（分享完成或用户收起）。选了活动又在它自己的界面里
+  ///     取消时面板还开着，不回调。清理临时文件不要只靠它，用 TiebaShareTemporaryFile 兜底。
+  /// - Returns: false = 没弹出来（宿主不在窗口上，或正在展示别的页面）。completion 不会再来，
+  ///   由调用方清理文件并提示，这里不弹 UI。
   @discardableResult
   static func present(
     fileURL: URL,
@@ -120,10 +133,35 @@ enum TiebaShareSheet {
     }
     let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     controller.title = dialogTitle
-    controller.completionWithItemsHandler = { _, _, _, _ in completion?() }
+    controller.completionWithItemsHandler = { activityType, completed, _, _ in
+      // 在活动自己的界面里取消也会走到这里，但面板还开着。这时就删文件，换一个活动会拿不到。
+      guard completed || activityType == nil else { return }
+      completion?()
+    }
+    return show(controller, from: presenter, sourceRect: sourceRect)
+  }
+
+  /// 面板弹不出来时的统一提示。
+  static func showUnavailable() {
+    TiebaSceneHaptics.fire("action-fail")
+    TiebaStatusPill.shared.show(message: "暂时无法打开分享面板，请稍后重试", style: .error)
+  }
+
+  /// 呈现并确认系统真的接受：宿主正在展示别的页面时，UIKit 只打一行日志就放弃，不报错也不回调。
+  private static func show(
+    _ controller: UIActivityViewController,
+    from presenter: UIViewController,
+    sourceRect: CGRect?
+  ) -> Bool {
+    guard presenter.view.tiebaIsOnScreen else { return false }
     applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
+    let occupant = presenter.presentedViewController
     presenter.present(controller, animated: true)
-    return true
+    guard occupant != nil, controller.presentingViewController == nil else { return true }
+    // 搜索栏激活也算一次呈现，看搜索结果时它一直在：改由搜索控制器来弹。
+    guard let search = occupant as? UISearchController else { return false }
+    search.present(controller, animated: true)
+    return controller.presentingViewController != nil
   }
 
   /// PDF 首页预览图标（分享面板头部用）。非 PDF 一律返回 nil —— 这条路径只服务 PDF。

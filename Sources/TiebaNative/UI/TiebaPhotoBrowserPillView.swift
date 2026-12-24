@@ -72,7 +72,7 @@ final class TiebaPhotoBrowserPillView: UIView {
     // 让逐帧变化的数字不抖动（tabular 会保留 Dynamic Type 的字体度量，不改变字号）。
     label.font = TiebaFont.tabular(TiebaSimpleText.font(size: 14, weight: .medium))
     label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 1
+    label.numberOfLines = 2
     label.textAlignment = .center
     label.lineBreakMode = .byTruncatingTail
     glassBackground.contentView.addSubview(label)
@@ -91,13 +91,17 @@ final class TiebaPhotoBrowserPillView: UIView {
   }
 
   override var intrinsicContentSize: CGSize {
-    let labelSize = label.sizeThatFits(
-      CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
-    )
-    var width = Self.horizontalPadding * 2 + min(labelSize.width, 300)
+    var width = Self.horizontalPadding * 2
     if !statusNode.isHidden {
       width += Self.indicatorSize + Self.contentGap
     }
+    // 看图页和列表页最多给胶囊 82% 的宽度。先按这个宽度折行，长文字的第二行才有高度。
+    let hostWidth = superview?.bounds.width ?? 0
+    let textWidth = hostWidth > 0 ? min(max(floor(hostWidth * 0.82) - width, 1), 300) : 300
+    let labelSize = label.sizeThatFits(
+      CGSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude)
+    )
+    width += min(labelSize.width, textWidth)
     let progressExtra: CGFloat = progressFraction != nil ? Self.progressHeight + 2 : 0
     return CGSize(
       width: ceil(width),
@@ -217,6 +221,7 @@ final class TiebaPhotoBrowserPillView: UIView {
     setNeedsLayout()
     invalidateIntrinsicContentSize()
     playEntrance()
+    TiebaAccessibilityAnnouncer.announce(text)
     hideWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in self?.hide() }
     hideWorkItem = item
