@@ -160,6 +160,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   /// 登录态广播订阅句柄（TiebaPreferenceObservation：持有即订阅、释放即注销，
   /// 不再手写 removeObserver，见 Core/TiebaPreferenceChange.swift）。
   var sessionObserver: TiebaPreferenceObservation?
+  private var activeObservers: [TiebaPreferenceObservation] = []
   /// 偏好广播订阅（设置页改在屏键即时生效，见 viewDidLoad；RAII 同上）。
   var prefToken: TiebaPreferenceObservation?
 
@@ -210,6 +211,19 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       applySignButton()
     }
     sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
+    // 从后台回来、停在本页跨过零点，都不会触发 viewWillAppear，勾号要在这里重读。
+    for name in [UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification] {
+      let token = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated {
+          // 转场还没落定时留给 viewDidAppear 刷新。
+          guard let self, self.view.window != nil, !self.pendingAppearanceRefresh else { return }
+          self.applyAppearanceRefresh()
+        }
+      }
+      activeObservers.append(TiebaPreferenceObservation(observer: token))
+    }
     // 设置页改这两个键时本页可能就在屏/在栈里：订阅广播即时生效（列表列数、
     // 历史吧行不等到下次 viewWillAppear）。
     prefToken = TiebaPreferenceChange.observe(
@@ -272,6 +286,13 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     applyLoginState()
     // 跨天（昨天挂后台、今天回来）：强制重拉，别让昨天的勾号活到今天。
     let dayChanged = TiebaFollowedForums.today() != loadedDay
+    // 重拉要等网络，断网时更拉不到。先按本机列表摘掉昨天的勾号。
+    if dayChanged, !forums.isEmpty, followedForumsUid == TiebaUserAPI.uid,
+      let list = TiebaFollowedForums.currentSnapshot(), !list.isEmpty
+    {
+      forums = list
+      applyList()
+    }
     loadFollowedForums(force: dayChanged)
     loadRecentForums()
     applySignButton()

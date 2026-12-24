@@ -87,7 +87,8 @@ extension TiebaExploreFeedViewController {
         // 与已展示的去重：补页并发拉取时，服务端可能把同一帖推两次。
         let shown = Set(items.lazy.map(\.id).filter { !$0.isEmpty })
         items.append(contentsOf: result.items.filter { $0.id.isEmpty || !shown.contains($0.id) })
-        publishFresh()
+        // 沿用页键：「5 分钟前」这类文字会过期，换页键会连没变的卡片一起重载。
+        publishInPlace()
       } catch {
         guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
         didFail = true
@@ -216,25 +217,35 @@ extension TiebaExploreFeedViewController {
 
   func republishIfPreferencesChanged() {
     guard !items.isEmpty, rowSignature() != lastRowSignature else { return }
-    publishFresh()
+    publish(fresh: true, keepsReadingRow: true)
   }
 
   func contentSizeDidChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-    publishFresh()
+    publish(fresh: true, keepsReadingRow: true)
   }
 
   func publishFresh() { publish(fresh: true) }
 
   func publishInPlace() { publish(fresh: false) }
 
-  private func publish(fresh: Bool) {
+  /// - Parameter keepsReadingRow: 行没换、只是排版变了：整页重载只留得住滚动数值，
+  ///   行高一变就对到别的帖子上，所以先记下正在看的那一行，落地后滚回去。
+  private func publish(fresh: Bool, keepsReadingRow: Bool = false) {
     lastRowSignature = rowSignature()
+    // 记成状态而不是跟着这一次发布走：落地前又点赞、翻页时，要由后一次发布来滚。
+    if fresh { readingRow = keepsReadingRow ? list.rowBeingRead : nil }
     let rows = items
     driver.publishTypedFeed(
       fresh: fresh,
-      onLanded: { [weak self] in self?.displayedItems = rows },
+      onLanded: { [weak self] in
+        guard let self else { return }
+        displayedItems = rows
+        guard let row = readingRow else { return }
+        readingRow = nil
+        list.scrollToRow(index: row, animated: false)
+      },
       makeInputs: { [weak self] in self?.makeTypedInputs(rows) ?? [] }
     )
   }

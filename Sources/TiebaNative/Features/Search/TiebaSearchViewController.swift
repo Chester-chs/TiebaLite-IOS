@@ -67,6 +67,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var revealPending = false
   /// 上次发布时的排版偏好签名，与 preferenceObservation 配合判断要不要重发。
   var lastRowSignature = ""
+  /// 排版变了整页重发时，落地后要滚回去的那一行（见 publish）。
+  var readingRow: Int?
   private var preferenceObservation: TiebaPreferenceObservation?
   var history: [TiebaSearchHistory.Item] = []
   var expandedIds: Set<String> = []
@@ -125,6 +127,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     stateView.skeletonVariant = .searchCard
     stateView.skeletonCount = 6
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
     // 缺页自愈：页记录/度量被别的屏的整页 LRU 挤掉时用同一页键重推（结果仍在
     // threadHits/forumHits/… 里）。不重推的后果是行取不到内容 → 列表静默留白。
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }

@@ -57,7 +57,8 @@ extension TiebaSearchViewController {
       case "showMore":
         guard !thread.id.isEmpty, expandedIds.insert(thread.id).inserted else { return }
         TiebaSceneHaptics.fire("toggle")
-        publish(fresh: true)
+        // 只有这一条变高：同页重发，其他卡片不重载（与其他页面的展开一致）。
+        publish(fresh: false)
       case "quote":
         if let quoteId = thread.item.originThread?.threadId, !quoteId.isEmpty {
           TiebaSceneHaptics.fire("press")
@@ -194,25 +195,16 @@ extension TiebaSearchViewController {
     applyLike(id: id, liked: next)
     // 搜索接口不给首楼 id，由提交器按需去帖子首页取。
     likeSubmitter.submit(
-      threadId: id, knownFirstPostId: current.item.firstPostId, liked: next
-    ) { [weak self] outcome in
-      switch outcome {
-      case .done(let liked):
-        self?.applyLike(id: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(
-          message: liked ? "点赞成功" : "已取消点赞", style: .success, in: self?.view)
-      case .alreadyDone(let liked):
-        self?.applyLike(id: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-      case .failed(let restore):
-        self?.applyLike(id: id, liked: restore)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error, in: self?.view)
-      case .accountChanged(let restore):
-        self?.applyLike(id: id, liked: restore)
-      }
-    }
+      threadId: id,
+      knownFirstPostId: current.item.firstPostId,
+      liked: next,
+      finish: { [weak self] outcome in
+        guard let self else { return }
+        applyLike(id: id, liked: outcome.liked)
+        outcome.announce(on: self, in: view)
+      },
+      alreadyLiked: { [weak self] in self?.removeCountedLike(id: id) }
+    )
   }
 
   /// 按帖子 id 改点赞态；已经是这个状态就不动，计数才不会重复加减。
@@ -225,6 +217,27 @@ extension TiebaSearchViewController {
       changed = true
     }
     if changed, activeTab == .thread { publish(fresh: false) }
+  }
+
+  /// 搜索接口不说自己赞没赞过，结果一律按没赞显示。服务端回「点过赞」时，接口给的赞数里
+  /// 已经有自己这一个，点击时加的 1 要减回去。
+  private func removeCountedLike(id: String) {
+    var changed = false
+    for index in threadHits.indices where threadHits[index].id == id {
+      let item = threadHits[index].item
+      let count = max(item.hasAgree ? 1 : 0, item.zanNum - 1)
+      guard count != item.zanNum else { continue }
+      threadHits[index].item.zanNum = count
+      changed = true
+    }
+    if changed, activeTab == .thread { publish(fresh: false) }
+  }
+
+  /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
+  func clearLikes() {
+    guard threadHits.contains(where: { $0.item.hasAgree }) else { return }
+    for index in threadHits.indices { threadHits[index].item.hasAgree = false }
+    if activeTab == .thread { publish(fresh: false) }
   }
 
   private func blockAuthor(_ hit: TiebaSearchAPI.ThreadHit) {

@@ -299,21 +299,9 @@ extension TiebaUserProfileViewController {
       knownFirstPostId: activeTab == "threads" ? current.firstPostId : "",
       liked: next
     ) { [weak self] outcome in
-      switch outcome {
-      case .done(let liked):
-        self?.applyLike(threadId: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: liked ? "点赞成功" : "已取消点赞", style: .success)
-      case .alreadyDone(let liked):
-        self?.applyLike(threadId: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-      case .failed(let restore):
-        self?.applyLike(threadId: id, liked: restore)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-      case .accountChanged(let restore):
-        self?.applyLike(threadId: id, liked: restore)
-      }
+      guard let self else { return }
+      applyLike(threadId: id, liked: outcome.liked)
+      outcome.announce(on: self)
     }
   }
 
@@ -331,6 +319,15 @@ extension TiebaUserProfileViewController {
       guard input.item.threadId == threadId, input.item.hasAgree != liked else { return false }
       input.item.hasAgree = liked
       input.item.zanNum = max(0, input.item.zanNum + (liked ? 1 : -1))
+      return true
+    }
+  }
+
+  /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
+  func clearLikes() {
+    updatePosts { input in
+      guard input.item.hasAgree else { return false }
+      input.item.hasAgree = false
       return true
     }
   }

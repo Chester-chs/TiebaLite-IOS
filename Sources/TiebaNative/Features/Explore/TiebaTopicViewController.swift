@@ -33,6 +33,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var displayedThreads: [TiebaTypedFeedItem] = []
   /// 上次发布时的行指纹（偏好变化才重推；与发现页同款）。
   private var lastRowSignature = ""
+  /// 排版变了整页重发时，落地后要滚回去的那一行（见 publish）。
+  private var readingRow: Int?
   private var detail: TiebaTopicDetail?
   private var expandedIds: Set<String> = []
   private let likeSubmitter = TiebaThreadLikeSubmitter()
@@ -58,6 +60,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = .systemBackground
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
     list.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
@@ -107,7 +110,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       controller.stateHeader?.setNeedsLayout()
       controller.view.setNeedsLayout()
       guard !controller.threads.isEmpty else { return }
-      controller.publish(fresh: true)
+      controller.publish(fresh: true, keepsReadingRow: true)
     }
     // 偏好广播订阅：影响排版的偏好任一变 → 页头重排；行指纹变了
     // 再整页重推（与 viewWillAppear 同一判据），不用等用户离开再回来。
@@ -176,20 +179,30 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     "\(TiebaTypedFeedRowOptions.current().layoutSignature)#\(expandedIds.count)"
   }
 
-  /// 整页发布的唯一入口。fresh = false 是同页原地重测（展开长文、点赞），不跳滚动位置。
-  private func publish(fresh: Bool) {
+  /// 整页发布的唯一入口。fresh = false 是同页原地重测（翻页、展开长文、点赞），不跳滚动位置。
+  /// - Parameter keepsReadingRow: 行没换、只是排版变了：先记下正在看的那一行，落地后滚回去
+  ///   （与推荐流同款，见 TiebaKindListContentView.rowBeingRead）。
+  private func publish(fresh: Bool, keepsReadingRow: Bool = false) {
     lastRowSignature = rowSignature()
+    // 记成状态而不是跟着这一次发布走：落地前又点赞、翻页时，要由后一次发布来滚。
+    if fresh { readingRow = keepsReadingRow ? list.rowBeingRead : nil }
     let rows = threads
     driver.publishTypedFeed(
       fresh: fresh,
-      onLanded: { [weak self] in self?.displayedThreads = rows },
+      onLanded: { [weak self] in
+        guard let self else { return }
+        displayedThreads = rows
+        guard let row = readingRow else { return }
+        readingRow = nil
+        list.scrollToRow(index: row, animated: false)
+      },
       makeInputs: { [weak self] in self?.makeTypedInputs(rows) ?? [] }
     )
   }
 
   private func republishIfPreferencesChanged() {
     guard !threads.isEmpty, rowSignature() != lastRowSignature else { return }
-    publish(fresh: true)
+    publish(fresh: true, keepsReadingRow: true)
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -223,7 +236,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         list.endRefreshing()
       }
       do {
-        let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: 1)
+        let result = try await fetchPage(1)
         detail = result
         threads = TiebaExploreFeedViewController.uniqueById(visibleThreads(result.threads))
         hasMore = result.hasMore
@@ -264,19 +277,30 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         }
       }
       do {
-        let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: page)
+        let result = try await fetchPage(page)
         guard generation == loadGeneration else { return }
         page += 1
         hasMore = result.hasMore
         // 话题在两次请求之间会重排，上一页末尾的帖可能又出现在这一页开头。
         threads = TiebaExploreFeedViewController.uniqueById(threads + visibleThreads(result.threads))
-        publish(fresh: true)
+        // 沿用页键：「5 分钟前」这类文字会过期，换页键会连没变的卡片一起重载。
+        publish(fresh: false)
       } catch {
         guard generation == loadGeneration else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
+  }
+
+  /// 拉一页。途中换了账号的话，回来的红心是上一个账号的，按没赞显示（同 clearLikes）。
+  private func fetchPage(_ number: Int) async throws -> TiebaTopicDetail {
+    let uid = TiebaSession.activeUid
+    var result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: number)
+    if uid != TiebaSession.activeUid {
+      for index in result.threads.indices { result.threads[index].hasAgree = false }
+    }
+    return result
   }
 
   private func makeTypedInputs(_ rows: [TiebaTypedFeedItem]) -> [TiebaTypedFeedRowInput] {
@@ -504,19 +528,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       knownFirstPostId: current.firstPostId,
       liked: next
     ) { [weak self] outcome in
-      switch outcome {
-      case .done(let liked), .alreadyDone(let liked):
-        self?.applyLike(id: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(
-          message: liked ? "点赞成功" : "已取消点赞", style: .success)
-      case .failed(let restore):
-        self?.applyLike(id: id, liked: restore)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-      case .accountChanged(let restore):
-        self?.applyLike(id: id, liked: restore)
-      }
+      guard let self else { return }
+      applyLike(id: id, liked: outcome.liked)
+      outcome.announce(on: self)
     }
   }
 
@@ -529,6 +543,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       changed = true
     }
     if changed { publish(fresh: false) }
+  }
+
+  /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
+  private func clearLikes() {
+    guard threads.contains(where: { $0.hasAgree }) else { return }
+    for index in threads.indices { threads[index].hasAgree = false }
+    // 首屏还没拿到页键时同页发布会落空，只能整页发。
+    publish(fresh: driver.pageKey.isEmpty)
   }
 
   private func blockAuthor(_ item: TiebaTypedFeedItem) {

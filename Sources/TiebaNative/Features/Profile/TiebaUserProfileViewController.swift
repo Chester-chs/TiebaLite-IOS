@@ -39,6 +39,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 排版偏好的观察句柄（持有即订阅、释放即注销）与上次发布时的签名。
   private var preferenceObservation: TiebaPreferenceObservation?
   var lastRowSignature = ""
+  /// 排版变了整页重发时，落地后要滚回去的那一行（见 publish）。
+  var readingRow: Int?
   /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
   var avatarRepublishWork: DispatchWorkItem?
   /// F-F：带吧上下文的入口（收到的赞等）进来时可选项展示该用户「在本吧等级」。
@@ -86,6 +88,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     applyPalette()
     forumContext = TiebaUserCardBridge.consumeProfileContext(matching: uid)
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
     list.isHidden = true
     stateView.isHidden = true
     skeletonView.isHidden = true

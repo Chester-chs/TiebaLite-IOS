@@ -108,7 +108,6 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     card.layer.cornerCurve = .continuous
     card.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(card)
-    nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.numberOfLines = 1
     // 计数（关注数）等宽数字：数值变化不左右抖。
@@ -218,6 +217,8 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     let accessibilityLayout = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     let lines = accessibilityLayout ? 2 : 1
     if nameLabel.numberOfLines != lines { nameLabel.numberOfLines = lines }
+    // 每次都重设：改完字号回到本页，复用的行还带着旧字体，和新建的行排在一起会一大一小。
+    nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
     nameLabel.text = "\(forum.displayName)吧"
     let memberText = forum.memberCount > 0 ? TiebaForumFormat.count(forum.memberCount) : nil
     metaLabel.text = memberText.map { "\($0) 关注" }

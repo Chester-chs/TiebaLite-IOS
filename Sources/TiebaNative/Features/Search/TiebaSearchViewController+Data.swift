@@ -126,11 +126,11 @@ extension TiebaSearchViewController {
     }
     keyword = trimmed
     hasSearched = true
-    // 新关键词：三桶全清 + 已搜集合只剩当前 tab（与旧实现"换词即重置"同）。
+    // 新关键词：三桶全清，已搜集合也清空，结果回来才算搜过（见 runSearch）。
     threadHits = []
     forumHits = []
     userHits = []
-    searchedTabs = [activeTab]
+    searchedTabs = []
     expandedIds = []
     // F-F：纯数字（≤20 位）= 可能是贴吧号，与普通搜索**并行**按 uid 查人。
     cancelUIDMatch()
@@ -167,9 +167,10 @@ extension TiebaSearchViewController {
   }
 
   /// 命中后置顶到「人」tab：普通搜索结果照旧并行跑，人 tab 首次出结果时把命中行排在最前。
-  /// 未搜过人 tab 时主动切过去（否则用户看不到命中），已搜过就直接重发当前桶。
+  /// 未搜过人 tab 时主动切过去（否则用户看不到命中），已搜过或正在搜就直接重发当前桶。
   private func applyUIDMatch(_ user: TiebaUserCardAPI.UidUser) {
     guard hasSearched, uidMatchKeyword.isEmpty || uidMatchKeyword == keyword else { return }
+    let isSearchingUsers = activeTab == .user && isLoading
     uidMatch = user
     uidMatchKeyword = keyword
     if activeTab != .user {
@@ -177,7 +178,7 @@ extension TiebaSearchViewController {
       searchBar.selectedScopeButtonIndex = Tab.user.rawValue
     }
     updateChrome()
-    if searchedTabs.contains(.user) {
+    if isSearchingUsers || searchedTabs.contains(.user) {
       showCurrentTabContent()
     } else {
       runSearch(reset: true)
@@ -233,23 +234,25 @@ extension TiebaSearchViewController {
     guard !keyword.isEmpty else { return }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
-    if reset {
-      page = 1
-      prefetched = nil
-      prefetchingPage = 0
-    }
     requestSeq += 1
     let seq = requestSeq
     let target = activeTab
     isLoading = true
     if reset {
       // 只清当前桶：切 tab / 换排序重搜时其它桶的已有结果保留（与旧实现同）。
+      // 页码、预取页和展开记录都是贴桶的，搜吧、搜人时不能动，否则切回贴 tab 会从第 2 页重拉。
       switch target {
-      case .thread: threadHits = []
+      case .thread:
+        threadHits = []
+        page = 1
+        prefetched = nil
+        prefetchingPage = 0
+        expandedIds = []
       case .forum: forumHits = []
       case .user: userHits = []
       }
-      expandedIds = []
+      // 结果还没回来就切走，或者这次失败了，切回来要重新搜，不能当成「没有结果」。
+      searchedTabs.remove(target)
       revealPending = false
       publish(fresh: true)
       // 桶已清空 → 立即加载态（不再沿用上一 tab 留在屏上的列表页）。
@@ -301,7 +304,8 @@ extension TiebaSearchViewController {
           } else {
             list.footerState = target == .thread && hasMore ? .more : .none
             // 设页完成后再显示：新页落位前不露出上一 tab 的旧结果。
-            publish(fresh: true, reveal: true)
+            // 翻页沿用页键：「5 分钟前」这类文字会过期，换页键会连没变的卡片一起重载。
+            publish(fresh: reset, reveal: true)
           }
           if reset, isUserRefresh { TiebaSceneHaptics.fire("toggle") }
         }
@@ -353,7 +357,7 @@ extension TiebaSearchViewController {
       page = ready.page
       hasMore = ready.hasMore
       list.footerState = ready.hasMore ? .more : .none
-      publish(fresh: true)
+      publish(fresh: false)
       return
     }
     list.footerState = .loading
@@ -434,9 +438,13 @@ extension TiebaSearchViewController {
 
   /// 造行 + 发布交给驱动：页键换代、宽度闸门、序号守卫、后台整页测量、换页全在驱动里，
   /// 本页只提供行源与"新页落地后要不要露出列表"。
-  func publish(fresh: Bool, reveal: Bool = false) {
+  /// - Parameter keepsReadingRow: 行没换、只是排版变了：先记下正在看的那一行，落地后滚回去
+  ///   （与推荐流同款，见 TiebaKindListContentView.rowBeingRead）。
+  func publish(fresh: Bool, reveal: Bool = false, keepsReadingRow: Bool = false) {
     lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
     if reveal { revealPending = true }
+    // 与 revealPending 一样记成状态：落地前又点赞、翻页时，要由后一次发布来滚。
+    if fresh { readingRow = keepsReadingRow ? list.rowBeingRead : nil }
     // 两份在同一刻取：驱动按宽度重推时用的也是这一份，行号不会和 displayedRows 错开。
     let rows = currentRows()
     let typedRows = makeTypedRows()
@@ -445,6 +453,10 @@ extension TiebaSearchViewController {
       onLanded: { [weak self] in
         guard let self else { return }
         displayedRows = rows
+        if let row = readingRow {
+          readingRow = nil
+          list.scrollToRow(index: row, animated: false)
+        }
         guard revealPending else { return }
         revealPending = false
         showList()
@@ -458,7 +470,8 @@ extension TiebaSearchViewController {
     guard hasSearched, currentCount > 0,
       TiebaTypedFeedRowOptions.current().layoutSignature != lastRowSignature
     else { return }
-    publish(fresh: true)
+    // 切 tab 后新页还没落地时，屏上仍是上一个 tab 的行，行号对不上，就不滚了。
+    publish(fresh: true, keepsReadingRow: !revealPending)
   }
 
   /// 当前 tab 的行内容，与 makeTypedRows 逐行同序。

@@ -148,8 +148,16 @@ extension TiebaHomeViewController {
       TiebaStatusPill.shared.show(message: "今日已签 \(forums.count)/\(forums.count) 个吧", style: .info)
       return
     }
+    // 正在签到时不会另开一轮，点了要有说明。换号或跨天后，旧的一轮要等手上的请求返回才停。
+    let service = TiebaSignService.shared
+    guard !service.isSigning else {
+      TiebaStatusPill.shared.show(
+        message: service.hasCurrentRun ? "正在签到" : "正在停止上一轮签到", style: .info
+      )
+      return
+    }
     TiebaSceneHaptics.fire("action-success")
-    TiebaSignService.shared.start(presenter: self)
+    service.start(presenter: self)
   }
 
   @objc func handleRefreshControl() {

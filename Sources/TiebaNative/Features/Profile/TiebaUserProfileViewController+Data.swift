@@ -183,7 +183,8 @@ extension TiebaUserProfileViewController {
       guard let self, self.loadSeq == seq, self.activeTab == tab, !self.rows.isEmpty
       else { return }
       self.fillCachedForumAvatars()
-      self.publish(fresh: true)
+      // 只是给几行补头像：换页键会整页重载，把已经往下翻的位置带偏。
+      self.publish(fresh: self.driver.pageKey.isEmpty)
     }
     avatarRepublishWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
@@ -229,16 +230,27 @@ extension TiebaUserProfileViewController {
 
   // MARK: - 强类型发布
 
-  func publish(fresh: Bool) {
+  /// 整页发布的唯一入口。fresh = false 是同页原地重测（翻页、展开长文、点赞、补头像），不跳滚动位置。
+  /// - Parameter keepsReadingRow: 行没换、只是排版变了：先记下正在看的那一行，落地后滚回去
+  ///   （与推荐流同款，见 TiebaKindListContentView.rowBeingRead）。
+  func publish(fresh: Bool, keepsReadingRow: Bool = false) {
     list.horizontalInset = 0
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
     lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
+    // 记成状态而不是跟着这一次发布走：落地前又点赞、翻页时，要由后一次发布来滚。
+    if fresh { readingRow = keepsReadingRow ? list.rowBeingRead : nil }
     // 两份在同一刻取，行号才对得上；驱动按宽度重推时用的也是这一份。
     let typedRows = displayRows()
     let displayed = displayedRowsSnapshot()
     driver.publishTypedRows(
       fresh: fresh,
-      onLanded: { [weak self] in self?.displayedRows = displayed },
+      onLanded: { [weak self] in
+        guard let self else { return }
+        displayedRows = displayed
+        guard let row = readingRow else { return }
+        readingRow = nil
+        list.scrollToRow(index: row, animated: false)
+      },
       makeRows: { typedRows }
     )
   }
@@ -264,7 +276,7 @@ extension TiebaUserProfileViewController {
   }
 
   /// 逐条改帖子行，真的有行变了才重发。
-  func updatePosts(fresh: Bool = false, _ change: (inout TiebaTypedFeedRowInput) -> Bool) {
+  func updatePosts(_ change: (inout TiebaTypedFeedRowInput) -> Bool) {
     var changed = false
     for index in rows.indices {
       guard case .feed(var input) = rows[index] else { continue }
@@ -272,17 +284,24 @@ extension TiebaUserProfileViewController {
       rows[index] = .feed(input)
       changed = true
     }
-    if changed { publish(fresh: fresh) }
+    if changed { publish(fresh: false) }
   }
 
-  /// 排版偏好在拉数据时就写进了每一行，变化后要逐行换成新的再重发。
+  /// 帖子行的排版偏好在拉数据时就写进了行里，变化后要逐行换成新的再重发。
+  /// 「关注的吧」的行里没有这份选项（字号在造行时现取），没有一行要换也照样重发。
   func republishIfPreferencesChanged() {
     let options = postRowOptions()
-    guard !rows.isEmpty, options.layoutSignature != lastRowSignature else { return }
-    updatePosts(fresh: true) { input in
+    guard !rows.isEmpty || !displayedRows.isEmpty,
+      options.layoutSignature != lastRowSignature
+    else { return }
+    for index in rows.indices {
+      guard case .feed(var input) = rows[index] else { continue }
       input.options = options
-      return true
+      rows[index] = .feed(input)
     }
+    // 资料卡的字号在建视图时就定了，资料没变它不会自己重建。
+    list.refreshHeaderForContentSizeChange()
+    publish(fresh: true, keepsReadingRow: true)
   }
 
   var forumCardRow: TiebaTypedKindRow? {

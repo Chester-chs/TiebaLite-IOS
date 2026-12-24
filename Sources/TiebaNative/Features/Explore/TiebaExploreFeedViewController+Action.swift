@@ -155,21 +155,9 @@ extension TiebaExploreFeedViewController {
     likeSubmitter.submit(
       threadId: threadId, knownFirstPostId: current.firstPostId, liked: next
     ) { [weak self] outcome in
-      switch outcome {
-      case .done(let liked):
-        self?.applyLike(id: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: liked ? "点赞成功" : "已取消点赞", style: .success)
-      case .alreadyDone(let liked):
-        self?.applyLike(id: id, liked: liked)
-        TiebaSceneHaptics.fire("action-success")
-      case .failed(let restore):
-        self?.applyLike(id: id, liked: restore)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-      case .accountChanged(let restore):
-        self?.applyLike(id: id, liked: restore)
-      }
+      guard let self else { return }
+      applyLike(id: id, liked: outcome.liked)
+      outcome.announce(on: self)
     }
   }
 

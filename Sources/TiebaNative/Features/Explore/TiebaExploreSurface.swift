@@ -104,6 +104,26 @@ enum TiebaExploreSurface {
   }
 }
 
+extension TiebaKindListContentView {
+  /// 正在看的那一行：从上往下第一条露出过半的，比一屏还高的露出半屏就算。
+  /// 第一条还完整露着时返回 nil：上面只有页头，滚动位置不用动。
+  /// 改字号、隐藏图片会让每一行变高或变矮，整页重发前记下它，落地后用 scrollToRow 滚回去。
+  var rowBeingRead: Int? {
+    let inset = collectionView.adjustedContentInset
+    let top = collectionView.contentOffset.y + inset.top
+    let height = collectionView.bounds.height - inset.top - inset.bottom
+    guard height > 0 else { return nil }
+    let visible = CGRect(x: 0, y: top, width: collectionView.bounds.width, height: height)
+    // 问布局不问可见 cell：页面被盖住时 cell 不会跟着滚动位置更新。
+    let rows = collectionView.collectionViewLayout.layoutAttributesForElements(in: visible) ?? []
+    guard let row = rows.first(where: { row in
+      row.representedElementCategory == .cell
+        && row.frame.intersection(visible).height >= min(row.frame.height, height) / 2
+    }) else { return nil }
+    return row.indexPath.item == 0 && row.frame.minY >= top ? nil : row.indexPath.item
+  }
+}
+
 /// 刷新落位目标：滚动视图自身坐标系里的 top，已把 contentInset/adjustedContentInset
 /// 算进去。宿主 container 位于分段 chrome 下方，因此这里不再额外加 chrome 高度。
 @MainActor

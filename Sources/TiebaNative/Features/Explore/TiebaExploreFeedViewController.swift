@@ -79,6 +79,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var isUserRefresh = false
   var lastLoadedAt = Date.distantPast
   var lastRowSignature = ""
+  /// 排版变了整页重发时，落地后要滚回去的那一行（见 publish）。
+  var readingRow: Int?
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
   var prefToken: TiebaPreferenceObservation?
   var appearanceToken: TiebaPreferenceObservation?
@@ -198,10 +200,14 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   }
 
   /// 段被切到前台：页数据可能已被其它列表整页挤出度量缓存，按行数复查。
+  /// 内容没换就沿用页键补测，横滑到一半的图片不会跳回第一张；还没拿到页键时只能整页发。
   func handleBecameVisible() {
     guard !items.isEmpty else { return }
-    if TiebaKindRowPages.shared.rowCount(pageKey: driver.pageKey) != items.count {
-      publishFresh()
+    if rowSignature() != lastRowSignature {
+      // 排版偏好变了要整页重发，它会保住正在看的那一条；在这里补测会把这次变化盖过去。
+      republishIfPreferencesChanged()
+    } else if TiebaKindRowPages.shared.rowCount(pageKey: driver.pageKey) != items.count {
+      if driver.pageKey.isEmpty { publishFresh() } else { publishInPlace() }
     }
   }
 
