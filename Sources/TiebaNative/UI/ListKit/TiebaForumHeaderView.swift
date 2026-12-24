@@ -622,7 +622,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 主操作跟随 Tieba 品牌色；页面大面积仍是系统白，不铺蓝灰。
     followConfig?.baseBackgroundColor = palette.base.primary
     // 主题色上的字固定用白色：systemBackground 深色下是黑色，浅色下在玻璃里也会发暗。
-    followConfig?.baseForegroundColor = palette.base.textOnPrimary
+    followConfig?.baseForegroundColor = .white
     followButton.configuration = followConfig
     followButton.accessibilityLabel = "关注\(forumName)吧"
     var followedConfig = followedChip.configuration
