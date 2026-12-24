@@ -68,14 +68,20 @@ struct TiebaSignSummary {
       let message = scalar(object["error_msg"]) ?? ""
       let nestedMessage = scalar(nested?["usermsg"]) ?? scalar(nested?["errmsg"]) ?? ""
       let codes: [(value: Any?, message: String)] = [
-        (object["error_code"], message), (object["errorCode"], message), (object["errno"], message),
+        (object["error_code"], message), (object["errorCode"], message),
+        (object["errno"], message), (object["err_code"], message),
         (nested?["errno"], nestedMessage), (nested?["err_no"], nestedMessage),
-        (nested?["error_code"], nestedMessage),
+        (nested?["error_code"], nestedMessage), (nested?["errorCode"], nestedMessage),
       ]
       for item in codes {
         guard let raw = present(item.value) else { continue }
         let code = scalar(raw).flatMap { Int($0) }
         if code != 0 { errors.append(BatchError(code: code, message: item.message)) }
+      }
+      // code 字段和别处口径一致，0 和 1 都是成功。
+      if let raw = present(object["code"]) {
+        let code = scalar(raw).flatMap { Int($0) }
+        if code != 0, code != 1 { errors.append(BatchError(code: code, message: message)) }
       }
     }
     return errors.first { !isAlreadySigned($0.code) } ?? errors.first
@@ -134,7 +140,8 @@ struct TiebaSignSummary {
         continue
       }
       let code = scalar(row["error_code"] ?? row["errorCode"]).flatMap { Int($0) }
-      if code == 0, error != nil { continue }
+      // 同上，几个错误码对不上时也留给单吧补签。
+      if let error, error.code != code { continue }
       results[id] = Outcome(code: code, exp: TiebaJSON.int(row, "exp") ?? 0)
     }
     return results
