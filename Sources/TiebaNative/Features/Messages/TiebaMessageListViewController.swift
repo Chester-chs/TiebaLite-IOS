@@ -11,6 +11,9 @@ final class TiebaMessageListViewController: UIViewController {
 
   private var items: [TiebaMessageItem] = []
   private var visibleItems: [TiebaMessageItem] = []
+  /// 屏上那一页对应的行。刷新后 visibleItems 先变，列表要等后台测量完才换，
+  /// 点击只能按这一份取，否则会打开相邻的另一条。
+  private var displayedItems: [TiebaMessageItem] = []
   private var pn = 0
   private var hasMore = true
   private var isLoading = false
@@ -28,6 +31,8 @@ final class TiebaMessageListViewController: UIViewController {
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "msg-\(category.rawValue)")
 
   private var palette: TiebaSimpleRowPalette = .default
+  /// 上次发布时的字号世代，用来判断行是不是按旧字号排的。
+  private var publishedTypography: UInt64 = 0
 
   init(category: TiebaMessageTab) {
     self.category = category
@@ -142,6 +147,8 @@ final class TiebaMessageListViewController: UIViewController {
   /// ensurePageAlive；挤出后不重推会整列表退回兜底行高）。
   func handleBecameVisible() {
     guard !items.isEmpty else { return }
+    // 三段常驻，在设置里改过字号再回来，行要按新字号重排，不能等到下次刷新。
+    if publishedTypography != TiebaTypography.generation { publish(fresh: false) }
     if Date().timeIntervalSince(lastLoadedAt) > 300 {
       reload()
       return
@@ -161,6 +168,7 @@ final class TiebaMessageListViewController: UIViewController {
     hasMore = true
     items = []
     visibleItems = []
+    displayedItems = []
     list.endRefreshing()
     list.footerState = .none
     // 旧账号的行可能还在后台测量，挂起的显示动作要一并撤掉，否则落地时会把它们露出来。
@@ -297,9 +305,15 @@ final class TiebaMessageListViewController: UIViewController {
   // MARK: - 发布
 
   private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
+    publishedTypography = TiebaTypography.generation
+    let rows = visibleItems
+    let uid = TiebaSession.activeUid
+    driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
+      guard let self, uid == TiebaSession.activeUid else { return }
+      self.displayedItems = rows
+    }) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      return visibleItems.map { .simple(TiebaMessageAPI.typedRow(for: $0, palette: palette)) }
+      return rows.map { .simple(TiebaMessageAPI.typedRow(for: $0, palette: palette)) }
     }
   }
 
@@ -368,8 +382,8 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func handleRowTap(index: Int, region: String) {
-    guard visibleItems.indices.contains(index) else { return }
-    let item = visibleItems[index]
+    guard displayedItems.indices.contains(index) else { return }
+    let item = displayedItems[index]
     if region == "avatar" {
       guard !item.fromUserId.isEmpty else { return }
       TiebaSceneHaptics.fire("press")

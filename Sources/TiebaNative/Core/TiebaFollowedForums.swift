@@ -172,10 +172,7 @@ enum TiebaFollowedForums {
     let today = dayKey()
     lock.withLock {
       guard generation == cacheGeneration else { return }
-      if sessionSignedDay != today {
-        sessionSigned.removeAll()
-        sessionSignedDay = today
-      }
+      prepareSessionSignedLocked(today)
       for id in forumIds where !id.isEmpty { sessionSigned.insert(id) }
       guard var entry = memory else { return }
       // 内存里可能是昨天的列表：先把旧勾号清掉再打今天这批。
@@ -341,12 +338,19 @@ enum TiebaFollowedForums {
     return forum.forumId.isEmpty ? nil : forum
   }
 
+  /// 换日或冷启动后重建今天的已签集合，调用方须持 lock。
+  private static func prepareSessionSignedLocked(_ today: String) {
+    guard sessionSignedDay != today else { return }
+    sessionSignedDay = today
+    // 冷启动后今天确认过的勾号只在磁盘里（比如后台自动签完）。服务端的签到位会晚一会儿才更新，
+    // 不带上它，强刷一次就把勾号抹掉了。
+    let disk = readDiskCache()
+    sessionSigned = disk?.day == today
+      ? Set(disk?.forums.filter(\.isSign).map(\.forumId) ?? []) : []
+  }
+
   private static func mergeSignedLocked(_ forums: [TiebaForumInfo]) -> [TiebaForumInfo] {
-    let today = dayKey()
-    if sessionSignedDay != today {
-      sessionSigned.removeAll()
-      sessionSignedDay = today
-    }
+    prepareSessionSignedLocked(dayKey())
     let signed = sessionSigned
     guard !signed.isEmpty else { return forums }
     return forums.map {

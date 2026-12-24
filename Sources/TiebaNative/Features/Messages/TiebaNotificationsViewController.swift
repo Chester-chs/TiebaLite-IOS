@@ -174,7 +174,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
-    current?.screenThemeDidChange()
+    // 三段常驻，行里的颜色在发布时就定死了。只刷当前段的话，切到另外两段还是旧颜色。
+    for page in pages where page.isViewLoaded { page.screenThemeDidChange() }
   }
 
   /// 底栏重复点击：当前列表回顶 + 刷新，并刷新未读计数。

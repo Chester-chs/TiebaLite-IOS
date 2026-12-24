@@ -1,6 +1,6 @@
 // 浏览记录（旧实现）：分段（贴子记录 / 经过贴吧）+ 清除全部 +
-// 日期分组（今天/昨天/更早）的 feed 行列表；左滑删除走系统
-// UISwipeActionsConfiguration，图片长按菜单（保存/分享照片）+ 原生查看器。
+// 日期分组（今天/昨天/更早）的 feed 行列表；单条删除在卡片右上角的「更多」里，
+// 图片长按菜单（保存/分享照片）+ 原生查看器。
 //
 // 数据 = 全 App 唯一 SQLite 的 visit_history 表（TiebaVisitHistoryStore）；
 // 帖记录的多图 / 作者信息按可见区间懒回填（pbPage），只补空字段写回 DB。
@@ -32,7 +32,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
   private var pageRows: [PageRow] = []
   /// 屏上那一页对应的行。删除或刷新后 pageRows 先变，列表要等后台测量完才换，
-  /// 点击和左滑只能按这一份取，否则会打开或删掉相邻的记录。
+  /// 点击和菜单只能按这一份取，否则会打开或删掉相邻的记录。
   private var displayedRows: [PageRow] = []
   private var expandedKeys: Set<String> = []
   private var backfillExtra: [String: HistoryBackfill] = [:]
@@ -49,7 +49,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   /// 左滑删除（系统 UISwipeActionsConfiguration；视觉 = 原手写版）。
   private static let swipeActions: [[String: Any]] = [[
-    "action": "delete", "title": "删除", "icon": "trash",
+    "action": "delete-history", "title": "删除", "icon": "trash",
     "destructive": true, "backgroundColor": "#FF3B30",
   ]]
 
@@ -314,7 +314,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       showForumPill: !isForumRow
     )
     let options = TiebaTypedFeedRowOptions.current(
-      closeMenuOptions: [],
+      closeMenuOptions: ["delete-history"],
       imageContextMenu: !isForumRow,
       cardContextMenu: false,
       hideActions: true
@@ -439,8 +439,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       reload()
     case .rowTap(let index, let region, _):
       handleRowTap(index: index, region: region)
-    case .swipeAction(let index, let action):
-      guard action == "delete",
+    case .swipeAction(let index, let action), .menuAction(let index, let action):
+      guard action == "delete-history",
         displayedRows.indices.contains(index), let entry = displayedRows[index].entry
       else { return }
       TiebaSceneHaptics.fire("destructive")
@@ -515,9 +515,9 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       do {
         try await TiebaVisitHistoryStore.remove(rowIds: [entry.rowId])
         entries.removeAll { $0.rowId == entry.rowId }
-        // 已发布页仍持有被删项 → 必须换页键重推（同页键只重配可见行）。
+        // 同页重推就够：列表按帖子认行，只拿掉这一条，正在看的位置不动。
         rebuildRows()
-        publish(fresh: true)
+        publish(fresh: false)
         TiebaSceneHaptics.fire("action-success")
       } catch {
         showError("删除失败")

@@ -15,7 +15,8 @@ final class TiebaOKSignViewController: UIViewController {
   private var statusObservers: [TiebaPreferenceObservation] = []
   private var resultDismissed = false
   private var isScheduled = false
-  private var isLoadingForums = false
+  /// 正在取关注列表的那一代。换号会换代，旧请求回来时对不上就不算数。
+  private var loadingForumsGeneration: UInt?
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍（进度观察者每个吧都会回调一次，
   /// 不这样判会连给几十次成功触觉）。
   private var wasSigning = false
@@ -34,7 +35,11 @@ final class TiebaOKSignViewController: UIViewController {
     TiebaSettingsForm.pin(form, in: view)
     installHelpButton()
     observerID = service.addProgressObserver { [weak self] in self?.reload() }
-    for name in [TiebaSession.didChangeNotification, UIApplication.didBecomeActiveNotification] {
+    for name in [
+      TiebaSession.didChangeNotification,
+      UIApplication.didBecomeActiveNotification,
+      UIApplication.significantTimeChangeNotification,
+    ] {
       let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
           self?.reload()
@@ -65,6 +70,8 @@ final class TiebaOKSignViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 冷启动点「签到完成」通知会直接落到本页，那时登录快照可能还没读进内存。
+    TiebaUserAPI.refreshLoginSnapshot()
     isScheduled = TiebaBackgroundSync.shared.isAutoSignRegistered()
     reload()
     loadForumsIfNeeded()
@@ -72,15 +79,20 @@ final class TiebaOKSignViewController: UIViewController {
 
   /// 冷启动直接进本页时内存里还没有关注列表，要取一次才有今日已签数（优先用磁盘缓存）。
   private func loadForumsIfNeeded() {
-    guard TiebaUserAPI.isLoggedIn, !isLoadingForums, !service.isSigning,
-      TiebaFollowedForums.currentSnapshot() == nil
-    else { return }
-    isLoadingForums = true
+    guard TiebaUserAPI.isLoggedIn, TiebaFollowedForums.currentSnapshot() == nil else {
+      loadingForumsGeneration = nil
+      return
+    }
+    // 本轮签到自己会取列表。换号后旧的一轮还没停下时不能算，否则新账号的列表一直没人取。
+    guard !(service.isSigning && service.hasCurrentRun) else { return }
+    let generation = TiebaFollowedForums.generation
+    guard loadingForumsGeneration != generation else { return }
+    loadingForumsGeneration = generation
     reload()
     Task { @MainActor [weak self] in
       _ = try? await TiebaFollowedForums.fetchAll()
-      guard let self else { return }
-      self.isLoadingForums = false
+      guard let self, self.loadingForumsGeneration == generation else { return }
+      self.loadingForumsGeneration = nil
       self.reload()
     }
   }
@@ -96,6 +108,8 @@ final class TiebaOKSignViewController: UIViewController {
     let loggedIn = TiebaUserAPI.isLoggedIn
     let current = loggedIn && service.hasCurrentRun
     let isSigning = current && service.isSigning
+    // 换号或跨天后，旧的一轮要等手上的请求返回才会停，这期间按钮点不了，得写明原因。
+    let isStopping = loggedIn && service.isSigning && !current
     let summary = current ? service.summary : nil
 
     // 抓「进行中 → 结束」这一拍：有成功结果且没出错才庆祝（见属性注释）。
@@ -117,6 +131,8 @@ final class TiebaOKSignViewController: UIViewController {
     // 勾号在整轮结束时才写回，进行中直接展示已确认的当日数字。
     let progress = isSigning ? summary : nil
     let loaded = TiebaFollowedForums.currentSnapshot()
+    // 刚点签到时由签到自己取列表，也算加载中。
+    let isLoadingForums = loadingForumsGeneration != nil || (isSigning && summary == nil)
     let snapshot: [TiebaForumInfo] = progress == nil ? loaded ?? [] : []
     let signedCount = progress?.signedToday ?? snapshot.filter(\.isSign).count
     let forumCount = progress?.total ?? snapshot.count
@@ -140,7 +156,7 @@ final class TiebaOKSignViewController: UIViewController {
       TiebaFormRow(
         id: "manualSign",
         kind: .prominentButton,
-        title: loggedIn ? "一键签到" : "请先登录",
+        title: loggedIn ? (isStopping ? "正在停止上一轮签到" : "一键签到") : "请先登录",
         icon: "checkmark.circle.fill",
         disabled: !loggedIn || service.isSigning,
         override: TiebaFormColor.resolve(accent),

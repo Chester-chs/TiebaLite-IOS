@@ -14,6 +14,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   private var items: [TiebaMessageExtraAPI.AgreeItem] = []
   private var visibleItems: [TiebaMessageExtraAPI.AgreeItem] = []
+  /// 屏上那一页对应的行。刷新后 visibleItems 先变，列表要等后台测量完才换，
+  /// 点击只能按这一份取，否则会打开相邻的另一条。
+  private var displayedItems: [TiebaMessageExtraAPI.AgreeItem] = []
   /// 游标：下一页请求带上一页最后一条的 agree_id（没有页码语义）。
   private var nextAgreeId: Int64 = 0
   private var hasMore = true
@@ -27,6 +30,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "agrees")
 
   private var palette: TiebaSimpleRowPalette = .default
+  /// 上次发布时的字号世代，用来判断行是不是按旧字号排的。
+  private var publishedTypography: UInt64 = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -113,6 +118,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   func handleBecameVisible() {
     guard !items.isEmpty else { return }
+    // 三段常驻，在设置里改过字号再回来，行要按新字号重排，不能等到下次刷新。
+    if publishedTypography != TiebaTypography.generation { publish(fresh: false) }
     if Date().timeIntervalSince(lastLoadedAt) > 300 {
       reload()
       return
@@ -133,6 +140,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     hasMore = true
     items = []
     visibleItems = []
+    displayedItems = []
     list.endRefreshing()
     list.footerState = .none
     // 旧账号的行可能还在后台测量，挂起的显示动作要一并撤掉，否则落地时会把它们露出来。
@@ -275,9 +283,15 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   // MARK: - 发布
 
   private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
+    publishedTypography = TiebaTypography.generation
+    let rows = visibleItems
+    let uid = TiebaSession.activeUid
+    driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
+      guard let self, uid == TiebaSession.activeUid else { return }
+      self.displayedItems = rows
+    }) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      return visibleItems.map { .simple(Self.typedRow(for: $0, palette: palette)) }
+      return rows.map { .simple(Self.typedRow(for: $0, palette: palette)) }
     }
   }
 
@@ -393,8 +407,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func handleRowTap(index: Int, region: String) {
-    guard visibleItems.indices.contains(index) else { return }
-    let item = visibleItems[index]
+    guard displayedItems.indices.contains(index) else { return }
+    let item = displayedItems[index]
     if region == "avatar" {
       guard !item.userUid.isEmpty else { return }
       TiebaSceneHaptics.fire("press")

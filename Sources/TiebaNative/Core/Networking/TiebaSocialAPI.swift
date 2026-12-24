@@ -155,7 +155,8 @@ enum TiebaSocialAPI {
     guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
     guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
     else { throw TiebaForumAPIError.invalidResponse }
-    let code = TiebaJSON.int(object, "no") ?? 0
+    // 网关或风控的返回可能不带 no，没有明确的 0 就不能当成签上了。
+    guard let code = TiebaJSON.int(object, "no") else { throw TiebaForumAPIError.invalidResponse }
     if code != 0 {
       throw TiebaForumAPIError.api(
         code: Int32(code),

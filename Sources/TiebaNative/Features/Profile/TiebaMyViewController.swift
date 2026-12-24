@@ -18,6 +18,7 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
   private var signObserver: UUID?
   private var layoutObserver: TiebaPreferenceObservation?
   private var sessionObserver: TiebaPreferenceObservation?
+  private var activeObservers: [TiebaPreferenceObservation] = []
   /// 正在补拉关注列表的那一代。换号会换代，旧请求回来时对不上就不算数。
   private var loadingForumsGeneration: UInt?
 
@@ -84,6 +85,18 @@ final class TiebaMyViewController: TiebaSettingsViewController, TiebaTabReselect
       MainActor.assumeIsolated { self?.handleSessionChange() }
     }
     sessionObserver = TiebaPreferenceObservation(observer: token)
+    // 从后台回来、停在本页跨过零点，都不会触发 viewWillAppear，签到数要在这里重读。
+    for name in [UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification] {
+      let token = NotificationCenter.default.addObserver(
+        forName: name, object: nil, queue: .main
+      ) { [weak self] _ in
+        MainActor.assumeIsolated {
+          guard let self, self.view.window != nil else { return }
+          self.reload(force: false)
+        }
+      }
+      activeObservers.append(TiebaPreferenceObservation(observer: token))
+    }
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (self: Self, _: UITraitCollection) in
       self.applyDynamicType()
@@ -459,7 +472,8 @@ private final class TiebaMyQuickActionTile: UIControl {
     subtitleLabel.textAlignment = .center
     subtitleLabel.numberOfLines = 1
     subtitleLabel.adjustsFontSizeToFitWidth = true
-    subtitleLabel.minimumScaleFactor = 0.85
+    // 「今日已全签」比标题多一个字，大字号下要比标题多缩一点才放得下。
+    subtitleLabel.minimumScaleFactor = 0.7
     subtitleLabel.isUserInteractionEnabled = false
 
     stack.axis = .vertical
@@ -772,7 +786,6 @@ private final class TiebaMyHeaderView: UIView {
     profilePill.layer.cornerRadius = 13
     profilePill.layer.cornerCurve = .continuous
     profilePill.isUserInteractionEnabled = false
-    profilePillLabel.font = TiebaSimpleText.font(size: 12, weight: .medium)
     profilePillLabel.textColor = .secondaryLabel
     profilePillLabel.translatesAutoresizingMaskIntoConstraints = false
     profilePillChevron.image = UIImage(
@@ -937,8 +950,6 @@ private final class TiebaMyHeaderView: UIView {
 
   func applyDynamicType() {
     apply(animateStats: false)
-    for tile in quickTiles { tile.applyDynamicType() }
-    for button in statButtons { button.applyFonts() }
   }
 
   func configure(
@@ -966,6 +977,12 @@ private final class TiebaMyHeaderView: UIView {
   private func apply(animateStats: Bool) {
     nameLabel.font = TiebaSimpleText.uiFont(style: .title2, weight: .semibold)
     introLabel.font = TiebaSimpleText.uiFont(style: .footnote)
+    // 改完界面字号回到本页只会走这里。快捷入口按新字号决定分不分排，格子里的字要一起换。
+    for button in statButtons { button.applyFonts() }
+    for tile in quickTiles { tile.applyDynamicType() }
+    // 「主页」胶囊固定 26 高，字号封顶才不会冒出来。
+    let pillSize = min(TiebaSimpleText.font(size: 12, weight: .medium).pointSize, 20)
+    profilePillLabel.font = .systemFont(ofSize: pillSize, weight: .medium)
     nameLabel.text = nameText
     introLabel.text = introText
     introLabel.isHidden = introText.isEmpty
