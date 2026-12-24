@@ -98,7 +98,7 @@ final class TiebaThreadMoreViewController: UIViewController {
   private func handleRowPress(_ id: String) {
     TiebaSceneHaptics.fire("press")
     switch id {
-    case "seeLz": pendingAction = .seeLz
+    case "seeLz": pendingAction = .seeLz(!seeLz)
     case "jump": pendingAction = .jump
     case "share": pendingAction = .share
     default: break

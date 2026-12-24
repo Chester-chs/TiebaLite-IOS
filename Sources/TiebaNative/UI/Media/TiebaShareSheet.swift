@@ -87,7 +87,8 @@ enum TiebaShareSheet {
   /// 收编原先散在 8 个页面里的同一段：构造 UIActivityViewController + iPad
   /// popover 锚点（`(midX, maxY - 44)`、无箭头）+ present。那段连锚点数值都是
   /// 逐字复制的，改一处必漏七处。
-  /// - Returns: false = 没弹出来（宿主不在窗口上，或正在展示别的页面），提示已在这里给出。
+  /// - Returns: false = 当场就知道弹不了（宿主不在窗口上，或正在展示别的页面）。
+  ///   提示都在这里给出，包括交给系统以后才发现没弹出来的。
   @discardableResult
   static func present(
     text: String,
@@ -98,7 +99,8 @@ enum TiebaShareSheet {
     guard !text.isEmpty else { return false }
     let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
     controller.title = dialogTitle
-    guard show(controller, from: presenter, sourceRect: sourceRect) else {
+    guard show(controller, from: presenter, sourceRect: sourceRect, onFailure: { showUnavailable() })
+    else {
       showUnavailable()
       return false
     }
@@ -113,8 +115,8 @@ enum TiebaShareSheet {
   ///   - sourceRect: iPad popover 锚点；nil = 底部居中（分享面板习惯）。
   ///   - completion: 面板关闭后回调（分享完成或用户收起）。选了活动又在它自己的界面里
   ///     取消时面板还开着，不回调。清理临时文件不要只靠它，用 TiebaShareTemporaryFile 兜底。
-  /// - Returns: false = 没弹出来（宿主不在窗口上，或正在展示别的页面）。completion 不会再来，
-  ///   由调用方清理文件并提示，这里不弹 UI。
+  /// - Returns: false = 当场就知道弹不了（宿主不在窗口上，或正在展示别的页面）。completion 不会再来，
+  ///   由调用方清理文件并提示。返回 true 之后才发现没弹出来的，这里会回调 completion 并给出提示。
   @discardableResult
   static func present(
     fileURL: URL,
@@ -138,7 +140,10 @@ enum TiebaShareSheet {
       guard completed || activityType == nil else { return }
       completion?()
     }
-    return show(controller, from: presenter, sourceRect: sourceRect)
+    return show(controller, from: presenter, sourceRect: sourceRect, onFailure: {
+      completion?()
+      showUnavailable()
+    })
   }
 
   /// 面板弹不出来时的统一提示。
@@ -147,21 +152,67 @@ enum TiebaShareSheet {
     TiebaStatusPill.shared.show(message: "暂时无法打开分享面板，请稍后重试", style: .error)
   }
 
-  /// 呈现并确认系统真的接受：宿主正在展示别的页面时，UIKit 只打一行日志就放弃，不报错也不回调。
+  /// 弹出面板。返回 false = 当场就知道弹不了；返回 true 之后才发现没弹出来，走 onFailure。
   private static func show(
     _ controller: UIActivityViewController,
     from presenter: UIViewController,
-    sourceRect: CGRect?
+    sourceRect: CGRect?,
+    onFailure: @escaping @MainActor () -> Void
   ) -> Bool {
-    guard presenter.view.tiebaIsOnScreen else { return false }
+    guard presenter.view.tiebaIsOnScreen, presentingHost(for: presenter) != nil else { return false }
+    guard isInTransition(presenter) else {
+      return openPanel(controller, from: presenter, sourceRect: sourceRect, onFailure: onFailure)
+    }
+    // 转场途中 UIKit 会直接丢掉这次呈现：等它结束再弹，最多等两秒。
+    Task { @MainActor in
+      for _ in 0..<40 where isInTransition(presenter) {
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      if !openPanel(controller, from: presenter, sourceRect: sourceRect, onFailure: onFailure) {
+        onFailure()
+      }
+    }
+    return true
+  }
+
+  private static func openPanel(
+    _ controller: UIActivityViewController,
+    from presenter: UIViewController,
+    sourceRect: CGRect?,
+    onFailure: @escaping @MainActor () -> Void
+  ) -> Bool {
+    // 等转场的工夫页面可能已经离开，或者又开了别的页面。
+    guard presenter.view.tiebaIsOnScreen, let host = presentingHost(for: presenter) else { return false }
     applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
-    let occupant = presenter.presentedViewController
-    presenter.present(controller, animated: true)
-    guard occupant != nil, controller.presentingViewController == nil else { return true }
-    // 搜索栏激活也算一次呈现，看搜索结果时它一直在：改由搜索控制器来弹。
-    guard let search = occupant as? UISearchController else { return false }
-    search.present(controller, animated: true)
-    return controller.presentingViewController != nil
+    let receipt = Receipt()
+    host.present(controller, animated: true) { receipt.isShown = true }
+    // 系统拒绝时只打一行日志，不报错也不回调；没有当场挂上又不等于被拒。过一秒再核对，
+    // 确定没弹出来才收尾，免得面板开着文件却被删了。
+    Task { @MainActor in
+      try? await Task.sleep(for: .seconds(1))
+      guard !receipt.isShown, controller.presentingViewController == nil else { return }
+      onFailure()
+    }
+    return true
+  }
+
+  /// 面板弹出来过没有。
+  @MainActor
+  private final class Receipt {
+    var isShown = false
+  }
+
+  /// 真正能往上弹的那一页；正开着别的页面时没有。搜索栏激活也算一次呈现，看搜索结果时它
+  /// 一直在：改由搜索控制器来弹。
+  private static func presentingHost(for presenter: UIViewController) -> UIViewController? {
+    guard let occupant = presenter.presentedViewController, !occupant.isBeingDismissed else {
+      return presenter
+    }
+    return occupant is UISearchController ? presentingHost(for: occupant) : nil
+  }
+
+  private static func isInTransition(_ presenter: UIViewController) -> Bool {
+    presenter.transitionCoordinator != nil || presenter.presentedViewController?.isBeingDismissed == true
   }
 
   /// PDF 首页预览图标（分享面板头部用）。非 PDF 一律返回 nil —— 这条路径只服务 PDF。

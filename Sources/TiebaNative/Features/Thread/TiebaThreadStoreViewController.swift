@@ -1,5 +1,5 @@
-// 我的收藏（旧实现）：登录引导 + 收藏信息流卡片列表 +
-// 左滑「取消收藏」+ 撤销；封面缩略图用收藏时的本地快照（服务端 store_list 不带图）。
+// 我的收藏（旧实现）：登录引导 + 收藏信息流卡片列表 + 卡片右上角「更多」里的
+// 「取消收藏」+ 撤销；封面缩略图用收藏时的本地快照（服务端 store_list 不带图）。
 //
 // 数据 TiebaProfileAPI.favorites / removeFavorite；行渲染 TiebaKindListContentView
 // 的 feed 行（与吧页/历史同款卡片）。每次出现的刷新 = 重拉列表 + 重读图片快照。
@@ -311,7 +311,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     guard let account = accountKey, account == currentAccount else { return }
     lastRowSignature = TiebaTypedFeedRowOptions.current().layoutSignature
     let rows = items.filter { removals[$0.threadId] == nil }
-    // 列表后台测量期间，上屏的行仍对应上一份快照。落地后再切换点击和左滑的索引。
+    // 列表后台测量期间，上屏的行仍对应上一份快照。落地后再切换点击和菜单的索引。
     driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
       guard let self, account == self.accountKey, account == self.currentAccount else { return }
       self.displayedItems = rows
@@ -322,7 +322,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       guard let self else { return [] }
       if rows.isEmpty { return emptyRows() }
       let options = TiebaTypedFeedRowOptions.current(
-        closeMenuOptions: [],
+        closeMenuOptions: ["uncollect"],
         imageContextMenu: true,
         cardContextMenu: false,
         hideActions: true
@@ -421,7 +421,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       } else {
         openThread(item)
       }
-    case .swipeAction(let index, let action):
+    case .swipeAction(let index, let action), .menuAction(let index, let action):
       guard action == "uncollect", displayedItems.indices.contains(index) else { return }
       uncollect(displayedItems[index])
     case .mediaAction(let index, _, let action, let url, let originURL):

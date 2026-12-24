@@ -1,4 +1,4 @@
-import Foundation
+import UIKit
 
 /// 帖子「更多」sheet → 帖子页的动作通道（旧实现的事件通道 'thread-more-action'
 /// 的原生替身）。普通 Swift 类型，无跨平台运行时依赖：sheet 发布、帖子页按 threadId 观察。
@@ -8,13 +8,12 @@ import Foundation
 @MainActor
 final class TiebaThreadMoreSignal {
   enum Action {
-    case seeLz
+    /// 切到「只看楼主」还是「全部回复」：按菜单打开时显示的那一档算好，帖子页不再自己翻。
+    case seeLz(Bool)
     /// 排序档位选择（热门/正序/倒序直接选一档，不再循环）。
     case selectSort(TiebaThreadSort)
     case jump
     case share
-    /// 楼中楼页里给父楼点赞 / 取消已经成功：帖子页同一层跟着变。
-    case floorAgreed(postId: String, agreed: Bool)
   }
 
   static let shared = TiebaThreadMoreSignal()
@@ -36,6 +35,142 @@ final class TiebaThreadMoreSignal {
   func post(threadId: String, action: Action) {
     for handler in observers.values {
       handler(threadId, action)
+    }
+  }
+}
+
+/// 帖子页和楼中楼共用的点赞、收藏账本。三条规则：
+/// 1. 一条 = 账号 + 帖子 + 对象，同时只有一个请求在途。连点只改「最后要的状态」，
+///    请求回来再看要不要补发。
+/// 2. 没提交成功就退回服务端最后确认过的状态。两页各记各的旧值，一页的失败会把
+///    另一页已经成功的赞退掉。
+/// 3. 页面数据要在这一条最后一次变动之后才发出请求，才能盖过账本；请求在途时以账本为准。
+@MainActor
+final class TiebaThreadLedger {
+  enum Item: Hashable {
+    /// 整帖的赞。首楼的赞也是它，服务端没有另一份。
+    case threadLike
+    case postLike(String)
+    case collect
+  }
+
+  struct Key: Hashable {
+    let uid: String
+    let threadId: String
+    let item: Item
+  }
+
+  private struct Record {
+    /// 屏上该显示的状态。
+    var shown: Bool
+    /// 服务端最后确认过的状态。
+    var confirmed: Bool
+    /// 最后一次点击或提交成功时的 revision。
+    var changedAt: Int
+  }
+
+  /// 最后一次点击；有值 = 这一条正有请求在途。
+  private struct Request {
+    let version: Int
+    let send: @MainActor (Bool) async throws -> Void
+    let finish: @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
+  }
+
+  static let shared = TiebaThreadLedger()
+
+  /// 本机改动的序号。页面自己记的投票、点踩也从这里取号，才能和账本比先后。
+  private(set) var revision = 0
+  private var records: [Key: Record] = [:]
+  private var requests: [Key: Request] = [:]
+  private let pages = NSHashTable<TiebaPostListPageController>.weakObjects()
+
+  private init() {}
+
+  /// 页面打开时登记一次，之后它这个帖子的变动都会送到 showLedgerValue。
+  func register(_ page: TiebaPostListPageController) {
+    pages.add(page)
+  }
+
+  func advance() -> Int {
+    revision += 1
+    return revision
+  }
+
+  func isSubmitting(_ key: Key) -> Bool {
+    requests[key] != nil
+  }
+
+  /// 以本机为准时该显示的状态。mark = 发出页面请求那一刻的 revision；nil = 以服务端为准。
+  func value(for key: Key, since mark: Int) -> Bool? {
+    guard let record = records[key], isSubmitting(key) || record.changedAt > mark else { return nil }
+    return record.shown
+  }
+
+  /// 用户点了一下，把状态翻成 `shown`：先改显示，再提交。
+  /// `finish` 只在最后一次点击有了结果时回调一次；途中换了账号，或者失败的那次已经被后一次
+  /// 点击取代，都不回调。
+  func set(
+    _ shown: Bool,
+    for key: Key,
+    send: @escaping @MainActor (Bool) async throws -> Void,
+    finish: @escaping @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
+  ) {
+    let isRunning = isSubmitting(key)
+    let version = advance()
+    // 没有请求在途时，屏上翻转前的状态就是服务端的状态。
+    let confirmed = isRunning ? (records[key]?.confirmed ?? !shown) : !shown
+    records[key] = Record(shown: shown, confirmed: confirmed, changedAt: version)
+    requests[key] = Request(version: version, send: send, finish: finish)
+    notify(key, value: shown)
+    guard !isRunning else { return }
+    Task { await submit(key) }
+  }
+
+  private func submit(_ key: Key) async {
+    while let request = requests[key], let wanted = records[key]?.shown {
+      var failure: (any Error)?
+      do {
+        try await request.send(wanted)
+      } catch {
+        // 服务端说「已经点过赞」：要的状态早就达成了，算成功。
+        let isAlreadyDone = wanted && key.item != .collect
+          && TiebaThreadActionAPI.isAlreadyAgreed(error)
+        failure = isAlreadyDone ? nil : error
+      }
+      // 途中换了账号：两页都已清空重取，这一条不再可信，回到这个账号时以服务端为准。
+      guard TiebaSession.activeUid == key.uid, var record = records[key],
+            let latest = requests[key]
+      else {
+        records[key] = nil
+        requests[key] = nil
+        return
+      }
+      if failure == nil {
+        record.confirmed = wanted
+        record.changedAt = advance()
+        records[key] = record
+      }
+      let isSuperseded = latest.version != request.version
+      // 等结果时又点过：和服务端对不上就补发。上一次可能已经生效时，也要再发一遍才算数。
+      if isSuperseded,
+         record.shown != record.confirmed
+           || failure.map(TiebaThreadActionAPI.isOutcomeUnknown) == true
+      {
+        continue
+      }
+      record.shown = record.confirmed
+      records[key] = record
+      requests[key] = nil
+      notify(key, value: record.shown)
+      if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
+      return
+    }
+  }
+
+  private func notify(_ key: Key, value: Bool) {
+    for page in pages.allObjects
+    where page.accountUid == key.uid && page.ledgerThreadId == key.threadId {
+      page.showLedgerValue(value, for: key.item)
     }
   }
 }

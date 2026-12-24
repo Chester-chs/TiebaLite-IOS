@@ -184,6 +184,13 @@ struct TiebaThreadPost: Sendable {
     if let votes = other.poll { poll = votes }
   }
 
+  /// 改赞态。从当前值起算，状态没变就不动计数，写几次都不会多加、多减。
+  mutating func setAgree(_ agree: Bool) {
+    guard isAgree != agree else { return }
+    isAgree = agree
+    agreeNum = max(0, agreeNum + (agree ? 1 : -1))
+  }
+
   var images: [TiebaThreadImage] {
     content.compactMap {
       if case .image(let image) = $0 { return image }
@@ -230,6 +237,13 @@ struct TiebaThreadInfo: Sendable {
   var displayName: String {
     authorNameShow.isEmpty ? authorName : authorNameShow
   }
+
+  /// 整帖的赞，规则同 TiebaThreadPost.setAgree。
+  mutating func setAgree(_ agree: Bool) {
+    guard hasAgree != agree else { return }
+    hasAgree = agree
+    zanNum = max(0, zanNum + (agree ? 1 : -1))
+  }
 }
 
 struct TiebaThreadPage: Sendable {
@@ -275,7 +289,10 @@ enum TiebaThreadAPI {
     preferCache: Bool = true,
     cacheNotBefore: Int64 = 0
   ) async throws -> TiebaThreadPage {
-    guard threadId.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
+    // 协议里页码是 Int32，超出范围的直接转换会崩溃。
+    guard threadId.isEmpty == false, Int32(exactly: page) != nil else {
+      throw TiebaForumAPIError.invalidURL
+    }
     let scope = cacheScope(
       threadId: threadId,
       page: page,
@@ -319,7 +336,7 @@ enum TiebaThreadAPI {
       let fetchedAt = TiebaPageCache.nowMilliseconds()
       var result = try await decodePageData(data, threadId: threadId, page: page)
       result.fetchedAt = fetchedAt
-      if TiebaPageCache.isScopeCurrent(scope) {
+      if TiebaPageCache.isScopeCurrent(scope), isRequestedPage(result, page: page, postId: postId) {
         TiebaPageCache.shared.storeInBackground(
           scope: scope,
           payload: data,
@@ -391,7 +408,8 @@ enum TiebaThreadAPI {
         cacheMark: cacheMark
       ) else { return }
       guard TiebaPageCache.isScopeCurrent(scope),
-            (try? await decodePageData(data, threadId: threadId, page: page)) != nil else { return }
+            let fresh = try? await decodePageData(data, threadId: threadId, page: page),
+            isRequestedPage(fresh, page: page, postId: postId) else { return }
       // L1 内存 + 后台落盘：用户等这页时直接内存命中。
       TiebaPageCache.shared.storeInBackground(
         scope: scope,
@@ -405,6 +423,12 @@ enum TiebaThreadAPI {
         TiebaPageCache.postDidRevalidate(scope: scope)
       }
     }
+  }
+
+  /// 服务端回的是不是要的那一页。页码超出范围时它会回别的页，记在请求的页码名下，
+  /// 之后再翻到这一页拿到的还是错的。带楼层锚点时页码本来就由服务端定。
+  private static func isRequestedPage(_ result: TiebaThreadPage, page: Int, postId: String?) -> Bool {
+    postId != nil || result.current == page
   }
 
   private static func fetchRawPageData(
@@ -482,8 +506,12 @@ enum TiebaThreadAPI {
     forumId: String,
     page: Int
   ) async throws -> TiebaThreadFloorPage {
-    guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidURL }
+    guard !threadId.isEmpty, !postId.isEmpty, Int32(exactly: page) != nil else {
+      throw TiebaForumAPIError.invalidURL
+    }
+    // 带上缓存代际，理由同 fetchRawPageData：点赞后马上重开楼中楼，不能并到点赞前的请求上。
     let coalescingKey = "threadfloor|\(threadId)|\(postId)|\(forumId)|\(page)"
+      + "|\(TiebaPageCache.shared.invalidationMark)"
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/pb/floor",
       cmd: "302002&format=protobuf",

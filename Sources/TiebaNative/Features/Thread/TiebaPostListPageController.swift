@@ -11,9 +11,21 @@ import UIKit
 
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var sessionObservation: TiebaPreferenceObservation?
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    TiebaThreadLedger.shared.register(self)
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        // 被别的页面盖住时先不动，再次出现时会自己对一遍。
+        guard let self, self.isOnScreen else { return }
+        self.reloadIfAccountChanged()
+      }
+    }
+    sessionObservation = TiebaPreferenceObservation(observer: sessionToken)
     // iOS Settings 里改字号的实时回归：只重排当前行模型/量高，不重建数据源。
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -64,9 +76,13 @@ class TiebaPostListPageController: UIViewController {
   /// 替换式加载（reload / jump）自增的代际号；在途 loadMore 回来时代际不符即丢。
   /// 否则「只看楼主 / 倒序」替换 posts 后，旧排序页仍以 replacing:false 追加并覆盖 currentPage。
   var loadGeneration = 0
+  /// 屏上内容属于哪个账号。换号后整份作废重取，见 reloadIfAccountChanged。
+  private(set) var accountUid = TiebaSession.activeUid
+  /// 每换一次账号加一。投票、点踩和整页测量开始前记下它，结果回来对不上就不用。
+  private(set) var accountEpoch = 0
   /// 本机改过赞 / 踩 / 投票的楼层 → 改动序号（见 markEdited / keepsLocalState）。
   private var editedRows: [String: Int] = [:]
-  private(set) var editRevision = 0
+  var editRevision: Int { TiebaThreadLedger.shared.revision }
   /// 页模型复用只比内容与宽度。字号、作者栏和图片排布变化时，还需要整页重测。
   private struct LayoutPreferences: Equatable {
     let textGeneration = TiebaTypography.textGeneration
@@ -100,6 +116,8 @@ class TiebaPostListPageController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 盖着别的页面时换了账号；「清除全部数据」也不发会话通知，只能在这里发现。
+    reloadIfAccountChanged()
     let layout = LayoutPreferences()
     if let previous = publishedLayout, previous != layout {
       discardReuseMemoForAppearance()
@@ -117,13 +135,14 @@ class TiebaPostListPageController: UIViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    TiebaThreadMediaCoordinator.shared.setVisibleKeys(nil)
+    TiebaThreadMediaCoordinator.shared.pageDidAppear(
+      self, keys: mediaVisibleKeys.isEmpty ? nil : mediaVisibleKeys)
     if let host = parent as? TiebaRouteHostViewController { host.syncNativeScreenChrome() }
   }
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
-    TiebaThreadMediaCoordinator.shared.setVisibleKeys([])
+    TiebaThreadMediaCoordinator.shared.pageWillDisappear(self)
   }
 
   override func viewDidLayoutSubviews() {
@@ -244,14 +263,89 @@ class TiebaPostListPageController: UIViewController {
     }
     guard keys != mediaVisibleKeys else { return }
     mediaVisibleKeys = keys
-    TiebaThreadMediaCoordinator.shared.setVisibleKeys(keys)
+    TiebaThreadMediaCoordinator.shared.setVisibleKeys(keys, from: self)
+  }
+
+  // MARK: - 账号归属
+
+  /// 换了账号：列表、赞、收藏、投票都是上一个账号的，整份清掉，按现在的账号从头取。
+  /// 登录会连发几次会话通知，资料回填也发同一条，uid 没变就不动。
+  func reloadIfAccountChanged() {
+    let uid = TiebaSession.activeUid
+    guard uid != accountUid else { return }
+    accountUid = uid
+    accountEpoch += 1
+    // 在途的请求到此全部作废，由下面这次重取接手。
+    loadGeneration += 1
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
+    inFlight = []
+    editedRows = [:]
+    rowPosts = []
+    visibleRange = nil
+    mediaVisibleKeys = []
+    TiebaThreadMediaCoordinator.shared.setVisibleKeys([], from: self)
+    pill.hide()
+    clearContent()
+    // 旧行要真的从列表里拿掉：只要还有行，showList 就会立刻把它们露出来。
+    list.setPage(pageKey: "\(pageKey)-cleared")
+    reload()
+  }
+
+  /// 请求回来后先问一声：换了账号（这里会顺手清空重取），或者已经被更新的一次加载接管，
+  /// 这份结果都不能用，收尾也不归它。
+  func isCurrent(_ generation: Int) -> Bool {
+    reloadIfAccountChanged()
+    return generation == loadGeneration
+  }
+
+  // MARK: - 点赞账本（见 TiebaThreadLedger）
+
+  func ledgerKey(_ item: TiebaThreadLedger.Item) -> TiebaThreadLedger.Key {
+    TiebaThreadLedger.Key(uid: accountUid, threadId: ledgerThreadId, item: item)
+  }
+
+  /// 点赞 / 取消。objType：3 = 整帖（postId 是首楼），1 = 楼层，2 = 楼中楼的回复。
+  func submitLike(_ liked: Bool, item: TiebaThreadLedger.Item, postId: String, objType: Int) {
+    let key = ledgerKey(item)
+    TiebaThreadLedger.shared.set(
+      liked,
+      for: key,
+      send: { liked in
+        try await TiebaThreadActionAPI.setAgree(
+          threadId: key.threadId, postId: postId, agree: liked, objType: objType, uid: key.uid)
+      },
+      finish: { [weak self] liked, failure in
+        guard failure == nil else {
+          self?.announce(success: false, text: "点赞失败，请稍后重试")
+          return
+        }
+        self?.announce(success: true, text: liked ? "点赞成功" : "已取消点赞")
+      }
+    )
+  }
+
+  /// 操作结果：触感加提示。结果回来时用户已经离开这一页就不出声，不然会打断别的页面。
+  func announce(success: Bool, text: String) {
+    guard isOnScreen else { return }
+    TiebaSceneHaptics.fire(success ? "action-success" : "action-fail")
+    showNotice(success: success, text: text)
   }
 
   // MARK: - 门卫 / 工具
 
+  /// 还在屏幕上：没关掉，也没被推进来的页面盖住。
+  var isOnScreen: Bool { viewIfLoaded?.tiebaIsOnScreen == true }
+
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
   func requireLogin() -> Bool {
+    // 屏上的赞和收藏还是上一个账号的，点一下就成了替现在这个账号取消：先换内容，这一下不算。
+    guard accountUid == TiebaSession.activeUid else {
+      reloadIfAccountChanged()
+      return false
+    }
     guard isLoggedIn else {
       pill.showResult(success: false, text: "请先登录")
       TiebaNavigator.shared.navigate(.login)
@@ -275,8 +369,7 @@ class TiebaPostListPageController: UIViewController {
   /// 记下「这一层刚在本机改过」。请求和整页测量都是先取数据、过一会儿才落地，
   /// 靠这个序号认出期间改过的楼层，不让旧样子盖回来。
   func markEdited(_ postId: String) {
-    editRevision += 1
-    editedRows[postId] = editRevision
+    editedRows[postId] = TiebaThreadLedger.shared.advance()
   }
 
   func isEdited(_ postId: String, since revision: Int) -> Bool {
@@ -284,9 +377,10 @@ class TiebaPostListPageController: UIViewController {
   }
 
   /// 服务端数据落地时这一层要不要保留本机状态：请求发出后改过，或者写操作还没有结果。
+  /// 在途的赞不在这里判断，见 TiebaThreadLedger。
   func keepsLocalState(_ postId: String, since revision: Int) -> Bool {
     isEdited(postId, since: revision)
-      || inFlight.contains("agree:\(postId)") || inFlight.contains("poll:\(postId)")
+      || inFlight.contains("disagree:\(postId)") || inFlight.contains("poll:\(postId)")
   }
 
   /// 去掉已有的和重复的楼层。列表用楼层内容作标识，同一页出现两条一样的会直接崩溃。
@@ -296,12 +390,6 @@ class TiebaPostListPageController: UIViewController {
   ) -> [TiebaThreadPost] {
     var seen = known
     return incoming.filter { seen.insert($0.id).inserted }
-  }
-
-  /// 请求途中换了账号：里面的赞、投票、收藏都是旧账号的，整份不用，按加载失败处理、留下重试入口。
-  /// uid = 发请求时的 TiebaSession.activeUid。
-  func requireAccount(_ uid: String) throws {
-    guard uid == TiebaSession.activeUid else { throw TiebaAccountChangedError() }
   }
 
   var presenterViewController: UIViewController { parent ?? self }
@@ -391,6 +479,16 @@ class TiebaPostListPageController: UIViewController {
 
   // MARK: - 子类实现（本类不做数据访问）
 
+  /// 账本里这一页属于哪个帖子。
+  var ledgerThreadId: String { "" }
+  /// 账本里的赞或收藏变了：本页点的、另一页点的、没提交成功退回的都走这里。
+  func showLedgerValue(_ value: Bool, for item: TiebaThreadLedger.Item) {}
+  /// 换号后清掉本页的数据，不用管列表里的行和重取（见 reloadIfAccountChanged）。
+  func clearContent() {}
+  /// 提示显示在哪里：默认是本页自己的胶囊，帖子页用全局的。
+  func showNotice(success: Bool, text: String) {
+    pill.showResult(success: success, text: text)
+  }
   /// 每次出现现读偏好（如帖子页的 showShortcut）。
   func refreshPreferences() {}
   /// 各页自己的内白（底部内缩）。
@@ -401,8 +499,4 @@ class TiebaPostListPageController: UIViewController {
   func handlePostEvent(_ index: Int, _ event: TiebaPostRowEvent) {}
   /// 状态视图/列表切换后同步各页自己的 chrome（帖子页的浮动栏靠它显隐）。
   func applyChromeVisibility() {}
-}
-
-private struct TiebaAccountChangedError: LocalizedError {
-  var errorDescription: String? { "账号已切换，请重新加载" }
 }

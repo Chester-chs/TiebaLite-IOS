@@ -221,7 +221,8 @@ final class TiebaPhotoBrowserPillView: UIView {
     setNeedsLayout()
     invalidateIntrinsicContentSize()
     playEntrance()
-    TiebaAccessibilityAnnouncer.announce(text)
+    // 所在页面已经关掉时，这条提示谁也看不见，也就不该念出来打断别的页面。
+    if tiebaIsOnScreen { TiebaAccessibilityAnnouncer.announce(text) }
     hideWorkItem?.cancel()
     let item = DispatchWorkItem { [weak self] in self?.hide() }
     hideWorkItem = item

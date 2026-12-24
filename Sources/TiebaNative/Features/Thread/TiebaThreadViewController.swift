@@ -17,7 +17,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var postId: String?
   /// 首包里找到的锚点楼层，等行落地后滚过去。
   var landingPostId: String?
-  /// 锚点被服务端拒绝，正在不带锚点重取；取到了才告诉用户那条回复可能没了。
+  /// 锚点被服务端拒绝，正在不带锚点重取；取到了才提示没能定位到那条回复。
   private var isRetryingWithoutAnchor = false
   let fromFavorites: Bool
   let knownSnapshot: TiebaThreadSnapshot?
@@ -35,10 +35,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var landedSeeLz = false
   var landedSort: TiebaThreadSort = .hot
   var isCollected: Bool
-  /// 进帖时的账号：从收藏页带来的「已收藏」只对它成立。
-  let entryUid = TiebaSession.activeUid
-  /// 在本页点过收藏的账号：对它不再用服务端回的状态覆盖星标，换了账号就照常以服务端为准。
-  var collectToggledUid: String?
+  /// 从收藏页进来的一定已收藏，但只对进帖时的账号成立。在本页点过收藏就清空：
+  /// 之后以账本和服务端为准，不然取消收藏后一刷新星标又亮了。
+  var favoritesHintUid: String?
 
   let floatingBar = TiebaThreadFloatingBar()
   #if DEBUG
@@ -116,7 +115,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     let initialSort: TiebaThreadSort = (fromFavorites && collectDescSort) ? .desc : defaultPostSort
     self.sort = initialSort
     self.landedSort = initialSort
-    self.isCollected = fromFavorites
+    let uid = TiebaSession.activeUid
+    // 刚在帖子页取消过收藏、收藏页还没刷新就又点进来：以刚才那次操作为准。
+    let collected = TiebaThreadLedger.shared.value(
+      for: TiebaThreadLedger.Key(uid: uid, threadId: threadId, item: .collect), since: 0)
+    let hintUid = fromFavorites && collected != false ? uid : nil
+    self.favoritesHintUid = hintUid
+    self.isCollected = hintUid != nil
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -221,9 +226,52 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     }
   }
 
+  // MARK: - 账本与账号归属
+
+  override var ledgerThreadId: String { threadId }
+
+  override func showLedgerValue(_ value: Bool, for item: TiebaThreadLedger.Item) {
+    switch item {
+    case .threadLike:
+      // 只动浮条：主贴行不画赞，不必为它重建一次主贴卡。
+      setThreadAgreed(value)
+    case .postLike(let postId):
+      guard let post = sourcePost(id: postId), post.isAgree != value else { return }
+      setAgreed(value, postId: postId)
+      republishRow(postId: postId)
+    case .collect:
+      applyCollectedState(value)
+    }
+  }
+
+  /// 档位、进帖锚点和浏览记录不分账号，留着。
+  override func clearContent() {
+    cancelFirstScreenStaging()
+    discardReuseMemoForAppearance()
+    thread = nil
+    mainPost = nil
+    posts = []
+    currentPage = 1
+    totalPages = 0
+    hasMore = false
+    listFetchedAt = 0
+    landingPostId = nil
+    hasLandedFirstPage = false
+    restoresReadingPosition = false
+    scrollsToReplies = false
+    isCollected = favoritesHintUid == accountUid
+  }
+
+  override func showNotice(success: Bool, text: String) {
+    TiebaStatusPill.shared.show(message: text, style: success ? .success : .error)
+  }
+
   // MARK: - 数据
 
   override func reload() {
+    // 先取走：这次加载要是被换档接管，迟到的收尾不能清掉新一次下拉的标记。
+    let isPulled = isUserRefresh
+    isUserRefresh = false
     guard !isLoading else {
       list.endRefreshing()
       return
@@ -239,14 +287,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
     if !hasContent { showState(.loading) }
     Task { @MainActor in
       defer {
-        // 期间被更新的代际（切排序/切只看楼主）接管：它自己收尾 isLoading。
-        if generation == self.loadGeneration { self.isLoading = false }
-        self.isUserRefresh = false
-        self.list.endRefreshing()
+        // 期间被更新的代际（切排序/切只看楼主/换号）接管：收尾全归它，
+        // 迟到的这一次不能停掉它的转圈。
+        if generation == self.loadGeneration {
+          self.isLoading = false
+          self.list.endRefreshing()
+        }
       }
       do {
         let page = try await TiebaThreadAPI.page(
@@ -257,28 +306,29 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           sort: self.sort,
           // 首次进入 / 返回本页：先拿缓存，命中即出内容（SWR 再后台补新）。
           // 只有下拉刷新才绕过缓存。
-          preferCache: !self.isUserRefresh,
+          preferCache: !isPulled,
           // 断网时下拉也不退回旧缓存：那会把已经翻过的楼层顶掉，还当成刷新成功。
-          cacheNotBefore: self.isUserRefresh && self.hasContent ? TiebaPageCache.nowMilliseconds() : 0
+          cacheNotBefore: isPulled && self.hasContent ? TiebaPageCache.nowMilliseconds() : 0
         )
-        guard generation == self.loadGeneration else { return }
-        try self.requireAccount(uid)
+        guard self.isCurrent(generation) else { return }
         self.apply(page, replacing: true, generation: generation, editsBefore: edits)
-        if self.isUserRefresh {
+        if isPulled, self.isOnScreen {
           TiebaSceneHaptics.fire("toggle")
         }
         if self.isRetryingWithoutAnchor {
           self.isRetryingWithoutAnchor = false
-          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
+          // 错误码没有说明是不是回复被删，只说确定的那部分。
+          if self.isOnScreen {
+            TiebaStatusPill.shared.show(message: "没能定位到这条回复，已打开帖子", style: .info)
+          }
         }
       } catch {
-        guard generation == self.loadGeneration else { return }
+        guard self.isCurrent(generation) else { return }
         // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
         // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
         // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
         // 落不到被推荐的那一楼。断网、超时、换了账号都不算：锚点留着，重试还能落到那一楼。
-        if let anchored = self.postId, !anchored.isEmpty, Self.isServerRejection(error),
-           uid == TiebaSession.activeUid {
+        if let anchored = self.postId, !anchored.isEmpty, Self.isServerRejection(error) {
           self.postId = nil
           self.isRetryingWithoutAnchor = true
           self.isLoading = false
@@ -288,7 +338,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         self.isRetryingWithoutAnchor = false
         if self.hasContent {
           self.list.footerState = self.restingFooter
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
         } else {
           self.showState(.error(error.localizedDescription))
         }
@@ -304,7 +354,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     list.footerState = .loading
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
     Task { @MainActor in
       var didFail = false
       defer {
@@ -324,13 +373,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           sort: self.landedSort,
           cacheNotBefore: self.listFetchedAt
         )
-        guard generation == self.loadGeneration else { return }
-        try self.requireAccount(uid)
+        guard self.isCurrent(generation) else { return }
         self.apply(page, replacing: false, generation: generation, editsBefore: edits)
       } catch {
-        guard generation == self.loadGeneration else { return }
+        guard self.isCurrent(generation) else { return }
         didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
       }
     }
   }

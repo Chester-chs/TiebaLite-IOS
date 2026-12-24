@@ -241,22 +241,28 @@ final class TiebaPageCache: @unchecked Sendable {
     // L2：点查走 TiebaSQLite 的异步入口（串行 IO 队列），主线程只 await。
     // 库打开/建表失败按 miss 处理——缓存坏了不能影响页面加载。
     let started = DispatchTime.now().uptimeNanoseconds
-    let generation = memory.withLock { $0.generation }
-    let read: DiskRead?
-    do {
-      read = try await TiebaSQLite.pageCache.readAsync { db in
-        Self.readEntryLocked(db, scope: scope, maxStale: maxStale)
+    var found: DiskRead?
+    // 读盘期间有缓存被作废：手里这份可能正是刚删掉的，不能交出去。删除已经排在队里，
+    // 重读一次看到的就是删完以后的样子。
+    for _ in 0..<3 {
+      let generation = memory.withLock { $0.generation }
+      do {
+        found = try await TiebaSQLite.pageCache.readAsync { db in
+          Self.readEntryLocked(db, scope: scope, maxStale: maxStale)
+        }
+      } catch {
+        found = nil
       }
-    } catch {
-      read = nil
+      // 回填 L1：下次同一页直接内存命中。
+      guard let entry = found?.entry,
+        storeMemory(scope: scope, entry: entry, generation: generation) == false
+      else { break }
+      found = nil
     }
-    if let read {
-      // 回填 L1：下次同一页直接内存命中（清缓存/删除期间不回填，见代际）。
-      storeMemory(scope: scope, entry: read.entry, generation: generation)
-      // LRU touch 最多 60s 一次；排进串行队列，不在读路径上等写事务。
-      if touch, read.needsTouch {
-        enqueueTouch(scope: scope)
-      }
+    let read = found
+    // LRU touch 最多 60s 一次；排进串行队列，不在读路径上等写事务。
+    if touch, let read, read.needsTouch {
+      enqueueTouch(scope: scope)
     }
 #if DEBUG
     let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
@@ -405,23 +411,25 @@ final class TiebaPageCache: @unchecked Sendable {
       let stale = state.entries.keys.filter { Self.isThreadKey($0, pagePrefix: prefix) }
       for key in stale { Self.removeMemoryLocked(&state, key: key) }
       state.generation += 1
-    }
-    TiebaSQLite.pageCache.enqueue { db in
-      // 上界用分隔符的下一个字符：[prefix, upper) 正好是以 prefix 开头的全部页键。
-      let sql = """
-        DELETE FROM \(TiebaDatabaseSchema.pageCacheTable)
-        WHERE kind = ?1 AND page_key >= ?2 AND page_key < ?3;
-        """
-      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
-      }
-      defer { prepared.recycle() }
-      let statement = prepared.statement
-      TiebaSQLiteCore.bind(statement, 1, kind)
-      TiebaSQLiteCore.bind(statement, 2, prefix)
-      TiebaSQLiteCore.bind(statement, 3, "\(threadId)\u{20}")
-      guard sqlite3_step(statement) == SQLITE_DONE else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+      // 删除在锁里排队：出了锁再排，别处会先读到新代号、又抢在删除前面读到旧行，
+      // 旧行就能通过代号校验填回内存。
+      TiebaSQLite.pageCache.enqueue { db in
+        // 上界用分隔符的下一个字符：[prefix, upper) 正好是以 prefix 开头的全部页键。
+        let sql = """
+          DELETE FROM \(TiebaDatabaseSchema.pageCacheTable)
+          WHERE kind = ?1 AND page_key >= ?2 AND page_key < ?3;
+          """
+        guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
+        TiebaSQLiteCore.bind(statement, 1, kind)
+        TiebaSQLiteCore.bind(statement, 2, prefix)
+        TiebaSQLiteCore.bind(statement, 3, "\(threadId)\u{20}")
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
       }
     }
   }
@@ -434,46 +442,56 @@ final class TiebaPageCache: @unchecked Sendable {
   }
 
   func remove(scope: TiebaPageCacheScope) {
-    removeMemory(scope: scope)
-    TiebaSQLite.pageCache.enqueue { db in
-      let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable) WHERE cache_key = ?1;"
-      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
-      }
-      defer { prepared.recycle() }
-      let statement = prepared.statement
-      TiebaSQLiteCore.bind(statement, 1, scope.storageKey)
-      guard sqlite3_step(statement) == SQLITE_DONE else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+    memory.withLock { state in
+      Self.removeMemoryLocked(&state, key: scope.storageKey)
+      // 代际 +1：读路径上可能已有"读旧值"的请求在飞，别让它把刚删的页回填。
+      state.generation += 1
+      // 在锁里排队，理由同 removeThread。
+      TiebaSQLite.pageCache.enqueue { db in
+        let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable) WHERE cache_key = ?1;"
+        guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
+        TiebaSQLiteCore.bind(statement, 1, scope.storageKey)
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
       }
     }
   }
 
   /// 内存告警时只清 L1（SQLite 页缓存由系统在 Caches 目录回收时处理）。
   func clearMemoryCache() {
-    memory.withLock { state in
-      state.entries.removeAll(keepingCapacity: true)
-      state.order.removeAll(keepingCapacity: true)
-      state.bytes = 0
-      // 代际 +1：在飞的读请求不许把刚清掉的 payload 回填。
-      state.generation += 1
-    }
+    memory.withLock { Self.clearMemoryLocked(&$0) }
+  }
+
+  private static func clearMemoryLocked(_ state: inout MemoryState) {
+    state.entries.removeAll(keepingCapacity: true)
+    state.order.removeAll(keepingCapacity: true)
+    state.bytes = 0
+    // 代际 +1：在飞的读请求不许把刚清掉的 payload 回填。
+    state.generation += 1
   }
 
   /// 全清：L1 + L2。页面缓存库在 Caches 目录、与主库物理隔离，
   /// `TiebaKvStore.clear(prefix: nil)` 清主库的 tieba_page_cache 表清不到它，
   /// "清除全部数据"由本方法统一兜住。
   func clearDiskCache() {
-    clearMemoryCache()
-    TiebaSQLite.pageCache.enqueue { db in
-      let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable);"
-      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
-      }
-      defer { prepared.recycle() }
-      let statement = prepared.statement
-      guard sqlite3_step(statement) == SQLITE_DONE else {
-        throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+    memory.withLock { state in
+      Self.clearMemoryLocked(&state)
+      // 在锁里排队，理由同 removeThread。
+      TiebaSQLite.pageCache.enqueue { db in
+        let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable);"
+        guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
+        guard sqlite3_step(statement) == SQLITE_DONE else {
+          throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
+        }
       }
     }
   }
@@ -513,20 +531,21 @@ final class TiebaPageCache: @unchecked Sendable {
   }
 
   /// 读路径回填：只在本请求发起后 L1 没被清/删过（代际一致）且不会用旧 payload
-  /// 覆盖更新的 L1 条目时写入。
+  /// 覆盖更新的 L1 条目时写入。返回 false = 期间有缓存被作废，这份读到的内容不能用。
   private func storeMemory(
     scope: TiebaPageCacheScope,
     entry: TiebaPageCacheEntry,
     generation: Int
-  ) {
-    guard entry.payload.count <= Self.memoryMaxEntryBytes else { return }
-    memory.withLock { state in
-      guard state.generation == generation else { return }
+  ) -> Bool {
+    memory.withLock { state -> Bool in
+      guard state.generation == generation else { return false }
+      guard entry.payload.count <= Self.memoryMaxEntryBytes else { return true }
       // 回填的是磁盘旧值：若这期间 store() 已写入更新的条目，不能倒退覆盖。
       if let existing = state.entries[scope.storageKey], existing.fetchedAt >= entry.fetchedAt {
-        return
+        return true
       }
       Self.insertMemoryLocked(&state, scope: scope, entry: entry)
+      return true
     }
   }
 
@@ -549,14 +568,6 @@ final class TiebaPageCache: @unchecked Sendable {
       if let removed = state.entries.removeValue(forKey: evicted) {
         state.bytes -= removed.payload.count
       }
-    }
-  }
-
-  private func removeMemory(scope: TiebaPageCacheScope) {
-    memory.withLock { state in
-      Self.removeMemoryLocked(&state, key: scope.storageKey)
-      // 代际 +1：读路径上可能已有"读旧值"的请求在飞，别让它把刚删的页回填。
-      state.generation += 1
     }
   }
 

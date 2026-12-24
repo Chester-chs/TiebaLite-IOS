@@ -22,12 +22,13 @@ extension TiebaThreadViewController {
       TiebaSceneHaptics.fire("sheet-present")
       // title/forumId/forumName/isCollected 在迁移前也只是随路由携带、sheet 从未读取，
       // 类型化后不再传（sheet 实际消费的只有这四项）。
+      // 档位给屏上这份列表的，不给还在请求的那一档。
       TiebaNavigator.shared.navigate(
         .threadMore(
           id: threadId,
           canDelete: thread?.authorId == TiebaBackgroundSnapshot.shared.uid,
-          seeLz: seeLz,
-          sort: sort
+          seeLz: landedSeeLz,
+          sort: landedSort
         )
       )
     }
@@ -35,8 +36,10 @@ extension TiebaThreadViewController {
 
   func handleMoreAction(_ action: TiebaThreadMoreSignal.Action) {
     switch action {
-    case .seeLz:
-      seeLz.toggle()
+    case .seeLz(let next):
+      // 菜单打开期间那一档可能已经在请求了，再翻一次就成了关掉它。
+      guard next != seeLz else { return }
+      seeLz = next
       TiebaSceneHaptics.fire("toggle")
       TiebaStatusPill.shared.show(message: seeLz ? "只看楼主" : "显示全部回复", style: .info)
       reloadReplies()
@@ -49,11 +52,6 @@ extension TiebaThreadViewController {
       presentJumpDialog()
     case .share:
       share(post: nil)
-    case .floorAgreed(let postId, let agreed):
-      // 本页同一层正有请求在途时，以本页那次的结果为准。
-      guard !inFlight.contains("agree:\(postId)") else { return }
-      setAgreed(agreed, postId: postId)
-      republishRow(postId: postId)
     }
   }
 
@@ -71,45 +69,48 @@ extension TiebaThreadViewController {
     return (fromThread.isEmpty || fromThread == threadId) ? "" : fromThread
   }
 
-  /// 收藏/取消：**乐观翻转 + 失败回滚**（先翻星标、先弹提示，不等网络）。
-  /// 图片快照（收藏页缩略图 KV）仍在服务端确认后才写——那写的是本地缓存，
+  /// 收藏/取消：先翻星标、先弹提示，不等网络；没成由账本退回服务端确认过的状态。
+  /// 图片快照（收藏页缩略图 KV）跟着确认过的状态走——那写的是本地缓存，
   /// 失败时留在里面等于把"没收藏成功"的帖子塞进收藏页。
   private func toggleCollect() {
-    guard requireLogin(), runOnce("collect") else { return }
-    let wasCollected = isCollected
-    let next = !wasCollected
-    collectToggledUid = TiebaSession.activeUid
-    applyCollectedState(next)
-    TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
-    Task { @MainActor in
-      defer { finishOnce("collect") }
-      do {
+    guard requireLogin() else { return }
+    favoritesHintUid = nil
+    let next = !isCollected
+    let key = ledgerKey(.collect)
+    let postId = firstFloorPostId
+    TiebaThreadLedger.shared.set(
+      next,
+      for: key,
+      send: { store in
         try await TiebaThreadActionAPI.setStore(
-          threadId: threadId,
-          firstPostId: firstFloorPostId,
-          store: next
-        )
-        if next {
-          saveFavoriteImages(threadId: threadId)
+          threadId: key.threadId, firstPostId: postId, store: store, uid: key.uid)
+      },
+      // 强引用本页：缩略图取自主贴，退出帖子页之后才等到结果也要写进去。
+      finish: { collected, failure in
+        if collected {
+          self.saveFavoriteImages(threadId: key.threadId)
         } else {
-          removeFavoriteImages(threadId: threadId)
+          self.removeFavoriteImages(threadId: key.threadId)
         }
-        TiebaSceneHaptics.fire("action-success")
-      } catch {
-        applyCollectedState(wasCollected)
+        guard let failure else {
+          if self.isOnScreen { TiebaSceneHaptics.fire("action-success") }
+          return
+        }
+        // 点的时候已经提示过成功，没成就要更正，离开了这一页也一样。
         TiebaSceneHaptics.fire("action-fail")
         // 透出真实原因：LocalizedError 的文案优先；网络层错误（超时/断连）不是
         // LocalizedError，只有 localizedDescription 有内容——只读前者会让失败一律
         // 退化成兜底的"收藏失败"，查不到真因（用户 2026-09-19 复报）。
-        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        let fallback = wasCollected ? "取消收藏失败" : "收藏失败"
+        let detail = (failure as? LocalizedError)?.errorDescription ?? failure.localizedDescription
+        let fallback = collected ? "取消收藏失败" : "收藏失败"
         TiebaStatusPill.shared.show(message: detail.isEmpty ? fallback : detail, style: .error)
       }
-    }
+    )
+    TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
   }
 
   /// 收藏态落 UI（乐观写入与失败回滚**同一份**）：isCollected + 浮条星标。
-  private func applyCollectedState(_ value: Bool) {
+  func applyCollectedState(_ value: Bool) {
     isCollected = value
     syncFloatingBar()
   }
@@ -124,133 +125,58 @@ extension TiebaThreadViewController {
     )
   }
 
+  /// 点赞 / 取消。改显示、失败退回都由账本经 showLedgerValue 送回来，楼中楼里的父楼也会跟着变。
   func toggleAgree(_ post: TiebaThreadPost) {
     // 主贴（1 楼）的赞在服务端是**帖级赞**：obj_type=3 + 首楼 pid。拿 obj_type=1 打首楼
     // 会被服务端按"楼层不存在"拒绝——issue #13 反馈的"帖子页主贴右上角红心 100% 失败"，
-    // 而底栏浮条用同一个 pid + obj_type=3 是成功的。所以主贴红心改走帖级链路，
-    // 并同步翻转/回滚浮条与主贴行两处显示，避免两个显示面状态漂移。
-    if let mainPost, post.id == mainPost.id {
-      agreeMainPost(post)
+    // 而底栏浮条用同一个 pid + obj_type=3 是成功的。所以主贴红心也走帖级链路。
+    if post.id == mainPost?.id {
+      agreeThread()
       return
     }
-    guard requireLogin(), runOnce("agree:\(post.id)") else { return }
-    let next = !post.isAgree
-    setAgreed(next, postId: post.id)
-    republishRow(postId: post.id)
-    Task { @MainActor in
-      defer { finishOnce("agree:\(post.id)") }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId,
-          postId: post.id,
-          agree: next,
-          objType: 1
-        )
-        // 请求期间列表可能刷新过，响应里还是点赞前的样子：以这次成功的结果为准。
-        markEdited(post.id)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
-        if next, TiebaThreadActionAPI.isAlreadyAgreed(error) {
-          markEdited(post.id)
-          TiebaSceneHaptics.fire("action-success")
-          TiebaStatusPill.shared.show(message: "点赞成功", style: .success)
-          return
-        }
-        setAgreed(!next, postId: post.id)
-        republishRow(postId: post.id)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-      }
-    }
+    // 踩和赞是服务端同一个互斥状态，同时在途时谁先回来都会把另一个退错。
+    guard requireLogin(), !inFlight.contains("disagree:\(post.id)") else { return }
+    submitLike(
+      !(sourcePost(id: post.id) ?? post).isAgree,
+      item: .postLike(post.id), postId: post.id, objType: 1)
   }
 
-  /// 主贴红心 = 帖级点赞（见 toggleAgree 顶部注释）：与底栏浮条同一条链路，
-  /// 额外同步主贴行的 isAgree/agreeNum（两处显示同一个"已赞"状态）。
-  private func agreeMainPost(_ post: TiebaThreadPost) {
-    // 优先信 thread（浮条的数据源）；线程信息还没回来时退回主贴行自己。
-    submitThreadAgree(!(thread?.hasAgree ?? post.isAgree), mainPostId: post.id)
-  }
-
-  /// 底栏浮条点赞。只动浮条：主贴行不画赞，不必为它重建一次主贴卡。
+  /// 帖级点赞：底栏浮条和主贴红心共用。
   private func agreeThread() {
-    guard let thread else { return }
-    submitThreadAgree(!thread.hasAgree, mainPostId: nil)
+    guard let thread, requireLogin(),
+          !inFlight.contains("disagree:\(mainPost?.id ?? "")")
+    else { return }
+    // 触觉在**触摸回调里同步发**，不等请求也不等界面刷新。
+    TiebaSceneHaptics.fire("like")
+    submitLike(
+      !thread.hasAgree,
+      item: .threadLike,
+      // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
+      // 几乎恒有 mainPost，这条只是兜底）。
+      postId: firstFloorPostId.isEmpty ? threadId : firstFloorPostId,
+      objType: 3)
   }
 
-  /// 帖级赞的在途标记，也是 markEdited 里代表「整帖」的键。赞和踩共用，两者不会同时在途。
+  /// markEdited 里代表「整帖的赞」的键。
   static let threadAgreeKey = "threadAgree"
 
-  /// 帖级赞的提交：乐观翻转 → 请求 → 失败退回。
-  private func submitThreadAgree(_ next: Bool, mainPostId: String?) {
-    guard requireLogin(), runOnce(Self.threadAgreeKey) else { return }
-    // 触觉在**触摸回调里同步发**（改前在下面的 Task 体内：主 actor 调度一跳才振，
-    // 且排在乐观更新之后——主线程正忙时这一跳就是可感的延迟）。
-    TiebaSceneHaptics.fire("like")
-    applyThreadAgree(next, mainPostId: mainPostId)
-    Task { @MainActor in
-      defer { finishOnce(Self.threadAgreeKey) }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId,
-          // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
-          // 几乎恒有 mainPost，这条只是兜底）。
-          postId: firstFloorPostId.isEmpty ? threadId : firstFloorPostId,
-          agree: next,
-          objType: 3
-        )
-      } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
-        guard next, TiebaThreadActionAPI.isAlreadyAgreed(error) else {
-          applyThreadAgree(!next, mainPostId: mainPostId)
-          TiebaSceneHaptics.fire("action-fail")
-          TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-          return
-        }
-      }
-      // 请求期间列表可能刷新过，响应里还是点赞前的样子：以这次成功的结果为准。
-      markEdited(Self.threadAgreeKey)
-      if let mainPostId { markEdited(mainPostId) }
-      TiebaSceneHaptics.fire("action-success")
-      TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-    }
-  }
-
-  /// 帖级赞的显示态写入（乐观态与失败退回同一份）：thread.hasAgree/zanNum + 浮条，
-  /// 从主贴红心点的还要带上主贴行。
-  private func applyThreadAgree(_ agreed: Bool, mainPostId: String?) {
-    setThreadAgreed(agreed)
-    if let mainPostId {
-      setAgreed(agreed, postId: mainPostId)
-      republishRow(postId: mainPostId)
-    }
-  }
-
-  /// 从当前值起算，状态没变就不动计数：拿点击前存下的旧值去加减，失败时会多减一次；
-  /// 期间刷新到新数据，也不该再被退一次。
-  private func setThreadAgreed(_ agreed: Bool) {
-    if var current = thread, current.hasAgree != agreed {
-      current.hasAgree = agreed
-      current.zanNum = max(0, current.zanNum + (agreed ? 1 : -1))
-      thread = current
+  /// 整帖赞的显示态写入：thread.hasAgree/zanNum + 浮条。
+  func setThreadAgreed(_ agreed: Bool) {
+    if let current = thread, current.hasAgree != agreed {
+      thread?.setAgree(agreed)
       markEdited(Self.threadAgreeKey)
     }
     syncFloatingBar()
   }
 
-  /// 楼层赞的显示态写入，规则同 setThreadAgreed。
-  private func setAgreed(_ agreed: Bool, postId: String) {
-    patchPost(postId) {
-      guard $0.isAgree != agreed else { return }
-      $0.isAgree = agreed
-      $0.agreeNum = max(0, $0.agreeNum + (agreed ? 1 : -1))
-    }
+  /// 楼层赞的显示态写入。
+  func setAgreed(_ agreed: Bool, postId: String) {
+    patchPost(postId) { $0.setAgree(agreed) }
   }
 
   /// 点赞的单行重建（乐观态与失败回滚同路径）：整页 publish 会把每层楼的富文本
   /// 装配与 TextKit 测量全部重跑一遍，而点赞只改本行的 isAgree/agreeNum。
-  private func republishRow(postId: String) {
+  func republishRow(postId: String) {
     guard let index = rowPosts.firstIndex(where: { $0.id == postId }),
           let current = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: index),
           let updated = sourcePost(id: postId)
@@ -331,11 +257,13 @@ extension TiebaThreadViewController {
 
   private func buildThreadUrl(postId: String?) -> String {
     guard let postId, !postId.isEmpty else { return "https://tieba.baidu.com/p/\(threadId)" }
-    return "https://tieba.baidu.com/p/\(threadId)?pid=\(postId)\(seeLz ? "&see_lz=1" : "")"
+    return "https://tieba.baidu.com/p/\(threadId)?pid=\(postId)\(landedSeeLz ? "&see_lz=1" : "")"
   }
 
   func openSubPosts(_ post: TiebaThreadPost) {
     guard !post.id.isEmpty else { return }
+    // 主贴一定是首楼：楼中楼页靠楼层号认出它，赞它时才会按整帖的赞提交。
+    let floor = post.id == mainPost?.id ? 1 : post.floor
     TiebaNavigator.shared.navigate(
       .subposts(
         threadId: threadId,
@@ -343,7 +271,7 @@ extension TiebaThreadViewController {
         forumId: thread?.forumId ?? "",
         // 热门档服务端不回楼层号（floor=0）：传 nil 让楼中楼页显示"第?楼"，
         // 首包后由 floorPost.floor 补——传 0 会顶栏固定成"第0楼回复"（用户实证）。
-        floor: post.floor > 0 ? post.floor : nil,
+        floor: floor > 0 ? floor : nil,
         threadAuthorId: thread?.authorId ?? "",
         forumName: thread?.forumName ?? "",
         threadTitle: thread?.title ?? ""
@@ -371,8 +299,9 @@ extension TiebaThreadViewController {
     alert.addAction(UIAlertAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
       guard let self else { return }
       let raw = alert?.textFields?.first?.text ?? ""
-      guard let page = Int(raw.trimmingCharacters(in: .whitespaces)), page >= 1,
-            self.totalPages == 0 || page <= self.totalPages
+      // 协议里页码是 Int32，更大的数发不出去，也当成无效页码。
+      guard let number = Int32(raw.trimmingCharacters(in: .whitespaces)), number >= 1,
+            self.totalPages == 0 || Int(number) <= self.totalPages
       else {
         TiebaStatusPill.shared.show(
           message: self.totalPages > 0
@@ -382,6 +311,7 @@ extension TiebaThreadViewController {
         )
         return
       }
+      let page = Int(number)
       guard page != self.currentPage else { return }
       self.jump(to: page)
     })
@@ -441,22 +371,27 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       post.poll = updated
     }
     republishRow(postId: postId)
+    let epoch = accountEpoch
     Task { @MainActor in
-      defer { self.finishOnce("poll:\(postId)") }
+      var isDone = true
       do {
         try await TiebaThreadActionAPI.votePoll(
           threadId: targetThreadId,
           optionIndexes: nextPolled
         )
-        self.markEdited(postId)
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: "投票成功", style: .success)
       } catch {
+        isDone = false
+      }
+      // 途中换了账号：屏上已经是另一个账号的内容，在途标记也清过了。
+      guard self.accountEpoch == epoch else { return }
+      self.finishOnce("poll:\(postId)")
+      if isDone {
+        self.markEdited(postId)
+      } else {
         self.patchPost(postId) { $0.poll = poll }
         self.republishRow(postId: postId)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "投票失败，请稍后重试", style: .error)
       }
+      self.announce(success: isDone, text: isDone ? "投票成功" : "投票失败，请稍后重试")
     }
   }
 
@@ -465,9 +400,12 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
   private func toggleDisagree(postId: String) {
     guard let snapshot = sourcePost(id: postId) else { return }
     let isMain = postId == mainPost?.id
-    // 踩和赞是服务端同一个互斥状态，共用一个在途标记：同时在途时谁先回来都会把另一个退错。
-    let actionKey = isMain ? Self.threadAgreeKey : "agree:\(postId)"
-    guard requireLogin(), runOnce(actionKey) else { return }
+    let actionKey = "disagree:\(postId)"
+    // 踩和赞是服务端同一个互斥状态，同时在途时谁先回来都会把另一个退错。
+    guard requireLogin(),
+          !TiebaThreadLedger.shared.isSubmitting(ledgerKey(isMain ? .threadLike : .postLike(postId))),
+          runOnce(actionKey)
+    else { return }
     let next = !snapshot.isDisagree
     // 主贴踩落到首楼 id（与点赞同判据）；objs_type 3 = 帖级、1 = 楼层。
     let targetPostId = isMain && firstFloorPostId.isEmpty == false ? firstFloorPostId : postId
@@ -479,27 +417,35 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
     if clearsAgree { setAgreed(false, postId: postId) }
     setDisagreed(next, postId: postId)
     republishRow(postId: postId)
+    let uid = accountUid
+    let epoch = accountEpoch
     Task { @MainActor in
-      defer { self.finishOnce(actionKey) }
+      var isDone = true
       do {
         try await TiebaThreadActionAPI.setDisagree(
           threadId: self.thread?.id ?? self.threadId,
           postId: targetPostId,
           disagree: next,
-          objType: objType
+          objType: objType,
+          uid: uid
         )
-        self.markEdited(postId)
-        if clearsThreadAgree { self.markEdited(Self.threadAgreeKey) }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "已点踩" : "已取消点踩", style: .success)
       } catch {
+        isDone = false
+      }
+      // 途中换了账号，规则同 votePoll。
+      guard self.accountEpoch == epoch else { return }
+      self.finishOnce(actionKey)
+      guard isDone else {
         if clearsThreadAgree { self.setThreadAgreed(true) }
         if clearsAgree { self.setAgreed(true, postId: postId) }
         self.setDisagreed(!next, postId: postId)
         self.republishRow(postId: postId)
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点踩失败，请稍后重试", style: .error)
+        self.announce(success: false, text: "点踩失败，请稍后重试")
+        return
       }
+      self.markEdited(postId)
+      if clearsThreadAgree { self.markEdited(Self.threadAgreeKey) }
+      self.announce(success: true, text: next ? "已点踩" : "已取消点踩")
     }
   }
 

@@ -7,14 +7,18 @@ enum TiebaThreadActionAPI {
   /// 点赞/取消（obj_type=3 帖级，post_id 用首楼 id；obj_type=1 楼级，post_id 用楼层 id）。
   /// 服务端 op_type 与 UI 语义相反：赞 = 0、取消 = 1。
   /// `agreeType` 保持原默认 2（赞）；点踩走下面的 setDisagree（aiotieba agree 的 5）。
+  /// `uid` = 点击时的账号：真正发出之前换了账号就不发，抛 TiebaAccountChangedError。
   static func setAgree(
     threadId: String,
     postId: String,
     agree: Bool,
     objType: Int = 3,
-    agreeType: Int = 2
+    agreeType: Int = 2,
+    uid: String = TiebaSession.activeUid
   ) async throws {
-    try await opAgree(threadId: threadId, postId: postId, active: agree, agreeType: agreeType, objType: objType)
+    try await opAgree(
+      threadId: threadId, postId: postId, active: agree, agreeType: agreeType, objType: objType,
+      uid: uid)
   }
 
   /// 点踩 / 取消点踩（aiotieba `agree` 同一条 opAgree 通道：只为 agree_type=5，
@@ -28,9 +32,11 @@ enum TiebaThreadActionAPI {
     threadId: String,
     postId: String,
     disagree: Bool,
-    objType: Int = 3
+    objType: Int = 3,
+    uid: String = TiebaSession.activeUid
   ) async throws {
-    try await opAgree(threadId: threadId, postId: postId, active: disagree, agreeType: 5, objType: objType)
+    try await opAgree(
+      threadId: threadId, postId: postId, active: disagree, agreeType: 5, objType: objType, uid: uid)
   }
 
   /// opAgree 的共用实现（赞/踩只差 agree_type；字段与 aiotieba agree 逐项对齐）。
@@ -39,29 +45,55 @@ enum TiebaThreadActionAPI {
     postId: String,
     active: Bool,
     agreeType: Int,
-    objType: Int
+    objType: Int,
+    uid: String
   ) async throws {
     guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
     let snapshot = TiebaBackgroundSnapshot.shared
     // tbs 缺失就续期（TiebaSession.requireTbs → /c/s/login，路径固定；
     // 续期失败才抛"缺少 tbs"）。
+    let tbs = try await requireTbs(for: uid)
     var fields: [String: String] = [
       "thread_id": threadId,
       "post_id": postId,
       "agree_type": String(agreeType),
       "obj_type": String(objType),
       "op_type": active ? "0" : "1",
-      "tbs": try await TiebaSession.requireTbs(),
+      "tbs": tbs,
     ]
     if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
     do {
       _ = try await TiebaSocialAPI.signedPost(path: "/c/c/agree/opAgree", fields: fields)
     } catch {
-      // 「已经点过赞」说明缓存里的未赞状态是错的，同样要作废。
-      if isAlreadyAgreed(error) { await discardCachedPages(threadId: threadId) }
+      // 「已经点过赞」说明缓存里的未赞状态是错的，同样要作废；没等到结果的也可能已经生效。
+      if isAlreadyAgreed(error) || isOutcomeUnknown(error) {
+        await discardCachedPages(threadId: threadId)
+      }
       throw error
     }
     await discardCachedPages(threadId: threadId)
+  }
+
+  /// 续期 tbs 要等一次网络：回来时已经换了账号，上一个账号的点击就不能用新账号的身份发出去。
+  private static func requireTbs(for uid: String) async throws -> String {
+    let tbs = try await TiebaSession.requireTbs()
+    guard TiebaSession.activeUid == uid else { throw TiebaAccountChangedError() }
+    return tbs
+  }
+
+  /// 超时、连接中断、网关错误、响应损坏：请求可能已经到了服务端，办没办成不知道。
+  static func isOutcomeUnknown(_ error: Error) -> Bool {
+    if let error = error as? URLError {
+      return error.code == .timedOut || error.code == .networkConnectionLost
+    }
+    if let error = error as? TiebaForumAPIError {
+      switch error {
+      case .http(let status): return status >= 500
+      case .invalidResponse: return true
+      case .api, .invalidURL: return false
+      }
+    }
+    return false
   }
 
   /// 服务端回「已经点过赞」：目标状态其实已经达成。同一句话在不同通道抛的错误类型不同，按文案认。
@@ -170,19 +202,29 @@ enum TiebaThreadActionAPI {
   /// "伪成功"即缺 tbs 的表现）。tbs 缺失一律走续期，见 requireTbs 的说明。
   /// stoken 两个分支都带（Kotlin 两个接口都有该 @Field）；非 stoken 用户本来就没有，
   /// 缺失即不带，不阻断。
-  static func setStore(threadId: String, firstPostId: String, store: Bool) async throws {
+  static func setStore(
+    threadId: String,
+    firstPostId: String,
+    store: Bool,
+    uid: String = TiebaSession.activeUid
+  ) async throws {
     guard !threadId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
     let snapshot = TiebaBackgroundSnapshot.shared
-    let tbs = try await TiebaSession.requireTbs()
-    if store {
-      let data = "[{\"tid\":\"\(threadId)\",\"pid\":\"\(firstPostId.isEmpty ? "0" : firstPostId)\",\"status\":1}]"
-      var fields = ["data": data, "tbs": tbs]
-      if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
-      _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/addstore", fields: fields)
-    } else {
-      var fields = ["tid": threadId, "fid": "null", "tbs": tbs, "user_id": snapshot.uid]
-      if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
-      _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/rmstore", fields: fields)
+    let tbs = try await requireTbs(for: uid)
+    do {
+      if store {
+        let data = "[{\"tid\":\"\(threadId)\",\"pid\":\"\(firstPostId.isEmpty ? "0" : firstPostId)\",\"status\":1}]"
+        var fields = ["data": data, "tbs": tbs]
+        if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
+        _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/addstore", fields: fields)
+      } else {
+        var fields = ["tid": threadId, "fid": "null", "tbs": tbs, "user_id": snapshot.uid]
+        if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
+        _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/rmstore", fields: fields)
+      }
+    } catch {
+      if isOutcomeUnknown(error) { await discardCachedPages(threadId: threadId) }
+      throw error
     }
     await discardCachedPages(threadId: threadId)
   }
@@ -223,4 +265,9 @@ enum TiebaThreadActionAPI {
       "tbs": try await TiebaSession.requireTbs(),
     ])
   }
+}
+
+/// 发请求和拿到结果之间换了账号：里面的状态都是旧账号的，不能用。
+struct TiebaAccountChangedError: LocalizedError {
+  var errorDescription: String? { "账号已切换，请重新加载" }
 }

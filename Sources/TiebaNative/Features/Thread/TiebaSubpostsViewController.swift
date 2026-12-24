@@ -35,6 +35,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 服务端给的楼中楼总条数，随每页更新，0 = 未下发。
   private var replyCount = 0
   private var displayFloor = ""
+  /// 会话区一条都显示不出来时，已经自动往后找了几页（见 fillEmptyConversation）。
+  private var autoFilledPages = 0
+  private static let maxAutoFilledPages = 3
 
   /// 父楼作为固定上下文摘要，不参与主列表行排布；子回复才进入 conversation list。
   private let topBackdrop = UIView()
@@ -305,8 +308,17 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     stateView.isHidden = true
     skeletonView.isHidden = true
     list.isHidden = true
+    conversationEmptyView.configuration = makeEmptyConfiguration()
     emptySurface.isHidden = false
     applyChromeVisibility()
+  }
+
+  /// 拿到的回复全被屏蔽规则藏起来了：列表没有行就不会报触底，只能在这里接着往后找。
+  /// 连着几页都没有就停下，由用户点「继续加载」。
+  private func fillEmptyConversation() {
+    guard hasMore, !isLoading, !isLoadingMore, autoFilledPages < Self.maxAutoFilledPages else { return }
+    autoFilledPages += 1
+    loadMore()
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
@@ -346,21 +358,41 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     conversationEmptyView.configuration = makeEmptyConfiguration()
   }
 
-  /// 空态配置（含跟随主题 tint 的刷新键）：装配与换主题两处共用，色值不漂移。
+  /// 空态配置（含跟随主题 tint 的按钮）：装配、换主题、翻页前后都从这里取，色值不漂移。
   private func makeEmptyConfiguration() -> UIContentUnavailableConfiguration {
+    if isLoadingMore {
+      var loading = UIContentUnavailableConfiguration.loading()
+      loading.text = "正在加载后面的回复"
+      return loading
+    }
+    let canLoadMore = hasMore
     var empty = UIContentUnavailableConfiguration.empty()
     empty.image = UIImage(systemName: "bubble.left.and.bubble.right")
-    empty.text = "还没有楼中楼"
-    empty.secondaryText = "成为第一个加入这场对话的人"
+    if canLoadMore {
+      empty.text = "前面的回复都没能显示"
+      empty.secondaryText = "后面还有，可以接着加载"
+    } else if !subPosts.isEmpty {
+      empty.text = "回复都被屏蔽了"
+      empty.secondaryText = "关闭「隐藏屏蔽内容」后可以看到"
+    } else {
+      empty.text = "还没有楼中楼"
+      empty.secondaryText = "成为第一个加入这场对话的人"
+    }
     var retry = UIButton.Configuration.filled()
-    retry.title = "刷新"
+    retry.title = canLoadMore ? "继续加载" : "刷新"
     // E6：空态刷新键跟随主题 tint，不再写死 #0A6CFF（夜间/琥珀主题下会突兀）。
     retry.baseBackgroundColor = TiebaChromeTheme.current.tint
     retry.baseForegroundColor = .white
     empty.button = retry
     empty.buttonProperties.primaryAction = UIAction { [weak self] _ in
+      guard let self else { return }
       TiebaSceneHaptics.fire("press")
-      self?.reload()
+      if canLoadMore {
+        self.autoFilledPages = 0
+        self.loadMore()
+      } else {
+        self.reload()
+      }
     }
     return empty
   }
@@ -418,7 +450,27 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   // MARK: - 数据
 
+  /// 拉一页楼中楼。只带请求要用的值、不碰页面：关窗后请求就不再留着这一页，
+  /// 迟到的回复也不会再测量、上屏、停掉别的页面正在放的媒体。
+  private static func fetch(
+    threadId: String,
+    postId: String,
+    forumId: String,
+    page: Int
+  ) async -> Result<TiebaThreadFloorPage, any Error> {
+    do {
+      return .success(
+        try await TiebaThreadAPI.floor(
+          threadId: threadId, postId: postId, forumId: forumId, page: page))
+    } catch {
+      return .failure(error)
+    }
+  }
+
   override func reload() {
+    // 先取走：这次加载要是被别的加载接管，迟到的收尾不能清掉新一次下拉的标记。
+    let isPulled = isUserRefresh
+    isUserRefresh = false
     guard !isLoading else {
       list.endRefreshing()
       return
@@ -434,31 +486,23 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
     if rowPosts.isEmpty {
       emptySurface.isHidden = true
       showState(.loading)
     }
-    Task { @MainActor in
+    let tid = threadId, pid = postId, fid = forumId
+    Task { @MainActor [weak self] in
+      let result = await Self.fetch(threadId: tid, postId: pid, forumId: fid, page: 1)
+      guard let self, self.isCurrent(generation) else { return }
       defer {
         self.isLoading = false
-        self.isUserRefresh = false
         self.list.endRefreshing()
       }
-      do {
-        let page = try await TiebaThreadAPI.floor(
-          threadId: self.threadId,
-          postId: self.postId,
-          forumId: self.forumId,
-          page: 1
-        )
-        try self.requireAccount(uid)
+      switch result {
+      case .success(let page):
         self.apply(page, replacing: true, generation: generation, editsBefore: edits)
-        if generation == self.loadGeneration, self.isUserRefresh {
-          TiebaSceneHaptics.fire("toggle")
-        }
-      } catch {
-        guard generation == self.loadGeneration else { return }
+        if isPulled, self.isOnScreen { TiebaSceneHaptics.fire("toggle") }
+      case .failure(let error):
         if self.rowPosts.isEmpty, self.parentModel == nil {
           self.emptySurface.isHidden = true
           self.showState(.error(error.localizedDescription))
@@ -477,32 +521,25 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     guard hasMore, !isLoading, !isLoadingMore, currentPage > 0 else { return }
     isLoadingMore = true
     list.footerState = .loading
+    // 会话区空着时看不到页脚，加载中要写在空态里。
+    if !emptySurface.isHidden { showEmptyConversation() }
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
-    Task { @MainActor in
-      var didFail = false
-      defer {
-        // 代际不符 = 期间已整页替换：翻页标记和 footer 都交给新代际。
-        // 失败时留一颗可点的「重试」：.more 态没有按钮。
-        if generation == self.loadGeneration {
-          self.isLoadingMore = false
-          self.list.footerState = didFail ? .retry : self.restingFooter
-        }
-      }
-      do {
-        let page = try await TiebaThreadAPI.floor(
-          threadId: self.threadId,
-          postId: self.postId,
-          forumId: self.forumId,
-          page: self.currentPage + 1
-        )
-        guard generation == self.loadGeneration else { return }
-        try self.requireAccount(uid)
+    let nextPage = currentPage + 1
+    let tid = threadId, pid = postId, fid = forumId
+    Task { @MainActor [weak self] in
+      let result = await Self.fetch(threadId: tid, postId: pid, forumId: fid, page: nextPage)
+      // 期间已整页替换：翻页标记和 footer 都交给新代际。
+      guard let self, self.isCurrent(generation) else { return }
+      switch result {
+      case .success(let page):
         self.apply(page, replacing: false, generation: generation, editsBefore: edits)
-      } catch {
-        guard generation == self.loadGeneration else { return }
-        didFail = true
+        self.isLoadingMore = false
+      case .failure:
+        self.isLoadingMore = false
+        // 失败时留一颗可点的「重试」：.more 态没有按钮。
+        self.list.footerState = .retry
+        if !self.emptySurface.isHidden { self.showEmptyConversation() }
         self.pill.showResult(success: false, text: "加载失败")
       }
     }
@@ -522,15 +559,17 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   ) {
     guard generation == loadGeneration else { return }
     var page = response
+    // 楼层号要先定下来：父楼是不是首楼、赞记在哪一条上都看它（见 parentLikeItem）。
+    if displayFloor.isEmpty, let floor = page.floorPost?.floor, floor > 0 {
+      displayFloor = String(floor)
+      if let host = parent as? TiebaRouteHostViewController { host.syncNativeScreenChrome() }
+    }
+    restoreLocalState(in: &page, since: editsBefore)
     if replacing {
-      restoreLocalState(in: &page, since: editsBefore)
       // 服务端偶尔不带楼层本体：已有的父楼留着，不能一刷新就没了。
       floorPost = page.floorPost ?? floorPost
       subPosts = Self.uniquePosts(page.subPosts, excluding: [])
-      if displayFloor.isEmpty, let floor = page.floorPost?.floor, floor > 0 {
-        displayFloor = String(floor)
-        if let host = parent as? TiebaRouteHostViewController { host.syncNativeScreenChrome() }
-      }
+      autoFilledPages = 0
     } else {
       // 服务端每页会回吐楼层本体：仅在本页缺父楼时补上（按 id 去重回复）。
       if floorPost == nil { floorPost = page.floorPost }
@@ -548,23 +587,60 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       showState(.empty)
       return
     }
-    emptySurface.isHidden = true
+    // 空态留到新的行落地再撤：翻到的这一页也可能一条都显示不出来，先撤会空白着闪一下。
     list.footerState = restingFooter
     // 只有整页替换才换页键；loadMore 同页键追加，避免重绑可见子回复。
     publish(fresh: replacing)
   }
 
-  /// 请求在途时本机点过的赞，响应里还是点之前的样子：这些楼层沿用本机状态。
+  /// 请求在途时本机点过的赞，响应里还是点之前的样子：这些楼层以账本为准。
   private func restoreLocalState(in page: inout TiebaThreadFloorPage, since revision: Int) {
-    if let id = page.floorPost?.id, keepsLocalState(id, since: revision),
-       let local = currentPost(id: id) {
-      page.floorPost?.adoptInteraction(from: local)
+    let ledger = TiebaThreadLedger.shared
+    if let id = page.floorPost?.id,
+       let liked = ledger.value(for: ledgerKey(parentLikeItem(id: id)), since: revision) {
+      page.floorPost?.setAgree(liked)
     }
     for index in page.subPosts.indices {
-      let id = page.subPosts[index].id
-      guard keepsLocalState(id, since: revision), let local = currentPost(id: id) else { continue }
-      page.subPosts[index].adoptInteraction(from: local)
+      let key = ledgerKey(.postLike(page.subPosts[index].id))
+      guard let liked = ledger.value(for: key, since: revision) else { continue }
+      page.subPosts[index].setAgree(liked)
     }
+  }
+
+  override func clearContent() {
+    floorPost = nil
+    subPosts = []
+    replyCount = 0
+    currentPage = 1
+    hasMore = false
+    autoFilledPages = 0
+    lastParentTravel = 0
+    parentHost.transform = .identity
+    applyParentContext(model: nil)
+    emptySurface.isHidden = true
+  }
+
+  // MARK: - 账本
+
+  override var ledgerThreadId: String { threadId }
+
+  /// 父楼是首楼时，赞它就是赞整帖：服务端不认对首楼的楼层赞（见帖子页 toggleAgree）。
+  private var isParentFirstFloor: Bool { displayFloor == "1" }
+
+  private func parentLikeItem(id: String) -> TiebaThreadLedger.Item {
+    isParentFirstFloor ? .threadLike : .postLike(id)
+  }
+
+  override func showLedgerValue(_ value: Bool, for item: TiebaThreadLedger.Item) {
+    let target: String?
+    switch item {
+    case .postLike(let id): target = id
+    case .threadLike: target = isParentFirstFloor ? floorPost?.id : nil
+    case .collect: target = nil
+    }
+    guard let id = target, let post = currentPost(id: id), post.isAgree != value else { return }
+    setAgreed(value, postId: id)
+    refreshRow(postId: id)
   }
 
   /// 外观/字号/网格开关变化后重推之前：父楼模型单独挂在列表之外，它的重建判据
@@ -587,6 +663,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   ///
   /// 页键 / 宽度闸门 / 发布序号 / 回主守卫归 `TiebaRowPageDriver.publishPrepared`。
   override func publish(fresh: Bool) {
+    // 首包之前、换号清空之后也会因为宽度或主题变化走到这里：没有内容就不发布空页。
+    guard floorPost != nil || !subPosts.isEmpty else { return }
     let source = subPosts
     // 字号或作者栏偏好变化会整页重测，即使 id 不变也要让可见行拿到新模型。
     let parentPost = floorPost
@@ -601,6 +679,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     // E6：父楼展开态是用户选择，跨「宽度/主题重建」保留。
     let contextExpanded = parentContextExpanded
     let editsBefore = editRevision
+    let epoch = accountEpoch
     let prepare: @Sendable (String, CGFloat) -> PreparedSubpostsPage = { key, width in
       let parentKey = "\(key)-parent"
       var models: [TiebaPostRowModel] = []
@@ -664,7 +743,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         models: models, posts: kept, parent: parent, identities: identities)
     }
     let land: @MainActor (String, PreparedSubpostsPage) -> Void = { [weak self] key, prepared in
-      guard let self else { return }
+      // 测量途中换了账号：这份还是上一个账号的。
+      guard let self, self.accountEpoch == epoch else { return }
       var page = prepared
       // 测量期间点的赞、展开的父楼只改了数据源：先补上再上屏。
       self.refreshEditedRows(in: &page, since: editsBefore)
@@ -675,7 +755,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       TiebaPostRowMetrics.shared.prepare(pageKey: key, models: page.models)
       if page.models.isEmpty {
         self.showEmptyConversation()
+        self.fillEmptyConversation()
       } else {
+        self.autoFilledPages = 0
+        self.emptySurface.isHidden = true
         TiebaKindRowPages.shared.publish(
           pageKey: key,
           kinds: Array(repeating: .post, count: page.models.count)
@@ -731,7 +814,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       guard post.authorId.isEmpty == false else { return }
       TiebaNavigator.shared.navigate(.user(uid: post.authorId))
     case .agree:
-      toggleAgree(post, objType: 2)
+      toggleAgree(post, isParent: false)
     case .copyContent:
       copyContent(post)
     case .copyTitle:
@@ -770,7 +853,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       guard uid.isEmpty == false else { return }
       TiebaNavigator.shared.navigate(.user(uid: uid))
     case .agree:
-      toggleAgree(post, objType: 1)
+      toggleAgree(post, isParent: true)
     case .copyContent:
       copyContent(post)
     case .copyTitle:
@@ -878,59 +961,22 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     return nil
   }
 
-  /// 点赞：乐观翻转 + 失败回滚。父楼与子回复共用网络路径，但分别刷新固定摘要
-  /// 与 conversation 行，避免父楼重建时连带重绑整页子回复。
-  private func toggleAgree(_ post: TiebaThreadPost, objType: Int) {
-    guard requireLogin(), runOnce("agree:\(post.id)") else { return }
-    let next = (currentPost(id: post.id) ?? post).isAgree == false
-    setAgreed(next, postId: post.id)
-    refreshRow(postId: post.id)
-    Task { @MainActor in
-      defer { finishOnce("agree:\(post.id)") }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId,
-          postId: post.id,
-          agree: next,
-          objType: objType
-        )
-      } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
-        guard next, TiebaThreadActionAPI.isAlreadyAgreed(error) else {
-          self.setAgreed(!next, postId: post.id)
-          self.refreshRow(postId: post.id)
-          TiebaSceneHaptics.fire("action-fail")
-          pill.showResult(success: false, text: "点赞失败，请稍后重试")
-          return
-        }
-      }
-      // 请求期间列表可能刷新过，响应里还是点赞前的样子：以这次成功的结果为准。
-      self.markEdited(post.id)
-      if post.id == self.floorPost?.id {
-        TiebaThreadMoreSignal.shared.post(
-          threadId: self.threadId, action: .floorAgreed(postId: post.id, agreed: next))
-      }
-      TiebaSceneHaptics.fire("action-success")
-      pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
-    }
+  /// 点赞 / 取消。改显示、失败退回都由账本经 showLedgerValue 送回来，帖子页同一层也会跟着变。
+  private func toggleAgree(_ post: TiebaThreadPost, isParent: Bool) {
+    guard requireLogin() else { return }
+    submitLike(
+      !(currentPost(id: post.id) ?? post).isAgree,
+      item: isParent ? parentLikeItem(id: post.id) : .postLike(post.id),
+      postId: post.id,
+      objType: isParent ? (isParentFirstFloor ? 3 : 1) : 2
+    )
   }
 
-  /// 点赞的显示态写入（乐观态与失败回滚同一份）。从当前值起算，状态没变就不动计数：
-  /// 期间刷新到新数据，迟到的失败不该再退一次。
   private func setAgreed(_ agreed: Bool, postId: String) {
-    patchPost(postId) {
-      guard $0.isAgree != agreed else { return }
-      $0.isAgree = agreed
-      $0.agreeNum = max(0, $0.agreeNum + (agreed ? 1 : -1))
-    }
-  }
-
-  private func patchPost(_ postId: String, _ patch: (inout TiebaThreadPost) -> Void) {
     if let index = subPosts.firstIndex(where: { $0.id == postId }) {
-      patch(&subPosts[index])
-    } else if var parent = floorPost, parent.id == postId {
-      patch(&parent)
-      floorPost = parent
+      subPosts[index].setAgree(agreed)
+    } else if floorPost?.id == postId {
+      floorPost?.setAgree(agreed)
     } else {
       return
     }

@@ -16,7 +16,6 @@ extension TiebaThreadViewController {
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
     isLoading = true
     isLoadingMore = false
     // 换档要等一次服务端往返（~1.3s）：期间挂个 spinner 药丸，否则点完界面毫无反应
@@ -24,9 +23,11 @@ extension TiebaThreadViewController {
     pill.show(text: "正在加载", progress: nil)
     Task { @MainActor in
       defer {
-        if generation == self.loadGeneration { self.isLoading = false }
-        self.isUserRefresh = false
-        self.list.endRefreshing()
+        // 连着换档时旧的那次不管收尾，规则同 reload。
+        if generation == self.loadGeneration {
+          self.isLoading = false
+          self.list.endRefreshing()
+        }
       }
       do {
         let page = try await TiebaThreadAPI.page(
@@ -36,21 +37,22 @@ extension TiebaThreadViewController {
           seeLz: self.seeLz,
           sort: self.sort,
           // 换排序/只看楼主是用户显式动作，他要的是按新档位重新拉一遍，不吃缓存。
-          preferCache: false
+          preferCache: false,
+          // 断网时也不退回旧缓存：几小时前的一页会被当成换档成功。
+          cacheNotBefore: TiebaPageCache.nowMilliseconds()
         )
-        guard generation == self.loadGeneration else { return }
-        try self.requireAccount(uid)
+        guard self.isCurrent(generation) else { return }
         self.apply(
           page, replacing: true, generation: generation, editsBefore: edits, keepMain: true)
         self.pill.hide()
       } catch {
-        guard generation == self.loadGeneration else { return }
+        guard self.isCurrent(generation) else { return }
         // 列表还是上一档的内容：选项退回去，按钮不谎报，同一档也能再点一次。
         self.seeLz = self.landedSeeLz
         self.sort = self.landedSort
         self.pill.hide()
         self.list.footerState = self.restingFooter
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
       }
     }
   }
@@ -62,33 +64,25 @@ extension TiebaThreadViewController {
     loadGeneration += 1
     let generation = loadGeneration
     let edits = editRevision
-    let uid = TiebaSession.activeUid
     Task { @MainActor in
-      defer {
-        if generation == self.loadGeneration { self.isLoading = false }
-      }
-      do {
-        let result = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
-          page: page,
-          postId: nil,
-          seeLz: self.seeLz,
-          sort: self.sort,
-          cacheNotBefore: self.listFetchedAt
-        )
-        guard generation == self.loadGeneration else { return }
-        try self.requireAccount(uid)
-        self.apply(result, replacing: true, generation: generation, editsBefore: edits)
-        if result.current == page {
-          self.list.scrollToTop(animated: true)
-        } else {
-          TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
-        }
-      } catch {
-        guard generation == self.loadGeneration else { return }
+      let response = try? await TiebaThreadAPI.page(
+        threadId: self.threadId,
+        page: page,
+        postId: nil,
+        seeLz: self.seeLz,
+        sort: self.sort,
+        cacheNotBefore: self.listFetchedAt
+      )
+      guard self.isCurrent(generation) else { return }
+      defer { self.isLoading = false }
+      // 页码超出范围时服务端会回别的页：没跳成就留着原来的列表和页码。
+      guard let result = response, result.current == page else {
         self.list.footerState = self.restingFooter
-        TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
+        if self.isOnScreen { self.showNotice(success: false, text: "跳转失败") }
+        return
       }
+      self.apply(result, replacing: true, generation: generation, editsBefore: edits)
+      self.list.scrollToTop(animated: true)
     }
   }
 
@@ -112,8 +106,8 @@ extension TiebaThreadViewController {
     guard generation == loadGeneration else { return }
     var page = response
     var trimmed = false
+    restoreLocalState(in: &page, since: editsBefore)
     if replacing {
-      restoreLocalState(in: &page, since: editsBefore)
       listFetchedAt = page.fetchedAt
       landedSeeLz = seeLz
       landedSort = sort
@@ -126,10 +120,10 @@ extension TiebaThreadViewController {
         }?.id
       }
       thread = page.thread ?? thread
-      let uid = TiebaSession.activeUid
-      if collectToggledUid != uid, let info = page.thread {
-        // 从收藏页进来的一定已收藏；其余以服务端为准。
-        isCollected = info.isCollected || (fromFavorites && uid == entryUid)
+      if let info = page.thread {
+        // 刚在本机点过的以账本为准，其余以服务端为准（从收藏页进来的见 favoritesHintUid）。
+        isCollected = TiebaThreadLedger.shared.value(for: ledgerKey(.collect), since: editsBefore)
+          ?? (info.isCollected || favoritesHintUid == accountUid)
       }
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
       // 那就保留上一份钉住的主贴（换掉 = 主贴卡整块消失，用户实证"切排序主贴没了"）。
@@ -200,19 +194,25 @@ extension TiebaThreadViewController {
     #endif
   }
 
-  /// 请求在途时本机改过的赞 / 踩 / 投票，响应里还是改之前的样子：这些楼层沿用本机状态。
+  /// 请求在途时本机改过的赞 / 踩 / 投票，响应里还是改之前的样子：这些楼层沿用本机状态，
+  /// 其中赞再按账本对一遍（楼中楼里点的、还没等到结果的也在账本里）。
   private func restoreLocalState(in page: inout TiebaThreadPage, since revision: Int) {
-    let agreeInFlight = inFlight.contains(Self.threadAgreeKey)
+    let ledger = TiebaThreadLedger.shared
     for index in page.posts.indices {
       let id = page.posts[index].id
-      guard keepsLocalState(id, since: revision) || (agreeInFlight && id == mainPost?.id),
-            let local = sourcePost(id: id)
-      else { continue }
-      page.posts[index].adoptInteraction(from: local)
+      if keepsLocalState(id, since: revision), let local = sourcePost(id: id) {
+        page.posts[index].adoptInteraction(from: local)
+      }
+      if let liked = ledger.value(for: ledgerKey(.postLike(id)), since: revision) {
+        page.posts[index].setAgree(liked)
+      }
     }
-    if agreeInFlight || isEdited(Self.threadAgreeKey, since: revision), let local = thread {
+    if isEdited(Self.threadAgreeKey, since: revision), let local = thread {
       page.thread?.hasAgree = local.hasAgree
       page.thread?.zanNum = local.zanNum
+    }
+    if let liked = ledger.value(for: ledgerKey(.threadLike), since: revision) {
+      page.thread?.setAgree(liked)
     }
   }
 
@@ -253,6 +253,8 @@ extension TiebaThreadViewController {
   func publish(fresh: Bool, samePageAppend: Bool) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
     let allSource = threadPageSource
+    // 首包之前、换号清空之后也会因为宽度或主题变化走到这里：没有内容就不发布空页。
+    guard !allSource.isEmpty else { return }
     // [B5] 首屏两段发布（见 scheduleFirstScreenTailAppend）：首次填充整页时第一段只发
     // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层后台测完后经同页增量入口补齐。
     if fresh { cancelFirstScreenStaging() }
@@ -298,6 +300,7 @@ extension TiebaThreadViewController {
     let toolbarFingerprint = "\(toolbar.replyNum)|\(toolbar.seeLz)|\(toolbar.sort.rawValue)"
     let mainContext = MainRowContext(title: threadTitle, toolbar: toolbarFingerprint)
     let editsBefore = editRevision
+    let epoch = accountEpoch
     let prepare: @Sendable (String, CGFloat) -> PreparedThreadPage = { key, width in
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
@@ -351,7 +354,8 @@ extension TiebaThreadViewController {
         models: models, posts: kept, identities: identities, fingerprints: fingerprints)
     }
     let land: @MainActor (String, PreparedThreadPage) -> Void = { [weak self] key, prepared in
-      guard let self else { return }
+      // 测量途中换了账号：这份还是上一个账号的。
+      guard let self, self.accountEpoch == epoch else { return }
       var page = prepared
       // 测量期间点的赞、投的票只改了数据源：先补上再上屏，不然红心会灭一下又亮。
       if self.editRevision != editsBefore {
@@ -428,7 +432,7 @@ extension TiebaThreadViewController {
   }
 
   /// 取消渐进发布（下一趟 fresh 发布直接对齐全量）。
-  private func cancelFirstScreenStaging() {
+  func cancelFirstScreenStaging() {
     firstScreenTailTask?.cancel()
     firstScreenTailTask = nil
     firstScreenStagingActive = false
