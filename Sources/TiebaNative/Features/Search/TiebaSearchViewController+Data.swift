@@ -395,7 +395,9 @@ extension TiebaSearchViewController {
   private func visibleThreadHits(_ found: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
     var hits = found
     for index in hits.indices {
-      hits[index].item.hasAgree = likeSubmitter.isKnownLiked(threadId: hits[index].id)
+      let liked = likeSubmitter.knownLike(threadId: hits[index].id)
+      hits[index].item.hasAgree = liked == true
+      hits[index].isLikeKnown = liked != nil
     }
     let filter = TiebaPostBlockFilter.load()
     guard !filter.isEmpty || !filter.users.isEmpty else { return hits }

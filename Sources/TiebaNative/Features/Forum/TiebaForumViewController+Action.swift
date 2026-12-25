@@ -428,6 +428,7 @@ extension TiebaForumViewController {
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
     let wasLike = card.isLike
+    let generation = TiebaFollowedForums.generation
     self.card?.isLike = !wasLike
     cardRevision += 1
     updateHeader()
@@ -449,6 +450,8 @@ extension TiebaForumViewController {
         if wasLike {
           try await TiebaForumFeedAPI.unlike(forumId: card.forumId, forumName: self.forumName, tbs: tbs)
           guard self.isCurrentAccount(epoch) else { return }
+          TiebaFollowedForums.setFollowed(
+            false, forum: self.followedInfo(card), generation: generation)
           self.card?.isLike = false
           self.updateHeader()
           TiebaStatusPill.shared.show(message: "取消关注成功", style: .success)
@@ -465,6 +468,8 @@ extension TiebaForumViewController {
           if let curScore = result.curScore { self.card?.curScore = curScore }
           if let levelupScore = result.levelupScore { self.card?.levelupScore = levelupScore }
           if let memberSum = result.memberSum, memberSum > 0 { self.card?.memberCount = memberSum }
+          TiebaFollowedForums.setFollowed(
+            true, forum: self.followedInfo(self.card ?? card), generation: generation)
           self.updateHeader()
           let text = (result.memberSum ?? 0) > 0
             ? "关注成功，本吧会员\(TiebaForumFormat.count(result.memberSum ?? 0))人"
@@ -483,6 +488,19 @@ extension TiebaForumViewController {
         TiebaStatusPill.shared.show(message: message, style: .error)
       }
     }
+  }
+
+  /// 关注名单里的一条，信息取自吧名片。
+  private func followedInfo(_ card: TiebaForumCard) -> TiebaForumInfo {
+    var info = TiebaForumInfo()
+    info.forumId = card.forumId
+    info.forumName = card.name.isEmpty ? forumName : card.name
+    info.avatar = card.avatar
+    info.memberCount = card.memberCount
+    info.levelId = card.levelId
+    info.levelName = card.levelName
+    info.isSign = card.isSignIn
+    return info
   }
 
   func handleSign() {

@@ -130,10 +130,7 @@ extension TiebaUserProfileViewController {
     activeTab = value
     list.scrollToTop(animated: false)
     syncHeader()
-    // 换 tab = 同一个列表换数据：先清空（空态占位行），避免旧 tab 数据残留。
-    rows = []
-    rowItems = []
-    publish(fresh: true)
+    clearRows()
     Task { @MainActor in await loadList(reset: true) }
   }
 
@@ -153,7 +150,7 @@ extension TiebaUserProfileViewController {
     case .forumCard:
       openForumCard()
     case .placeholder:
-      break
+      if listPhase == .failed { reload() }
     case .content(.forum(let forum)):
       openForum(forum.forumName)
     case .content(.post(let item)):
@@ -340,16 +337,29 @@ extension TiebaUserProfileViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    guard !isSubmittingFollow else { return }
     let portrait = detail.portrait
+    let account = accountUid
     let next = !isFollowing
+    isSubmittingFollow = true
+    followRevision += 1
     isFollowing = next
     syncHeader()
     Task { @MainActor in
+      // 途中换了账号：按钮和标记都已归新账号。
+      defer {
+        if account == accountUid {
+          isSubmittingFollow = false
+          followRevision += 1
+        }
+      }
       do {
         try await TiebaProfileAPI.follow(portrait: portrait, follow: next)
+        guard account == accountUid else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已关注" : "已取消关注", style: .success)
       } catch {
+        guard account == accountUid else { return }
         isFollowing = !next
         syncHeader()
         TiebaSceneHaptics.fire("action-fail")

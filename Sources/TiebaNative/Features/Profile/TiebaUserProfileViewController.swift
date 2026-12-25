@@ -32,6 +32,15 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var isLoadingMore = false
   var isUserRefresh = false
   var loadSeq = 0
+  /// 没有帖子可显示时，占位行说的是哪一种。
+  enum ListPhase { case loading, loaded, failed }
+  var listPhase = ListPhase.loading
+  /// 本页的关注状态、是不是本人，都是按这个账号取的。
+  private(set) var accountUid = TiebaSession.activeUid
+  private var sessionObservation: TiebaPreferenceObservation?
+  var isSubmittingFollow = false
+  /// 点关注、关注有结果、换账号各加一：之前发出的资料请求，带回来的关注状态不算数。
+  var followRevision = 0
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
   var expandedKeys: Set<String> = []
@@ -121,6 +130,31 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       syncHeader()
       republishIfPreferencesChanged()
     }
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reloadIfAccountChanged() }
+    }
+    sessionObservation = TiebaPreferenceObservation(observer: token)
+    reload()
+  }
+
+  /// 登录、换号、登出后，关注按钮和「是不是本人」按新账号重取。登录会连发几条会话通知，
+  /// 账号没变就不动。帖子列表不分账号，先留着。
+  private func reloadIfAccountChanged() {
+    let current = TiebaSession.activeUid
+    guard current != accountUid else { return }
+    accountUid = current
+    followRevision += 1
+    isSubmittingFollow = false
+    isFollowing = false
+    isOwn = uid == current
+    if !isOwn, activeTab == "replies" {
+      // 别人的主页没有回复这一栏。
+      activeTab = "threads"
+      clearRows()
+    }
+    syncHeader()
     reload()
   }
 

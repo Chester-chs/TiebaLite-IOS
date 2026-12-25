@@ -9,6 +9,8 @@ enum TiebaSearchAPI {
     var id = ""
     var keyword = ""
     var item: TiebaTypedFeedItem = TiebaTypedFeedItem()
+    /// 知不知道自己赞没赞过这一帖。接口不给，要等本机点过才知道。
+    var isLikeKnown = false
   }
 
   struct ForumHit: Sendable {

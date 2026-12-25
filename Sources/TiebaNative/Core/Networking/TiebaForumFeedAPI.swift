@@ -296,7 +296,6 @@ enum TiebaForumFeedAPI {
         card.signDay = TiebaFollowedForums.today()
         applyFollowedCacheFallback(
           to: &card,
-          rawIsLike: decoded.rawIsLike,
           rawUserLevel: decoded.rawUserLevel
         )
         decoded.page.card = card
@@ -382,11 +381,10 @@ enum TiebaForumFeedAPI {
   }
 
   /// 关注列表写进同一 KV 表（followed_forums_cache_v1，TTL 24h）。
-  /// 只补服务端没下发的字段：is_like 缺失 → 视为已关注；等级缺失 → 补等级；
-  /// 签到态取并集。绝不覆盖服务端明确给出的 0。
+  /// 只补服务端没下发的等级，签到态取并集。关注态不补：is_like 没有「缺失」这一档，0 就是没关注，
+  /// 拿缓存补会把刚取消的关注又显示回来。
   private static func applyFollowedCacheFallback(
     to card: inout TiebaForumCard,
-    rawIsLike: Bool?,
     rawUserLevel: Int?
   ) {
     guard !card.forumId.isEmpty,
@@ -398,16 +396,14 @@ enum TiebaForumFeedAPI {
     let expiresAt = TiebaSimpleRowParser.double(cache["expiresAt"]) ?? 0
     guard expiresAt > Date().timeIntervalSince1970 * 1000 else { return }
     // 签到态只信当天：缓存里的 isSign 属于被缓存的那一天，跨天兜底会把吧页头钉在
-    // 「今天已经签到过了」并拦掉签到按钮（用户 2026-09-15 报）。等级/关注兜底照旧。
+    // 「今天已经签到过了」并拦掉签到按钮（用户 2026-09-15 报）。等级兜底照旧。
     let signFallbackTrusted =
       (TiebaSimpleRowParser.string(cache["day"]) ?? "") == TiebaFollowedForums.today()
     guard let entry = forums.first(where: {
       TiebaSimpleRowParser.string($0["forumId"]) == card.forumId
     }) else { return }
 
-    let isLikeKnown = rawIsLike != nil
     let levelKnown = rawUserLevel != nil
-    if !isLikeKnown, !card.isLike { card.isLike = true }
     let entryLevel = Int(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0)
     if !levelKnown, card.levelId == 0, entryLevel > 0 {
       card.levelId = entryLevel

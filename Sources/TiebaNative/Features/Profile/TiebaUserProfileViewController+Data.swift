@@ -17,11 +17,15 @@ extension TiebaUserProfileViewController {
     }
     isLoading = true
     if detail == nil { showState(.loading) }
+    let account = accountUid
+    let revision = followRevision
     Task { @MainActor in
       defer {
         isLoading = false
         isUserRefresh = false
         list.endRefreshing()
+        // 途中换了账号：这一份的关注状态是旧账号的，按新账号重取。
+        if account != accountUid { reload() }
       }
       // 列表 tab 校正要在并发前定下来（loadList 一进去就读 activeTab）：回复 tab
       // 只在本人主页存在，别人的主页被指到 replies 时回落贴子（旧实现同判据）。
@@ -32,8 +36,13 @@ extension TiebaUserProfileViewController {
       async let listTask: Void = loadList(reset: true)
       do {
         let result = try await profileTask
+        guard account == accountUid else {
+          await listTask
+          return
+        }
         detail = result
-        isFollowing = result.isConcerned
+        // 请求途中点过关注：以刚才的操作为准。
+        if revision == followRevision, !isSubmittingFollow { isFollowing = result.isConcerned }
         isOwn = result.uid == TiebaBackgroundSnapshot.shared.uid
         if !isOwn, activeTab == "replies" { activeTab = "threads" }
         // 行还没测量落地时不让位：列表行由 loadList 另路发布，数据到手 ≠ 行能画，
@@ -54,6 +63,8 @@ extension TiebaUserProfileViewController {
           showState(.error(error.localizedDescription))
         } else {
           TiebaStatusPill.shared.show(message: "主页信息刷新失败", style: .error)
+          // 不等它的话，任务一结束列表请求就被取消了。整页都没出来时不等，好让「重试」马上能点。
+          await listTask
         }
       }
     }
@@ -64,7 +75,10 @@ extension TiebaUserProfileViewController {
     let seq = reset ? (loadSeq + 1) : loadSeq
     if reset { loadSeq += 1 }
     let tab = activeTab
-    if reset { page = 1 }
+    if reset, rows.isEmpty, listPhase != .loading {
+      listPhase = .loading
+      publish(fresh: true)
+    }
     let targetPage = reset ? 1 : page + 1
     do {
       let result = try await fetch(tab: tab, page: targetPage)
@@ -82,6 +96,7 @@ extension TiebaUserProfileViewController {
         page = targetPage
       }
       hasMore = result.hasMore
+      listPhase = .loaded
       // 吧头像补齐（userPost 不下发吧头像）：命中先写回行，未命中异步拉取后重推。
       if tab != "forums" {
         fillCachedForumAvatars()
@@ -91,16 +106,19 @@ extension TiebaUserProfileViewController {
       publish(fresh: reset)
       list.footerState = hasMore ? .more : .none
     } catch {
-      guard seq == loadSeq, tab == activeTab else { return }
+      guard seq == loadSeq, tab == activeTab, !Task.isCancelled else { return }
       if reset {
-        rows = []
-        rowItems = []
-        hasMore = false
-        page = 1
-        publish(fresh: true)
-        // 首屏失败由整页错误态/下拉刷新兜底，页脚不再叠一颗点了没反应的「重试」。
-        list.footerState = .none
         TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+        // 刷新失败：已经看到的帖子留着，页码没动，还能接着往下翻。
+        guard rows.isEmpty else {
+          list.footerState = hasMore ? .more : .none
+          return
+        }
+        hasMore = false
+        listPhase = .failed
+        publish(fresh: true)
+        // 重试在占位行上，页脚不再叠一颗。
+        list.footerState = .none
       } else {
         // 翻页失败：页脚留唯一一颗可点的「重试」（点它 = 再触发一次 loadMore）。
         list.footerState = .retry
@@ -133,7 +151,8 @@ extension TiebaUserProfileViewController {
         detail: detail
       )
       for index in result.items.indices {
-        result.items[index].hasAgree = likeSubmitter.isKnownLiked(threadId: result.items[index].threadId)
+        result.items[index].hasAgree =
+          likeSubmitter.knownLike(threadId: result.items[index].threadId) == true
       }
       let options = postRowOptions()
       let prepared: [TiebaTypedKindRow] = result.items.map { item in
@@ -369,21 +388,46 @@ extension TiebaUserProfileViewController {
     }
   }
 
+  /// 同一个列表换数据：先清空成占位行，旧数据不残留，也不会接着旧的页码往下翻。
+  func clearRows() {
+    rows = []
+    rowItems = []
+    page = 1
+    hasMore = false
+    listPhase = .loading
+    publish(fresh: true)
+  }
+
   /// 空 tab 的占位行（列表头仍在，滚动不塌）。
   func emptyRows() -> [TiebaTypedKindRow] {
+    let title: String
     let description: String
-    switch activeTab {
-    case "replies": description = "还没有回复"
-    case "forums": description = "还没有关注的吧"
-    default: description = "还没有发过贴子"
+    let icon: String
+    switch listPhase {
+    case .loading:
+      title = "正在加载"
+      description = "请稍候"
+      icon = "ellipsis"
+    case .failed:
+      title = "加载失败"
+      description = "轻点这里重试"
+      icon = "exclamationmark.triangle"
+    case .loaded:
+      title = "暂无内容"
+      icon = "tray"
+      switch activeTab {
+      case "replies": description = "还没有回复"
+      case "forums": description = "还没有关注的吧"
+      default: description = "还没有发过贴子"
+      }
     }
     return [
       .simple(TiebaTypedSimpleRow(
         variant: .summary,
-        a11y: "暂无内容",
-        title: "暂无内容",
+        a11y: "\(title)，\(description)",
+        title: title,
         subtitle: description,
-        icon: "tray"
+        icon: icon
       ))
     ]
   }

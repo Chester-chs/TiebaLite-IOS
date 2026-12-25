@@ -685,12 +685,11 @@ extension TiebaForumAPI {
   /// ListKit 需要的 `[String: Any]` 行协议，不再经过 JSON/反射/Mapper。
   ///
   /// 返回值键与 frsPage 行契约完全一致
-  /// （threads / hasMore / forum / rawIsLike / rawUserLevel / goodClassify /
+  /// （threads / hasMore / forum / rawUserLevel / goodClassify /
   /// navTabInfo），调用方无需感知映射层已换成强类型直解。
   /// 强类型 frsPage 解码产物（零 [String: Any]、零 NSNumber、零二次反序列化）。
   struct FrsPageDecoded: Sendable {
     var page: TiebaForumFeedPage
-    var rawIsLike: Bool?
     var rawUserLevel: Int?
     var boards: [TiebaForumBoard]?
   }
@@ -735,7 +734,6 @@ extension TiebaForumAPI {
       : (threads.count >= 20)
 
     var card: TiebaForumCard?
-    var rawIsLike: Bool?
     var rawUserLevel: Int?
     if let forum, page == 1 {
       var c = TiebaForumCard()
@@ -757,7 +755,6 @@ extension TiebaForumAPI {
         c.contSignNum = Int(user.contSignNum)
       }
       card = c
-      if forum.isLike != 0 { rawIsLike = forum.isLike == 1 }
       if forum.userLevel != 0 { rawUserLevel = Int(forum.userLevel) }
     }
 
@@ -780,7 +777,6 @@ extension TiebaForumAPI {
     feedPage.classifies = classifies
     return FrsPageDecoded(
       page: feedPage,
-      rawIsLike: rawIsLike,
       rawUserLevel: rawUserLevel,
       boards: boards
     )

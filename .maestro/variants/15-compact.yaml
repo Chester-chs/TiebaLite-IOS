@@ -5,6 +5,12 @@ name: 15-compact
 # 主流程只在大屏默认字号下跑，设置行重叠、卡片分不清边界这类问题在这里才看得出来。
 - launchApp:
     clearState: true
+# 上一遍要是断在系统的「在“Tieba”中打开？」上，这个框会一直留着，盖住 App。
+- runFlow:
+    when:
+      visible: "Open in .*"
+    commands:
+      - tapOn: "Cancel"
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 90000
@@ -28,9 +34,16 @@ name: 15-compact
     optional: true
 - takeScreenshot: 15-${VARIANT}-3-thread
 - openLink: "tiebalite://forum/iphone"
-- tapOn:
-    text: "Open"
-    optional: true
+# 机器慢的时候，确认框可能十几秒后才弹出来（run 51692097575）：没进到吧页就再点一次。
+- repeat:
+    times: 5
+    while:
+      notVisible:
+        id: "forum-board-0"
+    commands:
+      - tapOn:
+          text: "Open"
+          optional: true
 - extendedWaitUntil:
     visible:
       id: "forum-board-0"

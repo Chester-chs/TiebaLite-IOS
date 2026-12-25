@@ -71,10 +71,22 @@ final class TiebaThreadLikeSubmitter {
     TiebaThreadLedger.shared.value(for: Self.key(threadId), since: mark)
   }
 
-  /// 本次运行里赞过这一帖。搜索、用户主页的接口不说自己赞没赞过，靠它点亮红心；
-  /// 只改红心不加赞数，服务端给的总数里多半已经有这一个了。
-  func isKnownLiked(threadId: String) -> Bool {
-    liked(threadId: threadId, since: 0) == true
+  /// 旧缓存里的列表：本次运行里点过的都以本机为准。
+  static func correctingCached(_ items: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
+    items.map { item in
+      var item = item
+      let ledgerKey = Self.key(item.resolvedThreadTarget().threadId)
+      if let liked = TiebaThreadLedger.shared.value(for: ledgerKey, since: 0) {
+        item.setLiked(liked)
+      }
+      return item
+    }
+  }
+
+  /// 本次运行里这一帖赞没赞过，nil = 没点过，不知道。搜索、用户主页的接口不说自己赞没赞过，
+  /// 靠它点亮红心；只改红心不加赞数，服务端给的总数里多半已经有这一个了。
+  func knownLike(threadId: String) -> Bool? {
+    liked(threadId: threadId, since: 0)
   }
 
   private static func key(_ threadId: String) -> TiebaThreadLedger.Key {

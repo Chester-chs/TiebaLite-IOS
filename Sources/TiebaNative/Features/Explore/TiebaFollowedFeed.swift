@@ -115,8 +115,11 @@ enum TiebaFollowedFeed {
       let feed = try? await TiebaForumFeedAPI.page(
         forumName: forum.forumName, page: page, sortType: 0, isGood: false, classifyId: nil)
     else { return nil }
+    // 首次进吧和断网时给的是旧缓存。混进首页后就分不出新旧了，先按本机点过的赞补正。
+    var threads = feed.threads
+    if feed.isFromCache { threads = await TiebaThreadLikeSubmitter.correctingCached(threads) }
     let candidates = TiebaFeedFilter.visible(
-      feed.threads.filter { !$0.isTop }, filterAds: filterAds, applyQualityThresholds: false)
+      threads.filter { !$0.isTop }, filterAds: filterAds, applyQualityThresholds: false)
     return candidates
       .sorted { score($0) > score($1) }
       .prefix(threadsPerForum)

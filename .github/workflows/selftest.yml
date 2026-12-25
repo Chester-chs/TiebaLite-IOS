@@ -239,10 +239,18 @@ jobs:
       - name: Run Maestro flows
         id: maestro
         continue-on-error: true
-        timeout-minutes: 50
+        timeout-minutes: 60
         working-directory: harness
         run: |
           mkdir -p "$OUT_DIR"
+          # 模拟器刚开机时负载能到几百，界面查询一次要一两分钟，第一个流程会白白超时
+          # （run 51692097575：首页早就显示了，还是没等到「推荐」）。最多等 8 分钟。
+          for _ in $(seq 1 32); do
+            load="$(sysctl -n vm.loadavg | awk '{print int($2)}')"
+            echo "load=$load"
+            [ "$load" -ge 8 ] || break
+            sleep 15
+          done
           maestro --version
           maestro --device "$SIM_UDID" test .maestro \
             --format junit --output "$OUT_DIR/report.xml" \
@@ -340,8 +348,9 @@ jobs:
           done
           xcrun simctl install "$udid" "$APP_PATH"
           # 新模拟器开机后还要在后台忙几分钟，这时开跑，测试驱动可能等不到系统的辅助功能服务
-          # （run 51648612635 的大字号那遍就没启动起来）。等机器闲下来再开始，最多等 5 分钟。
-          for _ in $(seq 1 20); do
+          # （run 51648612635 的大字号那遍就没启动起来）。等机器闲下来再开始，最多等 8 分钟：
+          # 5 分钟不够，run 51692097575 等满了负载还有 23。
+          for _ in $(seq 1 32); do
             load="$(sysctl -n vm.loadavg | awk '{print int($2)}')"
             echo "load=$load"
             [ "$load" -ge 8 ] || break

@@ -44,9 +44,16 @@ name: 12-switch-and-favorites
           id: "hot-category-1"
       - takeScreenshot: 12-3-hot-all
 - openLink: "tiebalite://forum/iphone"
-- tapOn:
-    text: "Open"
-    optional: true
+# 机器慢的时候，确认框可能十几秒后才弹出来：没进到吧页就再点一次。
+- repeat:
+    times: 5
+    while:
+      notVisible:
+        id: "forum-board-0"
+    commands:
+      - tapOn:
+          text: "Open"
+          optional: true
 - extendedWaitUntil:
     visible:
       id: "forum-board-0"

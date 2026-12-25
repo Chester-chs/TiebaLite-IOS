@@ -226,15 +226,38 @@ enum TiebaFollowedForums {
         message: (response["error_msg"] as? String) ?? "取消关注失败"
       )
     }
+    var forum = TiebaForumInfo()
+    forum.forumId = forumId
+    setFollowed(false, forum: forum, generation: generation)
+  }
+
+  /// 服务端已经关注或取消了一个吧：名单跟着改，否则关注列表当天都还是旧的。
+  /// `generation` 在发请求前取，途中换了账号就不动新账号的名单。
+  static func setFollowed(_ followed: Bool, forum: TiebaForumInfo, generation: UInt) {
+    guard !forum.forumId.isEmpty else { return }
     lock.withLock {
-      guard generation == cacheGeneration, let current = memory else { return }
-      // 内存里可能还是昨天的列表，而写盘一律记成今天的：先摘掉旧勾号，否则昨天签过的吧
+      guard generation == cacheGeneration else { return }
+      // 直接进吧时名单还没读进内存，改磁盘里的那份。
+      let current: CacheEntry
+      if let memory {
+        current = memory
+      } else if let disk = readDiskCache(), disk.expiresAt > Date() {
+        current = CacheEntry(
+          expiresAt: Date().addingTimeInterval(memoryTTL), forums: disk.forums, day: disk.day)
+      } else {
+        return
+      }
+      // 可能还是昨天的列表，而写盘一律记成今天的：先摘掉旧勾号，否则昨天签过的吧
       // 今天全算已签，一键签到和自动签到都会跳过它们。
       let today = dayKey()
-      let forums = current.day == today ? current.forums : withoutSigns(current.forums)
-      let filtered = forums.filter { $0.forumId != forumId }
-      memory = CacheEntry(expiresAt: current.expiresAt, forums: filtered, day: today)
-      writeDiskCache(filtered, day: today)
+      var forums = current.day == today ? current.forums : withoutSigns(current.forums)
+      if !followed {
+        forums.removeAll { $0.forumId == forum.forumId }
+      } else if !forums.contains(where: { $0.forumId == forum.forumId }) {
+        forums.append(forum)
+      }
+      memory = CacheEntry(expiresAt: current.expiresAt, forums: forums, day: today)
+      writeDiskCache(forums, day: today)
     }
   }
 

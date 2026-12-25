@@ -211,7 +211,14 @@ extension TiebaSearchViewController {
   func applyLike(id: String, liked: Bool) {
     var changed = false
     for index in threadHits.indices where threadHits[index].id == id {
-      if threadHits[index].item.setLiked(liked) { changed = true }
+      if threadHits[index].item.setLiked(liked) {
+        changed = true
+      } else if !liked, !threadHits[index].isLikeKnown {
+        // 以前赞过、刚在别处取消：接口给的赞数里还算着自己那一个。
+        threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum - 1)
+        changed = true
+      }
+      threadHits[index].isLikeKnown = true
     }
     if changed, activeTab == .thread { publish(fresh: false) }
   }
@@ -232,6 +239,7 @@ extension TiebaSearchViewController {
 
   /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
   func clearLikes() {
+    for index in threadHits.indices { threadHits[index].isLikeKnown = false }
     guard threadHits.contains(where: { $0.item.hasAgree }) else { return }
     for index in threadHits.indices { threadHits[index].item.hasAgree = false }
     if activeTab == .thread { publish(fresh: false) }
