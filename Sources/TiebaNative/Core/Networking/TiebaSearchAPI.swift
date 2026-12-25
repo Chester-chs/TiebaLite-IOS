@@ -11,6 +11,8 @@ enum TiebaSearchAPI {
     var item: TiebaTypedFeedItem = TiebaTypedFeedItem()
     /// 知不知道自己赞没赞过这一帖。接口不给，要等本机点过才知道。
     var isLikeKnown = false
+    /// 点亮红心时给赞数加过 1，而接口给的数里可能已经有自己那一个。
+    var mayCountLikeTwice = false
   }
 
   struct ForumHit: Sendable {

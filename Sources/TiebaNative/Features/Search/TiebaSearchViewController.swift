@@ -72,7 +72,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   private var preferenceObservation: TiebaPreferenceObservation?
   var history: [TiebaSearchHistory.Item] = []
   var expandedIds: Set<String> = []
-  let likeSubmitter = TiebaThreadLikeSubmitter()
+  let likeSubmitter = TiebaThreadLikeSubmitter(knowsLikes: false)
   var keyword = ""
   /// 深链带进来的初始关键词（只消费一次，见 viewDidAppear）。
   private var initialKeyword: String
@@ -131,6 +131,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     likeSubmitter.onLikeChange = { [weak self] threadId, liked in
       self?.applyLike(id: threadId, liked: liked)
     }
+    likeSubmitter.onAlreadyLiked = { [weak self] threadId in self?.removeCountedLike(id: threadId) }
     // 缺页自愈：页记录/度量被别的屏的整页 LRU 挤掉时用同一页键重推（结果仍在
     // threadHits/forumHits/… 里）。不重推的后果是行取不到内容 → 列表静默留白。
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }

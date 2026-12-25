@@ -79,8 +79,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 整页回复都被屏蔽时连着自动翻了几页（见 landBlockedPage）。
   var autoFilledPages = 0
   static let maxAutoFilledPages = 3
-  /// 有一页全被屏蔽，量完时又在跳页或换档：先不处理，那次没成功再补上。
+  /// 手上这批回复还没全部处理完（头几楼被屏蔽、后面的没量；或者量完全被屏蔽时又在跳页、
+  /// 换档）：那次没成功的话要补上。
   var owesBlockedLanding = false
+  /// `posts` 每换一批或接上一页加一。
+  var postsRevision = 0
   /// 换了只看楼主 / 排序：落地后如果回复开头已经滚过去了，就回到那里。
   var scrollsToReplies = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。

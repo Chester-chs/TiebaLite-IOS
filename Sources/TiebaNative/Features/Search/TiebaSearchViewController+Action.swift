@@ -197,21 +197,19 @@ extension TiebaSearchViewController {
     likeSubmitter.submit(
       threadId: id,
       knownFirstPostId: current.item.firstPostId,
-      liked: next,
-      knowsPrior: false,
-      finish: { [weak self] outcome in
-        guard let self else { return }
-        applyLike(id: id, liked: outcome.liked)
-        outcome.announce(on: self, in: view)
-      },
-      alreadyLiked: { [weak self] in self?.removeCountedLike(id: id) }
-    )
+      liked: next
+    ) { [weak self] outcome in
+      guard let self else { return }
+      applyLike(id: id, liked: outcome.liked)
+      outcome.announce(on: self, in: view)
+    }
   }
 
   func applyLike(id: String, liked: Bool) {
     var changed = false
     for index in threadHits.indices where threadHits[index].id == id {
       if threadHits[index].item.setLiked(liked) {
+        if liked, !threadHits[index].isLikeKnown { threadHits[index].mayCountLikeTwice = true }
         changed = true
       } else if !liked, !threadHits[index].isLikeKnown {
         // 以前赞过、刚在别处取消：接口给的赞数里还算着自己那一个。
@@ -224,10 +222,12 @@ extension TiebaSearchViewController {
   }
 
   /// 搜索接口不说自己赞没赞过，结果一律按没赞显示。服务端回「点过赞」时，接口给的赞数里
-  /// 已经有自己这一个，点击时加的 1 要减回去。
-  private func removeCountedLike(id: String) {
+  /// 已经有自己这一个，点亮红心时加的 1 要减回去。没加过的（比如刚重新搜的）不动。
+  func removeCountedLike(id: String) {
     var changed = false
-    for index in threadHits.indices where threadHits[index].id == id {
+    for index in threadHits.indices
+    where threadHits[index].id == id && threadHits[index].mayCountLikeTwice {
+      threadHits[index].mayCountLikeTwice = false
       let item = threadHits[index].item
       let count = max(item.hasAgree ? 1 : 0, item.zanNum - 1)
       guard count != item.zanNum else { continue }
@@ -239,7 +239,10 @@ extension TiebaSearchViewController {
 
   /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
   func clearLikes() {
-    for index in threadHits.indices { threadHits[index].isLikeKnown = false }
+    for index in threadHits.indices {
+      threadHits[index].isLikeKnown = false
+      threadHits[index].mayCountLikeTwice = false
+    }
     guard threadHits.contains(where: { $0.item.hasAgree }) else { return }
     for index in threadHits.indices { threadHits[index].item.hasAgree = false }
     if activeTab == .thread { publish(fresh: false) }

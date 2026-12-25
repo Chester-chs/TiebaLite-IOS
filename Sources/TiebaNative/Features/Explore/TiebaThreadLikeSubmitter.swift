@@ -30,10 +30,15 @@ final class TiebaThreadLikeSubmitter {
   /// 同一帖的赞变了，包括在帖子页或别的列表里点的。页面按帖子 id 找到卡片改过来，
   /// 本来就是这个状态的不要动，否则计数会重复加减。
   var onLikeChange: (@MainActor (_ threadId: String, _ liked: Bool) -> Void)?
+  /// 服务端说这一帖早就赞过了。点亮红心时加了 1 的列表，靠它把赞数改正。
+  var onAlreadyLiked: (@MainActor (_ threadId: String) -> Void)?
+  /// 列表的接口给不给自己赞没赞过。搜索、用户主页不给，传 false。
+  let knowsLikes: Bool
   private var accountUid = TiebaSession.activeUid
   private var sessionObservation: TiebaPreferenceObservation?
 
-  init() {
+  init(knowsLikes: Bool = true) {
+    self.knowsLikes = knowsLikes
     TiebaThreadLedger.shared.register(self)
     let token = NotificationCenter.default.addObserver(
       forName: TiebaSession.didChangeNotification, object: nil, queue: .main
@@ -68,7 +73,8 @@ final class TiebaThreadLikeSubmitter {
 
   /// 该以本机为准时的点赞态，nil = 以服务端为准。
   private func liked(threadId: String, since mark: Int) -> Bool? {
-    TiebaThreadLedger.shared.value(for: Self.key(threadId), since: mark)
+    TiebaThreadLedger.shared.value(
+      for: Self.key(threadId), since: mark, includesGuess: !knowsLikes)
   }
 
   /// 旧缓存里的列表：本次运行里点过的都以本机为准。
@@ -103,35 +109,22 @@ final class TiebaThreadLikeSubmitter {
 
   /// - Parameters:
   ///   - knownFirstPostId: 列表接口给的首楼 id；不可信时传空串，这里会按需拉一次帖子首页。
-  ///   - knowsPrior: 接口给了自己赞没赞过。没给的（搜索、用户主页）传 false。
   ///   - finish: 只在"用户没有再改主意、账号也没换"时回调一次；连点抵消掉的不回调。
-  ///   - alreadyLiked: 服务端说这帖早就赞过了。赞完马上又取消时 finish 只报取消的结果，
-  ///     所以单独通知；接口不给点赞态的列表（搜索）靠它改正计数。
   func submit(
     threadId: String,
     knownFirstPostId: String,
     liked: Bool,
-    knowsPrior: Bool = true,
-    finish: @escaping @MainActor (Outcome) -> Void,
-    alreadyLiked: (@MainActor () -> Void)? = nil
+    finish: @escaping @MainActor (Outcome) -> Void
   ) {
     let key = Self.key(threadId)
     let answer = Answer()
     TiebaThreadLedger.shared.set(
-      liked, for: key, knowsPrior: knowsPrior,
+      liked, for: key, knowsPrior: knowsLikes,
       send: { wanted in
-        do {
-          try await TiebaThreadLedger.shared.sendThreadLike(
-            wanted, for: key, knownFirstPostId: knownFirstPostId)
-        } catch {
-          if wanted, TiebaThreadActionAPI.isAlreadyAgreed(error),
-             TiebaSession.activeUid == key.uid {
-            answer.wasAlreadyLiked = true
-            alreadyLiked?()
-          }
-          throw error
-        }
+        try await TiebaThreadLedger.shared.sendThreadLike(
+          wanted, for: key, knownFirstPostId: knownFirstPostId)
       },
+      alreadyDone: { answer.wasAlreadyLiked = true },
       finish: { confirmed, failure in
         if let failure {
           finish(.failed(

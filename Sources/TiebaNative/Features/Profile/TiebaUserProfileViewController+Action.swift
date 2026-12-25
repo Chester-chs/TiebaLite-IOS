@@ -294,8 +294,7 @@ extension TiebaUserProfileViewController {
       threadId: id,
       // 回复 tab 里这个字段是回复自己的楼层 id，拿它点赞会点到别的楼：传空串去现查首楼。
       knownFirstPostId: activeTab == "threads" ? current.firstPostId : "",
-      liked: next,
-      knowsPrior: false
+      liked: next
     ) { [weak self] outcome in
       guard let self else { return }
       applyLike(threadId: id, liked: outcome.liked)

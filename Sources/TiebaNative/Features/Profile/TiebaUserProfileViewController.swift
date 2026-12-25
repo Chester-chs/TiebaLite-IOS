@@ -44,7 +44,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
   var expandedKeys: Set<String> = []
-  let likeSubmitter = TiebaThreadLikeSubmitter()
+  let likeSubmitter = TiebaThreadLikeSubmitter(knowsLikes: false)
   /// 排版偏好的观察句柄（持有即订阅、释放即注销）与上次发布时的签名。
   private var preferenceObservation: TiebaPreferenceObservation?
   var lastRowSignature = ""

@@ -75,6 +75,7 @@ final class TiebaThreadLedger {
   private struct Request {
     let version: Int
     let send: @MainActor (Bool) async throws -> Void
+    let alreadyDone: (@MainActor () -> Void)?
     let finish: @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
   }
 
@@ -129,8 +130,9 @@ final class TiebaThreadLedger {
   }
 
   /// 以本机为准时该显示的状态。mark = 发出页面请求那一刻的 revision；nil = 以服务端为准。
-  func value(for key: Key, since mark: Int) -> Bool? {
-    guard let record = records[key], !record.isGuess,
+  /// `includesGuess` 只给接口不说自己赞没赞过的列表用：它们之间，还没有结果的赞也要一致。
+  func value(for key: Key, since mark: Int, includesGuess: Bool = false) -> Bool? {
+    guard let record = records[key], includesGuess || !record.isGuess,
           isSubmitting(key) || record.changedAt > mark
     else { return nil }
     return record.shown
@@ -138,7 +140,8 @@ final class TiebaThreadLedger {
 
   /// 用户点了一下，把状态翻成 `shown`：先改显示，再提交。
   /// `knowsPrior` = 点之前显示的状态是服务端给的。搜索、用户主页的接口不说自己赞没赞过，一律
-  /// 按没赞显示，不能当真：等有了结果才通知别处，没提交成功也只退回点的那一页。
+  /// 按没赞显示，不能当真：有结果之前只通知同类的列表，没提交成功也只退回它们。
+  /// `alreadyDone` 在服务端说「已经点过赞」时回调。
   /// `finish` 只在最后一次点击有了结果时回调一次；途中换了账号，或者失败的那次已经被后一次
   /// 点击取代，都不回调。
   func set(
@@ -146,32 +149,37 @@ final class TiebaThreadLedger {
     for key: Key,
     knowsPrior: Bool = true,
     send: @escaping @MainActor (Bool) async throws -> Void,
+    alreadyDone: (@MainActor () -> Void)? = nil,
     finish: @escaping @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
   ) {
     let isRunning = isSubmitting(key)
     let version = advance()
     var record = Record(
       shown: shown, confirmed: !shown, isGuess: !knowsPrior, changedAt: version)
-    // 没有请求在途时，服务端给的翻转前状态就是最新的；否则沿用账本里确认过的那个。
-    if let previous = records[key], !previous.isGuess, isRunning || !knowsPrior {
+    // 没有请求在途时，服务端给的翻转前状态就是最新的；否则沿用账本里的那个。反推来的也要沿用：
+    // 连点两下，第二下之前显示的是第一下改的，拿它当原状，两次都失败会停在已赞。
+    if let previous = records[key], !knowsPrior || (isRunning && !previous.isGuess) {
       record.confirmed = previous.confirmed
-      record.isGuess = false
+      record.isGuess = previous.isGuess
     }
     records[key] = record
-    requests[key] = Request(version: version, send: send, finish: finish)
-    if !record.isGuess { notify(key, value: shown) }
+    requests[key] = Request(version: version, send: send, alreadyDone: alreadyDone, finish: finish)
+    notify(key, value: shown, isGuess: record.isGuess)
     guard !isRunning else { return }
-    Task { await submit(key) }
+    let epoch = accountEpoch
+    Task { await submit(key, epoch: epoch) }
   }
 
   /// 提交整帖的赞。服务端只认首楼 id：`knownFirstPostId` 不可信就现查一次，查不到算失败，
   /// 不能拿帖子 id 或别的楼层顶替。
   func sendThreadLike(_ wanted: Bool, for key: Key, knownFirstPostId: String) async throws {
+    let epoch = accountEpoch
     guard let postId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
       threadId: key.threadId, known: knownFirstPostId)
     else { throw NoFirstPostError() }
     // 查首楼期间又点了一次，已经不要这个状态了：不发，由 submit 按最后一次点击决定。
-    guard records[key]?.shown == wanted else { throw CancellationError() }
+    // 换过账号也不发：换回来之后账本里的这一条是新点的，它有自己的请求。
+    guard epoch == accountEpoch, records[key]?.shown == wanted else { throw CancellationError() }
     try await TiebaThreadActionAPI.setAgree(
       threadId: key.threadId, postId: postId, agree: wanted, uid: key.uid)
   }
@@ -185,15 +193,15 @@ final class TiebaThreadLedger {
       : "点赞失败，请稍后重试"
   }
 
-  private func submit(_ key: Key) async {
-    let epoch = accountEpoch
-    while let request = requests[key], let wanted = records[key]?.shown {
+  private func submit(_ key: Key, epoch: Int) async {
+    while epoch == accountEpoch, let request = requests[key], let wanted = records[key]?.shown {
       var failure: (any Error)?
+      var isAlreadyDone = false
       do {
         try await request.send(wanted)
       } catch {
         // 服务端说「已经点过赞」：要的状态早就达成了，算成功。
-        let isAlreadyDone = wanted && key.item != .collect
+        isAlreadyDone = wanted && key.item != .collect
           && TiebaThreadActionAPI.isAlreadyAgreed(error)
         failure = isAlreadyDone ? nil : error
       }
@@ -212,6 +220,12 @@ final class TiebaThreadLedger {
         record.changedAt = advance()
         records[key] = record
       }
+      if isAlreadyDone {
+        request.alreadyDone?()
+        if key.item == .threadLike {
+          for list in lists.allObjects { list.onAlreadyLiked?(key.threadId) }
+        }
+      }
       let isSuperseded = latest.version != request.version
       // 等结果时又点过：和服务端对不上就补发。上一次可能已经生效时，也要再发一遍才算数。
       if isSuperseded,
@@ -222,23 +236,24 @@ final class TiebaThreadLedger {
       }
       record.shown = record.confirmed
       requests[key] = nil
-      if record.isGuess {
-        records[key] = nil
-      } else {
-        records[key] = record
-        notify(key, value: record.shown)
-      }
+      records[key] = record.isGuess ? nil : record
+      notify(key, value: record.shown, isGuess: record.isGuess)
       if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
       return
     }
   }
 
-  private func notify(_ key: Key, value: Bool) {
-    for page in pages.allObjects
-    where page.accountUid == key.uid && page.ledgerThreadId == key.threadId {
-      page.showLedgerValue(value, for: key.item)
+  /// 反推来的状态只告诉同样不知道的列表：别处显示的是服务端给的，不能被它改掉。
+  private func notify(_ key: Key, value: Bool, isGuess: Bool) {
+    if !isGuess {
+      for page in pages.allObjects
+      where page.accountUid == key.uid && page.ledgerThreadId == key.threadId {
+        page.showLedgerValue(value, for: key.item)
+      }
     }
     guard key.item == .threadLike, key.uid == TiebaSession.activeUid else { return }
-    for list in lists.allObjects { list.onLikeChange?(key.threadId, value) }
+    for list in lists.allObjects where !isGuess || !list.knowsLikes {
+      list.onLikeChange?(key.threadId, value)
+    }
   }
 }

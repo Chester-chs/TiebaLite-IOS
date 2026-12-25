@@ -106,6 +106,7 @@ extension TiebaThreadViewController {
     guard generation == loadGeneration else { return }
     var page = response
     var trimmed = false
+    postsRevision += 1
     restoreLocalState(in: &page, since: editsBefore)
     if replacing {
       listFetchedAt = page.fetchedAt
@@ -304,6 +305,7 @@ extension TiebaThreadViewController {
     let mainContext = MainRowContext(title: threadTitle, toolbar: toolbarFingerprint)
     let editsBefore = editRevision
     let epoch = accountEpoch
+    let revision = postsRevision
     let prepare: @Sendable (String, CGFloat) -> PreparedThreadPage = { key, width in
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
@@ -361,9 +363,15 @@ extension TiebaThreadViewController {
       guard let self, self.accountEpoch == epoch else { return }
       // 量完发现全被屏蔽，但用户又在跳页或换档了：屏上还是更早那一页，先别动它。
       if prepared.models.isEmpty, generation != self.loadGeneration {
-        self.owesBlockedLanding = true
+        if self.isLoading {
+          self.owesBlockedLanding = true
+        } else if revision == self.postsRevision {
+          // 那次已经失败了，不会再有人来补：手上还是这批回复，按现在的代次再走一遍。
+          self.publish(fresh: false)
+        }
         return
       }
+      self.owesBlockedLanding = false
       var page = prepared
       // 测量期间点的赞、投的票只改了数据源：先补上再上屏，不然红心会灭一下又亮。
       if self.editRevision != editsBefore {
@@ -422,6 +430,7 @@ extension TiebaThreadViewController {
     restoresReadingPosition = false
     // 只是首屏头几楼没有，后面的楼层还没测。
     if let stagedHeadKey {
+      owesBlockedLanding = true
       scheduleFirstScreenTailAppend(headKey: stagedHeadKey, generation: generation)
       return
     }
