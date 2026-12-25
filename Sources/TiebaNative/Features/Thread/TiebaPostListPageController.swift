@@ -315,18 +315,21 @@ class TiebaPostListPageController: UIViewController {
   }
 
   /// 点赞 / 取消。objType：3 = 整帖（postId 是首楼 id，没把握就传空串），1 = 楼层，2 = 楼中楼的回复。
-  func submitLike(_ liked: Bool, item: TiebaThreadLedger.Item, postId: String, objType: Int) {
+  func submitLike(
+    _ liked: Bool, item: TiebaThreadLedger.Item, postId: String, objType: Int, total: Double? = nil
+  ) {
     let key = ledgerKey(item)
+    let owner = TiebaInteractionAccount.current
     TiebaThreadLedger.shared.set(
       liked,
-      for: key,
+      for: key, total: total,
       send: { liked in
         guard item != .threadLike else {
           try await TiebaThreadLedger.shared.sendThreadLike(liked, for: key, knownFirstPostId: postId)
           return
         }
         try await TiebaThreadActionAPI.setAgree(
-          threadId: key.threadId, postId: postId, agree: liked, objType: objType, uid: key.uid)
+          threadId: key.threadId, postId: postId, agree: liked, objType: objType, owner: owner)
       },
       finish: { [weak self] liked, failure in
         if let failure {

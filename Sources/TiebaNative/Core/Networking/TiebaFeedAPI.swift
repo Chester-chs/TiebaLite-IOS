@@ -9,8 +9,8 @@ enum TiebaFeedAPI {
   struct FeedPage: Sendable {
     var items: [TiebaTypedFeedItem] = []
     var hasMore = false
-    /// 其中取自旧缓存的条目 id：点赞态可能是老的，见 TiebaThreadLikeSubmitter.reconcile。
-    var cachedIds: Set<String> = []
+    /// 取自旧缓存的条目 id 及来源时间，见 TiebaThreadLikeSubmitter.reconcile。
+    var cachedAtById: [String: Int64] = [:]
   }
 
   struct UserLikePage: Sendable {
@@ -163,7 +163,9 @@ enum TiebaFeedAPI {
 
   // MARK: - 不感兴趣
 
-  static func submitDislike(threadId: String, dislikeIds: String, forumId: String) async throws {
+  static func submitDislike(
+    threadId: String, dislikeIds: String, forumId: String, owner: TiebaInteractionAccount
+  ) async throws {
     let payload: [String: Any] = [
       "tid": threadId,
       "dislike_ids": dislikeIds,
@@ -173,10 +175,10 @@ enum TiebaFeedAPI {
     ]
     guard let jsonData = try? JSONSerialization.data(withJSONObject: [payload]),
       let json = String(data: jsonData, encoding: .utf8)
-    else { return }
+    else { throw TiebaForumAPIError.invalidResponse }
     _ = try await TiebaSocialAPI.signedPost(
       path: "/c/c/excellent/submitDislike",
-      fields: ["dislike": json, "dislike_from": "homepage"]
+      fields: ["dislike": json, "dislike_from": "homepage"], owner: owner
     )
   }
 
@@ -193,9 +195,12 @@ enum TiebaFeedAPI {
   /// 快照条数上限（沿用旧取值）：序列化体积 ~40KB，避免 KV 常驻膨胀。
   private static let snapshotMaxItems = 25
 
-  private struct TypedSnapshot: Codable, Sendable {
+  struct TypedSnapshot: Codable, Sendable {
     let ts: Double
     let items: [TiebaTypedFeedItem]
+    // 写盘时间不能代表请求开始时间。可选字段兼容旧版快照。
+    var requestedAt: Int64?
+    var cachedAtById: [String: Int64]?
   }
 
   private static func snapshotKey(segment: String, uid: String) -> String {
@@ -203,14 +208,14 @@ enum TiebaFeedAPI {
   }
 
   /// 读强类型 Codable 快照（按分段 + 账号）：零 JSONSerialization / 零 [String: Any]。
-  static func cachedSnapshot(segment: String) -> [TiebaTypedFeedItem] {
+  static func cachedSnapshot(segment: String) -> TypedSnapshot? {
     let key = snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid)
     guard let raw = TiebaKvStore.shared.get(key: key),
       let data = raw.data(using: .utf8),
       let snapshot = try? JSONDecoder().decode(TypedSnapshot.self, from: data),
       snapshot.ts > 0,
       TiebaMonotonicTime.now * 1000 - snapshot.ts <= snapshotMaxAge * 1000
-    else { return [] }
+    else { return nil }
     let visible = snapshot.items.filter { !$0.id.isEmpty }
     let imageURLs = firstImageURLs(in: visible, limit: 6)
     if !imageURLs.isEmpty {
@@ -218,11 +223,14 @@ enum TiebaFeedAPI {
         TiebaNuke.prefetchFirstImageData(urls: imageURLs)
       }
     }
-    return visible
+    return TypedSnapshot(
+      ts: snapshot.ts, items: visible, requestedAt: snapshot.requestedAt, cachedAtById: snapshot.cachedAtById)
   }
 
   /// 写强类型 Codable 快照：切片、编码、首图预取与写盘全在后台 utility 队列完成（主线程 0ms）。
-  static func saveSnapshot(_ items: [TiebaTypedFeedItem], segment: String) {
+  static func saveSnapshot(
+    _ items: [TiebaTypedFeedItem], segment: String, requestedAt: Int64, cachedAtById: [String: Int64]
+  ) {
     guard !items.isEmpty else { return }
     let slice = Array(items.prefix(snapshotMaxItems))
     let nowMs = TiebaMonotonicTime.now * 1000
@@ -230,7 +238,10 @@ enum TiebaFeedAPI {
     let legacyKey = snapshotKey
     let cacheScope = TiebaPageCache.scope(kind: .feed, pageKey: segment)
     Task.detached(priority: .utility) {
-      let snapshot = TypedSnapshot(ts: nowMs, items: slice)
+      let ids = Set(slice.map(\.id))
+      let snapshot = TypedSnapshot(
+        ts: nowMs, items: slice, requestedAt: requestedAt,
+        cachedAtById: cachedAtById.filter { ids.contains($0.key) })
       guard let data = try? JSONEncoder().encode(snapshot),
         let text = String(data: data, encoding: .utf8)
       else { return }

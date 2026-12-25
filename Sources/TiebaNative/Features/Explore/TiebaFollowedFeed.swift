@@ -60,15 +60,22 @@ enum TiebaFollowedFeed {
     guard let perForum = await bestThreads(of: batch, forumPage: round + 1, filterAds: filterAds)
     else { throw TiebaFollowedFeedError.batchUnavailable }
     let items = unique(mix(interleave(perForum.map(\.items)), with: await recommended))
+    var cachedAtById: [String: Int64] = [:]
+    for group in perForum {
+      guard let time = group.cachedAt else { continue }
+      for item in group.items where cachedAtById[item.id] == nil {
+        cachedAtById[item.id] = time
+      }
+    }
     return TiebaFeedAPI.FeedPage(
       items: items, hasMore: pageIndex + 1 < batches * maxForumPages,
-      cachedIds: Set(perForum.filter(\.isFromCache).flatMap(\.items).map(\.id)))
+      cachedAtById: cachedAtById)
   }
 
   /// 一个吧里挑出来的几条。首次进吧和断网时，吧页接口给的是旧缓存。
   private struct ForumThreads: Sendable {
     var items: [TiebaTypedFeedItem] = []
-    var isFromCache = false
+    var cachedAt: Int64?
   }
 
   /// 关注的吧，按我在该吧的等级从高到低（常逛、等级高的吧先出）。
@@ -136,7 +143,7 @@ enum TiebaFollowedFeed {
         if item.forumAvatar.isEmpty { item.forumAvatar = forum.avatar }
         return item
       }
-    return ForumThreads(items: items, isFromCache: feed.isFromCache)
+    return ForumThreads(items: items, cachedAt: feed.cachedAt)
   }
 
   private static func score(_ item: TiebaTypedFeedItem) -> Double {

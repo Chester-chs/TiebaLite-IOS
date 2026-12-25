@@ -24,8 +24,7 @@ final class TiebaThreadLikeSubmitter {
     }
   }
 
-  /// 换了账号时回调。屏上的红心还是上一个账号的，再点就成了替新账号取消点赞，
-  /// 页面要在这里把它们按没赞重画；新账号自己赞过哪些，等下次刷新再取。
+  /// UID 变化后由页面丢弃旧数据并重新拉取。
   var onAccountChange: (@MainActor () -> Void)?
   /// 同一帖的赞变了，包括在帖子页或别的列表里点的。页面按帖子 id 找到卡片改过来，
   /// 本来就是这个状态的不要动，否则计数会重复加减。
@@ -51,11 +50,11 @@ final class TiebaThreadLikeSubmitter {
   }
 
   /// 登录会连发几次会话通知，资料回填也发同一条，uid 没变就不动。
-  /// 从没登录变成登录也不用动：没登录时屏上没有红心。
+  /// 游客登录同样换代，原来的列表没有本人赞态。
   private func accountMayHaveChanged() {
     let previous = accountUid
     accountUid = TiebaSession.activeUid
-    if !previous.isEmpty, previous != accountUid { onAccountChange?() }
+    if previous != accountUid { onAccountChange?() }
   }
 
   // MARK: - 拉列表
@@ -65,23 +64,30 @@ final class TiebaThreadLikeSubmitter {
 
   /// 请求发出之后才点的赞，回来的数据里还没有：补上，免得刚点亮的红心又灭了。
   /// `mark` 传 0 表示这份数据是旧缓存，本次运行里点过的都要补；只有一部分来自旧缓存时，
-  /// 把那些条目的 id 放进 `cachedIds`。
+  /// 在 `cachedAtById` 中分别保留每一条的来源时间。
   func reconcile(
-    _ items: inout [TiebaTypedFeedItem], since mark: Int, cachedIds: Set<String> = []
+    _ items: inout [TiebaTypedFeedItem], since mark: Int, cachedAtById: [String: Int64] = [:],
+    fetchedAt: Int64? = nil
   ) {
     for index in items.indices {
       let key = Self.key(items[index].resolvedThreadTarget().threadId)
-      let start = cachedIds.contains(items[index].id) ? 0 : mark
-      if let liked = TiebaThreadLedger.shared.value(for: key, since: start) {
+      let cached = cachedAtById[items[index].id]
+      if let liked = TiebaThreadLedger.shared.value(
+        for: key, since: cached == nil ? mark : 0, fetchedAt: cached ?? fetchedAt
+      ) {
         items[index].setLiked(liked)
       }
     }
   }
 
-  /// 本次运行里点过这一帖没有，nil = 没点过，不知道。搜索、用户主页的接口不说自己赞没赞过，
+  /// 本机是否知道赞态，nil = 不知道。搜索、用户主页的接口不说自己赞没赞过，
   /// 靠它点亮红心。`confirmed` 是服务端确认过的那一档，和 `shown` 不同就是还在等结果。
   func knownLike(threadId: String) -> (shown: Bool, confirmed: Bool)? {
     TiebaThreadLedger.shared.known(Self.key(threadId))
+  }
+
+  func overlappingLike(threadId: String, since mark: Int) -> TiebaInteractionRecord? {
+    TiebaThreadLedger.shared.overlappingLike(Self.key(threadId), since: mark)
   }
 
   private static func key(_ threadId: String) -> TiebaThreadLedger.Key {
@@ -103,12 +109,13 @@ final class TiebaThreadLikeSubmitter {
     threadId: String,
     knownFirstPostId: String,
     liked: Bool,
+    total: Double? = nil,
     finish: @escaping @MainActor (Outcome) -> Void
   ) {
     let key = Self.key(threadId)
     let answer = Answer()
     TiebaThreadLedger.shared.set(
-      liked, for: key, knowsPrior: knowsLikes,
+      liked, for: key, knowsPrior: knowsLikes, total: total,
       send: { wanted in
         try await TiebaThreadLedger.shared.sendThreadLike(
           wanted, for: key, knownFirstPostId: knownFirstPostId)

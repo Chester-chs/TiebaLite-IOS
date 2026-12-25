@@ -196,6 +196,23 @@ final class TiebaHotListCell: UICollectionViewCell {
     actionRow.setCustomSpacing(17, after: agreeLabel)
     actionRow.setCustomSpacing(8, after: flameIcon)
 
+    // 数字够放时保留自然宽度，剩余空间给 spacer。需要压缩时优先均分，
+    // 避免某一个长计数独自承担全部压缩、被挤到零宽。
+    for label in [replyLabel, agreeLabel, hotLabel] {
+      label.setContentHuggingPriority(.required, for: .horizontal)
+      label.adjustsFontSizeToFitWidth = true
+      label.minimumScaleFactor = 0.2
+      label.lineBreakMode = .byTruncatingMiddle
+    }
+    for balance in [
+      replyLabel.widthAnchor.constraint(equalTo: agreeLabel.widthAnchor),
+      agreeLabel.widthAnchor.constraint(equalTo: hotLabel.widthAnchor),
+      hotLabel.widthAnchor.constraint(equalTo: replyLabel.widthAnchor),
+    ] {
+      balance.priority = UILayoutPriority(749)
+      balance.isActive = true
+    }
+
     let body = UIStackView(arrangedSubviews: [titleLabel, metaRow, actionRow])
     body.axis = .vertical
     body.alignment = .fill

@@ -119,7 +119,8 @@ extension TiebaThreadViewController {
       thread = page.thread ?? thread
       if let info = page.thread {
         // 刚在本机点过的以账本为准，其余以服务端为准（从收藏页进来的见 favoritesHintUid）。
-        isCollected = TiebaThreadLedger.shared.value(for: ledgerKey(.collect), since: editsBefore)
+        isCollected = TiebaThreadLedger.shared.value(
+          for: ledgerKey(.collect), since: editsBefore, fetchedAt: page.fetchedAt)
           ?? (info.isCollected || favoritesHintUid == accountUid)
       }
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
@@ -212,7 +213,13 @@ extension TiebaThreadViewController {
       page.thread?.hasAgree = local.hasAgree
       page.thread?.zanNum = local.zanNum
     }
-    if let liked = ledger.value(for: ledgerKey(.threadLike), since: revision) {
+    if let info = page.thread, !isEdited(Self.threadAgreeKey, since: revision) {
+      ledger.observeLike(info.hasAgree, for: ledgerKey(.threadLike), since: revision, fetchedAt: page.fetchedAt)
+    }
+    // 进帖时可能消费的是事先预热的那一份；按这份数据的取回时间比较。
+    if let liked = ledger.value(
+      for: ledgerKey(.threadLike), since: revision, fetchedAt: page.fetchedAt
+    ) {
       page.thread?.setAgree(liked)
     }
   }

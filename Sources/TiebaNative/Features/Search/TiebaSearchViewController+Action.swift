@@ -123,25 +123,33 @@ extension TiebaSearchViewController {
   /// 不感兴趣：原因面板 → 上报 → 折叠退场（与动态流同一面板类/上报接口）。
   private func presentDislikeSheet(_ hit: TiebaSearchAPI.ThreadHit) {
     TiebaSceneHaptics.fire("sheet-present")
+    let owner = TiebaInteractionAccount.current
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(hit, ids: ids)
+      self?.submitDislike(hit, ids: ids, owner: owner)
     }
     present(sheet, animated: true)
   }
 
-  private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, ids: String) {
+  private func submitDislike(
+    _ hit: TiebaSearchAPI.ThreadHit, ids: String, owner: TiebaInteractionAccount
+  ) {
     guard !hit.id.isEmpty else { return }
     let forumId = hit.item.forumId
     Task { @MainActor in
+      guard owner.isCurrent else { return }
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: hit.id,
           dislikeIds: ids,
-          forumId: forumId
+          forumId: forumId, owner: owner
         )
+        guard owner.isCurrent else { return }
         TiebaSceneHaptics.fire("action-success")
         // 等面板和请求期间可能已经换词、翻页：按 id 找它现在在屏上的位置，不用当时的行号。
-        let remove: () -> Void = { [weak self] in self?.removeThreadHit(id: hit.id) }
+        let remove: () -> Void = { [weak self] in
+          guard owner.isCurrent else { return }
+          self?.removeThreadHit(id: hit.id)
+        }
         let displayedIndex = displayedRows.firstIndex { row in
           guard case .thread(let shown) = row else { return false }
           return shown.id == hit.id
@@ -153,6 +161,7 @@ extension TiebaSearchViewController {
         // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：下面卡片等新快照补位。
         list.collapseRowThen(atIndex: displayedIndex, remove: remove)
       } catch {
+        guard owner.isCurrent else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error, in: view)
       }
@@ -192,12 +201,11 @@ extension TiebaSearchViewController {
     }
     let next = !current.item.hasAgree
     TiebaSceneHaptics.fire("like")
-    applyLike(id: id, liked: next)
     // 搜索接口不给首楼 id，由提交器按需去帖子首页取。
     likeSubmitter.submit(
       threadId: id,
       knownFirstPostId: current.item.firstPostId,
-      liked: next
+      liked: next, total: current.item.zanNum
     ) { [weak self] outcome in
       // 红心和赞数已经由 onLikeChange、onLikeUnknown 改过。
       guard let self else { return }
@@ -206,17 +214,29 @@ extension TiebaSearchViewController {
   }
 
   func applyLike(id: String, liked: Bool) {
+    let check = likeSubmitter.overlappingLike(threadId: id, since: 0)?.needsCountCheck == true
+    let submitter = likeSubmitter
+    let settled = submitter.overlappingLike(threadId: id, since: submitter.mark) == nil
+    let known = submitter.knownLike(threadId: id)
     updateLikes(id: id) { hit in
-      // 头一回听说这一帖的赞：是刚变过来的，接口给的赞数还是变之前的。
-      if hit.countsOwnLike == nil { hit.countsOwnLike = !liked }
+      if settled, let pending = hit.pendingCount {
+        hit.pendingCount = nil
+        if submitter.overlappingLike(threadId: id, since: pending.mark) == nil, let known {
+          hit.reading = TiebaLikeReading(total: pending.total, includesMe: known.confirmed)
+          hit.needsCountCheck = false
+        }
+      }
+      if check { hit.needsCountCheck = true }
+      if !hit.needsCountCheck { hit.reading.firstChange(to: liked) }
       hit.showLike(liked)
     }
+    checkCountAfterSubmission(id: id)
   }
 
   /// 服务端回「点过赞」：接口给的赞数里早就有自己这一个。
   func noteAlreadyLiked(id: String) {
     updateLikes(id: id) { hit in
-      hit.countsOwnLike = true
+      hit.reading.includesMe = true
       hit.showLike(hit.item.hasAgree)
     }
   }
@@ -224,12 +244,18 @@ extension TiebaSearchViewController {
   /// 点赞没成功：退回接口给的样子，自己赞没赞过还是不知道。
   func forgetLike(id: String) {
     updateLikes(id: id) { hit in
-      hit.countsOwnLike = nil
+      if let pending = hit.pendingCount {
+        hit.reading = TiebaLikeReading(total: pending.total, includesMe: nil)
+        hit.pendingCount = nil
+      }
+      hit.reading.includesMe = nil
+      hit.needsCountCheck = false
       hit.showLike(false)
     }
   }
 
   private func updateLikes(id: String, _ change: (inout TiebaSearchAPI.ThreadHit) -> Void) {
+    prefetched?.update(id: id, change: change)
     var changed = false
     for index in threadHits.indices where threadHits[index].id == id {
       let before = threadHits[index].item
@@ -240,13 +266,30 @@ extension TiebaSearchViewController {
     if changed, activeTab == .thread { publish(fresh: false) }
   }
 
-  /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
-  func clearLikes() {
-    let hadLikes = threadHits.contains { $0.item.hasAgree }
-    for index in threadHits.indices {
-      threadHits[index].resetLike(shown: false, confirmed: nil)
+  /// 主页没有赞数，原态未知时直接取消也无法推断总数里是否已有这一个。
+  /// 待本帖空闲后单独取真实总数，绝不替换结果页或改变顺序。
+  func checkCountAfterSubmission(id: String) {
+    let mark = likeSubmitter.mark
+    let generation = threadGeneration
+    guard likeSubmitter.overlappingLike(threadId: id, since: mark) == nil else { return }
+    Task { @MainActor [weak self] in
+      guard let self, generation == threadGeneration,
+            threadHits.contains(where: { $0.id == id && $0.needsCountCheck })
+            || prefetched?.hits.contains(where: { $0.id == id && $0.needsCountCheck }) == true
+      else { return }
+      guard let result = try? await TiebaThreadAPI.page(
+        threadId: id, page: 1, postId: nil, seeLz: false, sort: .asc,
+        preferCache: false, cacheNotBefore: TiebaPageCache.nowMilliseconds()
+      ), let info = result.thread, info.id == id, generation == threadGeneration,
+         likeSubmitter.overlappingLike(threadId: id, since: mark) == nil,
+         likeSubmitter.knownLike(threadId: id)?.confirmed == info.hasAgree else { return }
+      updateLikes(id: id) { hit in
+        guard hit.needsCountCheck else { return }
+        hit.needsCountCheck = false
+        hit.reading = TiebaLikeReading(total: Double(info.zanNum), includesMe: info.hasAgree)
+        hit.showLike(info.hasAgree)
+      }
     }
-    if hadLikes, activeTab == .thread { publish(fresh: false) }
   }
 
   private func blockAuthor(_ hit: TiebaSearchAPI.ThreadHit) {

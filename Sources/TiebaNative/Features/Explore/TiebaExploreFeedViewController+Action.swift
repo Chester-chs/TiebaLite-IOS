@@ -153,7 +153,7 @@ extension TiebaExploreFeedViewController {
     TiebaSceneHaptics.fire("like")
     applyLike(threadId: threadId, liked: next)
     likeSubmitter.submit(
-      threadId: threadId, knownFirstPostId: current.firstPostId, liked: next
+      threadId: threadId, knownFirstPostId: current.firstPostId, liked: next, total: current.zanNum
     ) { [weak self] outcome in
       guard let self else { return }
       applyLike(threadId: threadId, liked: outcome.liked)
@@ -207,33 +207,37 @@ extension TiebaExploreFeedViewController {
     let forumId = item.forumId
     // 先在本机记住这个吧（TiebaQualityFilter）：推荐、关注动态、热榜刷新后都不再出现。
     // 服务端的「不感兴趣」只影响推荐算法，未登录或请求失败时本机屏蔽照样生效。
+    let owner = TiebaInteractionAccount.current
     let savedLocally = !name.isEmpty && TiebaQualityFilter.blockForum(name)
     Task { @MainActor in
+      guard owner.isCurrent, isCurrentAccount else { return }
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: threadId,
           dislikeIds: TiebaDislikeSheetViewController.forumReasonId,
-          forumId: forumId
+          forumId: forumId, owner: owner
         )
       } catch {
+        guard owner.isCurrent, isCurrentAccount else { return }
         guard savedLocally else {
           TiebaSceneHaptics.fire("action-fail")
           TiebaStatusPill.shared.show(message: "屏蔽失败，请稍后重试", style: .error)
           return
         }
       }
+      guard owner.isCurrent, isCurrentAccount else { return }
       TiebaSceneHaptics.fire("action-success")
       TiebaStatusPill.shared.show(
         message: name.isEmpty ? "已屏蔽这个吧" : "已屏蔽 \(name)吧",
         style: .success
       )
-      removeForumRows(name: name, threadId: threadId)
+      removeForumRows(name: name, threadId: threadId, owner: owner)
     }
   }
 
-  func removeForumRows(name: String, threadId: String) {
+  func removeForumRows(name: String, threadId: String, owner: TiebaInteractionAccount) {
     let remove: () -> Void = { [weak self] in
-      guard let self else { return }
+      guard let self, owner.isCurrent, isCurrentAccount else { return }
       self.items.removeAll { item in
         if !name.isEmpty, item.forumName == name { return true }
         return item.id == threadId
@@ -251,24 +255,28 @@ extension TiebaExploreFeedViewController {
 
   func presentDislikeSheet(_ item: TiebaTypedFeedItem) {
     TiebaSceneHaptics.fire("sheet-present")
+    let owner = TiebaInteractionAccount.current
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(item, ids: ids)
+      self?.submitDislike(item, ids: ids, owner: owner)
     }
     present(sheet, animated: true)
   }
 
-  func submitDislike(_ item: TiebaTypedFeedItem, ids: String) {
+  func submitDislike(_ item: TiebaTypedFeedItem, ids: String, owner: TiebaInteractionAccount) {
     let threadId = item.resolvedThreadTarget().threadId
     guard !threadId.isEmpty else { return }
     let forumId = item.forumId
     Task { @MainActor in
+      guard owner.isCurrent, isCurrentAccount else { return }
       do {
-        try await TiebaFeedAPI.submitDislike(threadId: threadId, dislikeIds: ids, forumId: forumId)
+        try await TiebaFeedAPI.submitDislike(
+          threadId: threadId, dislikeIds: ids, forumId: forumId, owner: owner)
+        guard owner.isCurrent, isCurrentAccount else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
         guard items.contains(where: { $0.id == threadId }) else { return }
         let remove: () -> Void = { [weak self] in
-          guard let self else { return }
+          guard let self, owner.isCurrent, isCurrentAccount else { return }
           self.items.removeAll { $0.id == threadId }
           self.publishAfterRemoval()
         }
@@ -278,6 +286,7 @@ extension TiebaExploreFeedViewController {
         }
         list.collapseRowThen(atIndex: index, remove: remove)
       } catch {
+        guard owner.isCurrent, isCurrentAccount else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }

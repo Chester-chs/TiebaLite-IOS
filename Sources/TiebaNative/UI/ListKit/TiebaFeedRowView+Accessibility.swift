@@ -32,7 +32,7 @@ extension TiebaFeedRowView {
     let plan = model.plan
     var elements: [UIAccessibilityElement] = []
     let metaText = accessibilityMetaText(for: model)
-    let metaFrame = unionFrame([plan.displayNameFrame, plan.metaFrame, plan.ipFrame])
+    let metaFrame = unionFrame([plan.displayNameFrame, plan.metaFrame])
     if let metaFrame, metaText.isEmpty == false,
       let element = makeStaticAccessibilityElement(label: metaText, frame: metaFrame)
     {
@@ -173,13 +173,14 @@ extension TiebaFeedRowView {
     plan: TiebaFeedRowLayoutPlan,
     to elements: inout [UIAccessibilityElement]
   ) {
-    guard model.showsActions else { return }
-    for index in TiebaFeedRowLayout.actionDisplayOrder {
-      guard plan.actionButtonFrames.indices.contains(index), actionItems.indices.contains(index),
-        !actionItems[index].isHidden else { continue }
+    guard model.showsActions, let actions = plan.actions else { return }
+    let clearance = traitCollection[TiebaFeedActionClearance.self]
+    for index in TiebaFeedActions.order {
+      guard actionItems.indices.contains(index), !actionItems[index].isHidden,
+        let frames = actions.frames(at: index, rightClearance: clearance) else { continue }
       guard let element = makeTapAccessibilityElement(
         label: actionAccessibilityLabel(index: index, model: model),
-        frame: plan.actionButtonFrames[index],
+        frame: frames.button,
         traits: .button,
         hint: nil
       ) else { continue }
@@ -209,7 +210,10 @@ extension TiebaFeedRowView {
     } else if let time = model.timeText, time.isEmpty == false {
       parts.append(time)
     }
-    if let ip = model.ipText, ip.isEmpty == false { parts.append(ip) }
+    // 普通行的元信息已包含属地。搜索行显示吧名，仍要单独补读属地。
+    if let ip = model.ipText, !ip.isEmpty, model.metaAttributed?.string.contains(ip) != true {
+      parts.append(ip)
+    }
     return parts.joined(separator: "，")
   }
 

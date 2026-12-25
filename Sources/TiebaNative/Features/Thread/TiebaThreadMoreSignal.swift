@@ -39,6 +39,11 @@ final class TiebaThreadMoreSignal {
   }
 }
 
+extension TiebaInteractionAccount {
+  @MainActor static var current: Self { TiebaThreadLedger.shared.account }
+  @MainActor var isCurrent: Bool { matches(Self.current, activeUid: TiebaSession.activeUid) }
+}
+
 /// 点赞、收藏账本。帖子页、楼中楼和各个帖子列表（经 TiebaThreadLikeSubmitter）共用。三条规则：
 /// 1. 一条 = 账号 + 帖子 + 对象，同时只有一个请求在途。连点只改「最后要的状态」，
 ///    请求回来再看要不要补发。
@@ -60,15 +65,35 @@ final class TiebaThreadLedger {
     let item: Item
   }
 
-  private struct Record {
-    /// 屏上该显示的状态。
-    var shown: Bool
-    /// 服务端最后确认过的状态。
-    var confirmed: Bool
-    /// confirmed 只是从界面反推的：点的那个列表，接口不说自己赞没赞过。
-    var isGuess: Bool
-    /// 最后一次点击或提交成功时的 revision。
-    var changedAt: Int
+  private typealias Record = TiebaInteractionRecord
+  private var saved: TiebaConfirmedInteractions?
+  private var savedKey: String { "@tiebalite:thread_actions_v1_" + account.uid }
+
+  private func cachedKey(_ key: Key) -> String? {
+    guard !key.uid.isEmpty, key.uid == account.uid, !key.threadId.isEmpty else { return nil }
+    switch key.item {
+    case .threadLike: return "like:" + key.threadId
+    case .collect: return "store:" + key.threadId
+    case .postLike: return nil
+    }
+  }
+
+  private func loadSaved() {
+    guard saved == nil else { return }
+    if let text = TiebaKvStore.shared.get(key: savedKey) {
+      saved = try? JSONDecoder().decode(TiebaConfirmedInteractions.self, from: Data(text.utf8))
+    }
+    if saved == nil { saved = TiebaConfirmedInteractions() }
+  }
+
+  private func saveConfirmed(_ value: Bool, for key: Key) {
+    guard let name = cachedKey(key) else { return }
+    loadSaved()
+    saved?.save(value, for: name, now: TiebaPageCache.nowMilliseconds())
+    // 小型、有上限的确认记录在主线程按确认顺序写完。快照异步落地不会覆盖它。
+    if let saved, let data = try? JSONEncoder().encode(saved) {
+      try? TiebaKvStore.shared.set(key: savedKey, value: String(decoding: data, as: UTF8.self))
+    }
   }
 
   /// 最后一次点击；有值 = 这一条正有请求在途。
@@ -82,14 +107,19 @@ final class TiebaThreadLedger {
   static let shared = TiebaThreadLedger()
 
   /// 本机改动的序号。页面自己记的投票、点踩也从这里取号，才能和账本比先后。
-  private(set) var revision = 0
+  private(set) var revision = 1  // 0 专供离线快照
   private var records: [Key: Record] = [:]
   private var requests: [Key: Request] = [:]
+  private struct FavoriteWaiter {
+    let wanted: Bool
+    let mark: Int
+    let continuation: CheckedContinuation<Void, any Error>
+  }
+  private var favoriteWaiters: [Key: [FavoriteWaiter]] = [:]
   private let pages = NSHashTable<TiebaPostListPageController>.weakObjects()
   private let lists = NSHashTable<TiebaThreadLikeSubmitter>.weakObjects()
-  private var accountUid = TiebaSession.activeUid
-  /// 换一次账号加一：换走又换回来，uid 虽然相同，之前在途的请求也不再算数。
-  private var accountEpoch = 0
+  private(set) var account = TiebaInteractionAccount(uid: TiebaSession.activeUid)
+  private var accountEpoch: Int { account.epoch }
   private var sessionObservation: TiebaPreferenceObservation?
 
   private init() {
@@ -101,13 +131,27 @@ final class TiebaThreadLedger {
     sessionObservation = TiebaPreferenceObservation(observer: token)
   }
 
-  /// 在途的几条没有结果了，去掉；已经确认过的留着，换回来时还能补正旧缓存。
+  /// 换回同一个账号也只能恢复确认记录，不能接着旧请求写。
   private func accountMayHaveChanged() {
-    guard accountUid != TiebaSession.activeUid else { return }
-    accountUid = TiebaSession.activeUid
-    accountEpoch += 1
-    for key in requests.keys { records[key] = nil }
+    guard account.update(uid: TiebaSession.activeUid) else { return }
+    clearState()
+  }
+
+  /// 全清可能没有会话通知，即使随后仍是同一 UID 也要强制换代。
+  func resetAfterDataClear() {
+    account.reset(uid: TiebaSession.activeUid)
+    clearState()
+  }
+
+  private func clearState() {
+    for pending in favoriteWaiters.values {
+      for waiter in pending { waiter.continuation.resume(throwing: TiebaAccountChangedError()) }
+    }
+    favoriteWaiters = [:]
+    saved = nil
+    records = [:]
     requests = [:]
+    TiebaSearchAPI.clearThreadPageCache()
   }
 
   /// 页面打开时登记一次，之后它这个帖子的变动都会送到 showLedgerValue。
@@ -130,16 +174,99 @@ final class TiebaThreadLedger {
   }
 
   /// 以本机为准时该显示的状态。mark = 发出页面请求那一刻的 revision；nil = 以服务端为准。
-  func value(for key: Key, since mark: Int) -> Bool? {
-    guard let record = records[key], !record.isGuess,
-          isSubmitting(key) || record.changedAt > mark
-    else { return nil }
-    return record.shown
+  func value(for key: Key, since mark: Int, fetchedAt: Int64? = nil) -> Bool? {
+    // 有读取时间的首屏快照只比较持久化确认时间，不能让更早的内存记录覆盖新快照。
+    let start = mark == 0 && fetchedAt != nil ? revision : mark
+    if let record = records[key], !record.isGuess,
+       record.overrides(start, running: isSubmitting(key)) {
+      return record.shown
+    }
+    guard (mark == 0 || fetchedAt != nil), let name = cachedKey(key) else { return nil }
+    loadSaved()
+    return saved?.value(name, fetchedAt: fetchedAt ?? 0, now: TiebaPageCache.nowMilliseconds())
   }
 
-  /// 本次运行里点过的这一条，反推来的也算：给接口不说自己赞没赞过的列表用。
+  /// 新详情能纠正断线回滚或其他设备上的变化。旧缓存和在途期间的读取不参与。
+  func observeLike(_ value: Bool, for key: Key, since mark: Int, fetchedAt: Int64) {
+    guard key.uid == account.uid, key.uid == TiebaSession.activeUid, let record = records[key],
+          record.uncertain || record.confirmed != value,
+          record.canRefresh(since: mark, fetchedAt: fetchedAt, running: isSubmitting(key))
+    else { return }
+    confirmedElsewhere(value, for: key, since: mark)
+  }
+
+  /// 在途键必须保留，已经收尾的按最近一次操作排序。留出余量，避免每次操作都排序。
+  private func trimRecords() {
+    guard records.count > 512 + requests.count else { return }
+    let settled = records.filter { requests[$0.key] == nil }
+    for entry in settled.sorted(by: { $0.value.changedAt > $1.value.changedAt }).dropFirst(480) {
+      records[entry.key] = nil
+    }
+  }
+
+  /// 搜索不返回自己的赞态。读写重叠时取点击当时的基数，避免对已含这次赞的 11 再加一。
+  func overlappingLike(_ key: Key, since mark: Int) -> TiebaInteractionRecord? {
+    guard let record = records[key], record.overlapsCount(since: mark, running: isSubmitting(key))
+    else { return nil }
+    return record
+  }
+
+  /// 收藏页的取消和撤销也进入详情星标的同一队列。连点替换 finish 时不能遗失等待者。
+  func setFromFavorites(
+    _ wanted: Bool, threadId: String, firstPostId: String, owner: TiebaInteractionAccount
+  ) async throws {
+    guard owner.isCurrent, !owner.uid.isEmpty else { throw TiebaAccountChangedError() }
+    let key = Key(uid: owner.uid, threadId: threadId, item: .collect)
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+      favoriteWaiters[key, default: []].append(FavoriteWaiter(wanted: wanted, mark: revision, continuation: continuation))
+      set(
+        wanted, for: key,
+        send: { store in
+          if store {
+            try await TiebaThreadActionAPI.setStore(
+              threadId: threadId, firstPostId: firstPostId, store: true, owner: owner)
+          } else {
+            try await TiebaProfileAPI.removeFavorite(tid: threadId, owner: owner)
+          }
+        },
+        finish: { _, _ in }
+      )
+    }
+  }
+
+  private func settleFavorites(_ key: Key, confirmed: Bool?, failure: (any Error)?) {
+    guard let pending = favoriteWaiters.removeValue(forKey: key) else { return }
+    for waiter in pending {
+      if confirmed == waiter.wanted, records[key]?.reached(waiter.wanted, since: waiter.mark) == true {
+        waiter.continuation.resume()
+      } else if let failure {
+        waiter.continuation.resume(throwing: failure)
+      } else {
+        waiter.continuation.resume(throwing: CancellationError())
+      }
+    }
+  }
+
+  /// 首楼点踩也会改变整帖赞。只接收本轮已确认的写操作。
+  func confirmedElsewhere(_ value: Bool, for key: Key, since mark: Int) {
+    guard key.uid == account.uid, !isSubmitting(key),
+          (records[key]?.changedAt ?? 0) <= mark else { return }
+    let version = advance()
+    records[key] = Record(confirmed: value, version: version)
+    records[key]?.settledAt = TiebaPageCache.nowMilliseconds()
+    saveConfirmed(value, for: key)
+    notify(key, value: value, isGuess: false)
+    trimRecords()
+  }
+
+  /// 搜索和主页没有本人赞态，优先读本次操作，其次用同账号近期确认记录。
   func known(_ key: Key) -> (shown: Bool, confirmed: Bool)? {
-    records[key].map { ($0.shown, $0.confirmed) }
+    if let record = records[key] {
+      if record.uncertain && !isSubmitting(key) { return nil }
+      return (record.shown, record.confirmed)
+    }
+    guard let value = value(for: key, since: 0) else { return nil }
+    return (value, value)
   }
 
   /// 用户点了一下，把状态翻成 `shown`：先改显示，再提交。
@@ -152,19 +279,28 @@ final class TiebaThreadLedger {
     _ shown: Bool,
     for key: Key,
     knowsPrior: Bool = true,
+    total: Double? = nil,
     send: @escaping @MainActor (Bool) async throws -> Void,
     alreadyDone: (@MainActor () -> Void)? = nil,
     finish: @escaping @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
   ) {
+    guard key.uid == account.uid, key.uid == TiebaSession.activeUid else {
+      settleFavorites(key, confirmed: nil, failure: TiebaAccountChangedError())
+      return
+    }
     let isRunning = isSubmitting(key)
     let version = advance()
-    var record = Record(
-      shown: shown, confirmed: !shown, isGuess: !knowsPrior, changedAt: version)
-    // 没有请求在途时，服务端给的翻转前状态就是最新的；否则沿用账本里的那个。反推来的也要沿用：
-    // 连点两下，第二下之前显示的是第一下改的，拿它当原状，两次都失败会停在已赞。
-    if let previous = records[key], !knowsPrior || (isRunning && !previous.isGuess) {
-      record.confirmed = previous.confirmed
-      record.isGuess = previous.isGuess
+    // 搜索只有总数。若上一份确认来自上次运行，失败时也要回到那一档。
+    var prior = records[key]
+    if prior == nil, !knowsPrior, let savedValue = value(for: key, since: 0) {
+      prior = Record(confirmed: savedValue, version: 0)
+    }
+    let record = Record(
+      shown: shown, knowsPrior: knowsPrior, total: total, version: version,
+      previous: prior, running: isRunning)
+    if prior?.isGuess == true && knowsPrior && !shown && key.item == .threadLike {
+      // 搜索先猜未赞，详情实际已赞而点了取消。原总数已含本人，不能退回空心原数。
+      for list in lists.allObjects { list.onAlreadyLiked?(key.threadId) }
     }
     records[key] = record
     requests[key] = Request(version: version, send: send, alreadyDone: alreadyDone, finish: finish)
@@ -185,7 +321,7 @@ final class TiebaThreadLedger {
     // 换过账号也不发：换回来之后账本里的这一条是新点的，它有自己的请求。
     guard epoch == accountEpoch, records[key]?.shown == wanted else { throw CancellationError() }
     try await TiebaThreadActionAPI.setAgree(
-      threadId: key.threadId, postId: postId, agree: wanted, uid: key.uid)
+      threadId: key.threadId, postId: postId, agree: wanted, owner: account)
   }
 
   private struct NoFirstPostError: Error {}
@@ -197,8 +333,19 @@ final class TiebaThreadLedger {
       : "点赞失败，请稍后重试"
   }
 
+  private func abandon(_ key: Key) {
+    records[key] = nil
+    requests[key] = nil
+    settleFavorites(key, confirmed: nil, failure: TiebaAccountChangedError())
+  }
+
   private func submit(_ key: Key, epoch: Int) async {
-    while epoch == accountEpoch, let request = requests[key], let wanted = records[key]?.shown {
+    while epoch == accountEpoch,
+          let request = requests[key], let wanted = records[key]?.shown {
+      guard key.uid == TiebaSession.activeUid else {
+        abandon(key)
+        return
+      }
       var failure: (any Error)?
       var isAlreadyDone = false
       do {
@@ -214,33 +361,30 @@ final class TiebaThreadLedger {
       guard TiebaSession.activeUid == key.uid, var record = records[key],
             let latest = requests[key]
       else {
-        records[key] = nil
-        requests[key] = nil
+        abandon(key)
         return
       }
-      if failure == nil {
-        record.confirmed = wanted
-        record.isGuess = false
-        record.changedAt = advance()
-        records[key] = record
+      let correctGuess = isAlreadyDone && record.isGuess && !record.uncertain
+      if let failure {
+        record.failed(unknown: TiebaThreadActionAPI.isOutcomeUnknown(failure), version: advance())
+      } else {
+        record.confirm(wanted, already: isAlreadyDone, version: advance())
+        saveConfirmed(wanted, for: key)
       }
+      records[key] = record
       if isAlreadyDone {
-        request.alreadyDone?()
-        if key.item == .threadLike {
+        if wanted == record.shown { latest.alreadyDone?() }
+        if correctGuess && key.item == .threadLike {
           for list in lists.allObjects { list.onAlreadyLiked?(key.threadId) }
         }
       }
       let isSuperseded = latest.version != request.version
-      // 等结果时又点过：和服务端对不上就补发。原来赞没赞过不清楚，或者上一次可能已经生效时，
-      // 也要再发一遍才算数。
-      if isSuperseded,
-         record.isGuess || record.shown != record.confirmed
-           || failure.map(TiebaThreadActionAPI.isOutcomeUnknown) == true
-      {
-        continue
-      }
+      if record.needsSend(superseded: isSuperseded) { continue }
       requests[key] = nil
+      // 上一次断线后最后一次被拒也不能断言服务端状态已知。
+      if record.uncertain { failure = TiebaForumAPIError.invalidResponse }
       record.shown = record.confirmed
+      record.settledAt = TiebaPageCache.nowMilliseconds()
       if record.isGuess {
         records[key] = nil
         for list in lists.allObjects where !list.knowsLikes { list.onLikeUnknown?(key.threadId) }
@@ -248,7 +392,9 @@ final class TiebaThreadLedger {
         records[key] = record
         notify(key, value: record.shown, isGuess: false)
       }
+      settleFavorites(key, confirmed: record.confirmed, failure: failure)
       if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
+      trimRecords()
       return
     }
   }

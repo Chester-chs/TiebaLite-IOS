@@ -30,7 +30,7 @@ extension TiebaFeedRowModel {
 
     var handleText: String?
     if options.showBothUsername, !authorName.isEmpty, authorName != displayName {
-      handleText = "@\(authorName)"
+      handleText = "@\(TiebaRowDict.singleLine(authorName))"
     }
 
     var timeText: String?
@@ -118,34 +118,45 @@ extension TiebaFeedRowModel {
     let abstractHeight = abstractMeasure?.height
     let naturalAbstractHeight = abstractMeasure?.exactHeight
 
-    var metaAttributed: NSAttributedString?
-    var metaParts: [String] = []
-    if searchStyle {
-      if let timeText { metaParts.append(timeText) }
-      if !item.forumName.isEmpty {
-        metaParts.append(item.forumName.hasSuffix("吧") ? item.forumName : "\(item.forumName)吧")
-      }
-    } else {
-      if let handleText { metaParts.append(handleText) }
-      if let timeText {
-        metaParts.append(timeText.hasPrefix("发帖于 ")
-          ? String(timeText.dropFirst("发帖于 ".count))
-          : timeText)
-      }
-      if let ipText { metaParts.append(ipText) }
+    // 普通行保留原来的 @用户名、时间、IP 顺序，搜索结果显示时间和吧名。
+    let timestamp = timeText.map { text in
+      !searchStyle && text.hasPrefix("发帖于 ") ? String(text.dropFirst("发帖于 ".count)) : text
     }
-    let metaText = metaParts.isEmpty
-      ? nil
-      : (searchStyle
-        ? metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator)
-        : "· " + metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator))
-    if let metaText {
-      metaAttributed = TiebaFeedRowLayout.makeAttributed(
-        text: metaText,
-        font: fonts.time,
-        color: .secondaryLabel,
-        lineHeight: lineHeights.subhead
-      )
+    let forum = item.forumName
+    let forumText = forum.isEmpty ? nil : (forum.hasSuffix("吧") ? forum : "\(forum)吧")
+    let leading = searchStyle ? nil : handleText
+    let trailing = searchStyle ? forumText : ipText
+    let separator = TiebaFeedRowLayout.metaSeparator
+    let parts = [leading, timestamp, trailing].compactMap { $0 }
+    let inline = parts.isEmpty ? nil : (searchStyle ? "" : "· ") + parts.joined(separator: separator)
+    let metaWidth = inline.map { TiebaRowText.singleLineWidth($0, font: fonts.time) }
+    var metaHeight = lineHeights.subhead
+    var metaAttributed: NSAttributedString?
+    if let inline, let metaWidth {
+      func attributed(_ text: String) -> NSAttributedString {
+        TiebaFeedRowLayout.makeAttributed(
+          text: text, font: fonts.time, color: .secondaryLabel, lineHeight: lineHeights.subhead
+        )
+      }
+      if let timestamp, metaWidth > geometry.textColumnWidth, geometry.textColumnWidth > 0 {
+        // 整列也不够放时，优先给本地格式化的时间量高；外部用户名、吧名和 IP
+        // 另给一行，避免超长文本无限撑高位图。宽度与绘制时的整列相同。
+        let time = attributed(timestamp)
+        let bounds = time.boundingRect(
+          with: CGSize(width: geometry.textColumnWidth, height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin], context: nil
+        )
+        metaHeight = max(metaHeight, ceil(bounds.height))
+        let detail = [leading, trailing].compactMap { $0 }.joined(separator: separator)
+        if detail.isEmpty {
+          metaAttributed = time
+        } else {
+          metaAttributed = attributed(timestamp + "\n" + detail)
+          metaHeight += lineHeights.subhead
+        }
+      } else {
+        metaAttributed = attributed(inline)
+      }
     }
 
     let truncated = (titleMeasure?.truncated ?? false) || (abstractMeasure?.truncated ?? false)
@@ -351,9 +362,8 @@ extension TiebaFeedRowModel {
       chipWidth: showsForumChip ? chipWidth : nil,
       actionHeight: actionHeight,
       displayNameWidth: TiebaRowText.singleLineWidth(displayName, font: fonts.displayName),
-      handleWidth: nil,
-      timeWidth: metaText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
-      ipWidth: nil,
+      metaWidth: metaWidth,
+      metaHeight: metaHeight,
       showMoreWidth: showMoreHeight == nil
         ? nil
         : TiebaRowText.singleLineWidth(showMoreText, font: fonts.showMore),

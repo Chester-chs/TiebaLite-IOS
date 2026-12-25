@@ -127,14 +127,9 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     stateView.skeletonVariant = .searchCard
     stateView.skeletonCount = 6
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
-    likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
+    likeSubmitter.onAccountChange = { [weak self] in self?.reloadForAccount() }
     likeSubmitter.onLikeChange = { [weak self] threadId, liked in
-      guard let self else { return }
-      // 预取的下一页里也有这一帖：那是点赞之前拿的，赞数对不上了。
-      if let prefetched, prefetched.hits.contains(where: { $0.id == threadId }) {
-        self.prefetched = nil
-      }
-      applyLike(id: threadId, liked: liked)
+      self?.applyLike(id: threadId, liked: liked)
     }
     likeSubmitter.onAlreadyLiked = { [weak self] threadId in self?.noteAlreadyLiked(id: threadId) }
     likeSubmitter.onLikeUnknown = { [weak self] threadId in self?.forgetLike(id: threadId) }
@@ -241,10 +236,15 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     let keyword: String
     let order: Int
     let page: Int
-    let hits: [TiebaSearchAPI.ThreadHit]
+    var hits: [TiebaSearchAPI.ThreadHit]
     let hasMore: Bool
+
+    mutating func update(id: String, change: (inout TiebaSearchAPI.ThreadHit) -> Void) {
+      TiebaPrefetchedThreads.update(&hits, id: id, key: \.id, change: change)
+    }
   }
 
   var prefetched: PrefetchedPage?
   var prefetchingPage = 0
+  var threadGeneration = 0
 }

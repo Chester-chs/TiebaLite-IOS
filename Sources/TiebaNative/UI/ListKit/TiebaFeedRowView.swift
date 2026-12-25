@@ -29,7 +29,7 @@
 //   - showMoreFrame                    → 长文展开（命中矩形 = 文本矩形外扩 6pt，
 //                                       等价旧实现的 hitSlop；文本绘制用 showMoreTextFrame）
 //   - chipFrame                        → 吧页
-//   - actionButtonFrames[0/1/2]        → 回复 / 分享 / 点赞（0.45 按压透明度；
+//   - actions.frames(at: 0/1/2)        → 回复 / 分享 / 点赞（0.45 按压透明度；
 //                                        点赞另有蓄力触觉 + heart pop）
 //   - 卡片右上角 26×26 menuButtonFrame  → 不感兴趣/屏蔽作者/复制标题（回传上层）
 //   - 卡片长按（UIContextMenuInteraction，宿主 = 文字画布 textCanvas）→ 分享帖子 /
@@ -375,6 +375,10 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
 
     // 动态色转 CGColor 后不随外观走：系统级 trait 登记只在外观档真变时回调，
     // 不再每次 layoutSubviews 比对（traitCollectionDidChange 自 iOS 17 废弃）。
+    registerForTraitChanges([TiebaFeedActionClearance.self]) { (view: TiebaFeedRowView, _) in
+      view.placedToken = nil
+      view.setNeedsLayout()
+    }
     styleRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
       UITraitAccessibilityContrast.self,

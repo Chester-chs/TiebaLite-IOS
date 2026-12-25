@@ -23,10 +23,11 @@ final class TiebaFeedRowActionView: UIControl {
     iconView.isAccessibilityElement = false
     label.textAlignment = .center
     label.baselineAdjustment = .alignCenters
-    label.lineBreakMode = .byTruncatingTail
+    label.lineBreakMode = .byTruncatingMiddle
     label.numberOfLines = 1
     label.adjustsFontSizeToFitWidth = true
-    label.minimumScaleFactor = 0.7
+    // 极大辅助字号下即使改成上图下文，长计数（如 1234.5万）仍可能比整列宽。
+    label.minimumScaleFactor = 0.2
     label.isAccessibilityElement = false
     addSubview(iconView)
     addSubview(label)

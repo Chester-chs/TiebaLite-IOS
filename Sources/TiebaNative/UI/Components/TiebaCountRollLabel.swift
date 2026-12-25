@@ -104,7 +104,10 @@ public final class TiebaCountRollLabel: UIView {
         for label in [frontLabel, backLabel] {
             label.textAlignment = .center
             label.numberOfLines = 1
-            label.lineBreakMode = .byClipping
+            label.lineBreakMode = .byTruncatingMiddle
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.2
+            label.baselineAdjustment = .alignCenters
             label.font = font
             label.textColor = textColor
             label.backgroundColor = .clear

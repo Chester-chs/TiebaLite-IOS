@@ -79,6 +79,7 @@ extension TiebaThreadViewController {
     favoritesHintUid = nil
     let next = !isCollected
     let key = ledgerKey(.collect)
+    let owner = TiebaInteractionAccount.current
     // 收藏接口认任何一层的 id，它同时是「上次看到哪」：没有首楼就用屏上第一条。
     let postId = firstFloorPostId.isEmpty
       ? (mainPost?.id ?? posts.first?.id ?? "") : firstFloorPostId
@@ -87,7 +88,7 @@ extension TiebaThreadViewController {
       for: key,
       send: { store in
         try await TiebaThreadActionAPI.setStore(
-          threadId: key.threadId, firstPostId: postId, store: store, uid: key.uid)
+          threadId: key.threadId, firstPostId: postId, store: store, owner: owner)
       },
       // 强引用本页：缩略图取自主贴，退出帖子页之后才等到结果也要写进去。
       finish: { collected, failure in
@@ -101,10 +102,12 @@ extension TiebaThreadViewController {
           }
         }
         guard let failure else {
-          if self.isOnScreen { TiebaSceneHaptics.fire("action-success") }
+          if self.isOnScreen {
+            TiebaSceneHaptics.fire("action-success")
+            TiebaStatusPill.shared.show(message: collected ? "已收藏" : "已取消收藏", style: .success)
+          }
           return
         }
-        // 点的时候已经提示过成功，没成就要更正，离开了这一页也一样。
         TiebaSceneHaptics.fire("action-fail")
         guard !isUnknown else {
           TiebaStatusPill.shared.show(message: "网络中断，收藏结果未确认，刷新后可查看", style: .error)
@@ -118,11 +121,11 @@ extension TiebaThreadViewController {
         TiebaStatusPill.shared.show(message: detail.isEmpty ? fallback : detail, style: .error)
       }
     )
-    TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
   }
 
   /// 收藏态落 UI（乐观写入与失败回滚**同一份**）：isCollected + 浮条星标。
   func applyCollectedState(_ value: Bool) {
+    favoritesHintUid = nil
     isCollected = value
     syncFloatingBar()
   }
@@ -165,7 +168,7 @@ extension TiebaThreadViewController {
       item: .threadLike,
       // 没有首楼 id 时传空串，提交前会现查（见 sendThreadLike）。
       postId: firstFloorPostId,
-      objType: 3)
+      objType: 3, total: Double(thread.zanNum))
   }
 
   /// markEdited 里代表「整帖的赞」的键。
@@ -411,6 +414,8 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
   private func toggleDisagree(postId: String) {
     guard let snapshot = sourcePost(id: postId) else { return }
     let isMain = postId == firstFloorPostId
+    let owner = TiebaInteractionAccount.current
+    guard owner.uid == accountUid else { return }
     let actionKey = "disagree:\(postId)"
     // 踩和赞是服务端同一个互斥状态，同时在途时谁先回来都会把另一个退错。
     guard requireLogin(),
@@ -425,9 +430,9 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
     TiebaSceneHaptics.fire("toggle")
     if clearsThreadAgree { setThreadAgreed(false) }
     if clearsAgree { setAgreed(false, postId: postId) }
+    let likeMark = TiebaThreadLedger.shared.revision
     setDisagreed(next, postId: postId)
     republishRow(postId: postId)
-    let uid = accountUid
     let epoch = accountEpoch
     Task { @MainActor in
       var isDone = true
@@ -437,7 +442,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           postId: postId,
           disagree: next,
           objType: objType,
-          uid: uid
+          owner: owner
         )
       } catch {
         isDone = false
@@ -454,7 +459,11 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
         return
       }
       self.markEdited(postId)
-      if clearsThreadAgree { self.markEdited(Self.threadAgreeKey) }
+      if clearsThreadAgree {
+        self.markEdited(Self.threadAgreeKey)
+        TiebaThreadLedger.shared.confirmedElsewhere(
+          false, for: self.ledgerKey(.threadLike), since: likeMark)
+      }
       self.announce(success: true, text: next ? "已点踩" : "已取消点踩")
     }
   }

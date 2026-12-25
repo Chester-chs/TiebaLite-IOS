@@ -54,6 +54,8 @@ final class TiebaForumMembersViewController: UIViewController {
   private var myInfo: TiebaForumAPI.TiebaForumMembers.MyInfo?
   private var membersState: LoadState = .loading
   private var loadingMembers = false
+  private var account = TiebaInteractionAccount(uid: TiebaSession.activeUid)
+  private var sessionObservation: TiebaPreferenceObservation?
 
   private var rankItems: [TiebaForumAPI.TiebaForumRankUser] = []
   private var rankState: LoadState = .loading
@@ -122,6 +124,13 @@ final class TiebaForumMembersViewController: UIViewController {
     ])
 
     makeDataSource()
+    account.update(uid: TiebaSession.activeUid)
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reloadForAccount() }
+    }
+    sessionObservation = TiebaPreferenceObservation(observer: token)
     loadMembers()
   }
 
@@ -150,6 +159,23 @@ final class TiebaForumMembersViewController: UIViewController {
 
   /// 成员段：proto getMemberInfo 为主；proto 空/失败时落 web 兜底（解析产物无
   /// uid，点击不跳转）。全链路失败且没有任何「我的会员信息」时才报错（原判据）。
+  private func reloadForAccount() {
+    guard account.update(uid: TiebaSession.activeUid) else { return }
+    refreshControl.endRefreshing()
+    loadingMembers = false
+    loadingRank = false
+    groups = []
+    myInfo = nil
+    rankItems = []
+    membersState = .loading
+    rankState = .loading
+    rankPage = 1
+    rankHasMore = false
+    rankLoadedOnce = segmented.selectedSegmentIndex == Segment.rank.rawValue
+    loadMembers()
+    if rankLoadedOnce { loadRank(page: 1, refresh: true) }
+  }
+
   private func loadMembers() {
     guard !forumId.isEmpty else {
       refreshControl.endRefreshing()
@@ -165,23 +191,28 @@ final class TiebaForumMembersViewController: UIViewController {
     let wasRefreshing = refreshControl.isRefreshing
     if groups.isEmpty { membersState = .loading }
     render()
+    let owner = account
     Task { @MainActor in
+      guard owner == account else { return }
       var loaded: TiebaForumAPI.TiebaForumMembers?
       do {
         loaded = try await TiebaForumAPI.members(forumId: forumId)
       } catch {
         loaded = nil
       }
+      guard owner == account else { return }
       myInfo = loaded?.myInfo
       groups = loaded?.groups ?? []
       if groups.isEmpty {
         do {
           let fallback = try await TiebaForumAPI.memberUsers(forumName: forumName)
+          guard owner == account else { return }
           if !fallback.isEmpty {
             groups = [TiebaForumAPI.TiebaForumMembers.Group(type: "member", num: fallback.count, members: fallback)]
           }
           membersState = groups.isEmpty ? .empty : .content
         } catch {
+          guard owner == account else { return }
           membersState = (myInfo == nil && groups.isEmpty) ? .error(message(for: error)) : .empty
         }
       } else {
@@ -206,9 +237,12 @@ final class TiebaForumMembersViewController: UIViewController {
     let wasRefreshing = refreshControl.isRefreshing
     if rankItems.isEmpty { rankState = .loading }
     render()
+    let owner = account
     Task { @MainActor in
+      guard owner == account else { return }
       do {
         let items = try await TiebaForumAPI.rankUsers(forumName: forumName, pn: page)
+        guard owner == account else { return }
         rankItems = refresh
           ? Array(items.prefix(Self.maxRankItems))
           : Array((rankItems + items).suffix(Self.maxRankItems))
@@ -216,6 +250,7 @@ final class TiebaForumMembersViewController: UIViewController {
         rankHasMore = !items.isEmpty
         rankState = rankItems.isEmpty ? .empty : .content
       } catch {
+        guard owner == account else { return }
         if rankItems.isEmpty { rankState = .error(message(for: error)) }
       }
       loadingRank = false

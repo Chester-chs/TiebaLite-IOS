@@ -68,10 +68,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let timeText: String?
   /// 「IP属地：xx」（设置 showIpLocation 默认开）。
   public let ipText: String?
-  /// 名字行尾部的元信息 =「@昵称 + 时间」合成**一个** attributed（两段同为 15pt
-  /// regular）：合成后每张卡少一个 label、少一次文本布局。两段之间的 4pt 空隙烘进
-  /// 前一段最后一个字符的 kern（= 旧实现 nameRow 的 gap），所以位置与"两个 label 各占
-  /// 一段"逐像素一致；单行尾部截断。
+  /// 用户名、时间、IP 等共用一段文字。宽度不足时移到昵称下方，按整列宽度换行。
   public let metaAttributed: NSAttributedString?
 
   // ── 正文（旧实现 407-450）──

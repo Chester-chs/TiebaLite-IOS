@@ -357,6 +357,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       // account 名枚举，两行的先后顺序不再影响结果。
       TiebaSession.clearAllCredentials()
       TiebaBackgroundSnapshot.shared.clear()
+      TiebaThreadLedger.shared.resetAfterDataClear()
       TiebaBackgroundSync.shared.cancelAll()
       TiebaNuke.clearCaches()
       TiebaNuke.removeLegacyImageCacheDirectory()

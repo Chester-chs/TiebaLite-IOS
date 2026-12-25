@@ -30,7 +30,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     /// 取消或恢复的请求还在路上。
     var isRequesting = true
 
-    init(_ item: TiebaTypedFeedItem) { self.item = item }
+    let owner: TiebaInteractionAccount
+
+    init(_ item: TiebaTypedFeedItem, owner: TiebaInteractionAccount) {
+      self.item = item
+      self.owner = owner
+    }
   }
 
   private var removals: [String: Removal] = [:]
@@ -466,7 +471,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     guard accountKey != nil, accountKey == currentAccount, !tid.isEmpty,
           removals[tid] == nil, let current = items.first(where: { $0.threadId == tid }) else { return }
     TiebaSceneHaptics.fire("destructive")
-    let removal = Removal(current)
+    let removal = Removal(current, owner: .current)
     removals[tid] = removal
     expireUndo()
     undoable = removal
@@ -476,7 +481,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     Task { @MainActor in
       guard isCurrent(removal) else { return }
       do {
-        try await TiebaProfileAPI.removeFavorite(tid: tid)
+        try await TiebaThreadLedger.shared.setFromFavorites(
+          false, threadId: tid, firstPostId: "", owner: removal.owner)
       } catch {
         guard isCurrent(removal) else { return }
         finish(removal, keep: true)
@@ -503,7 +509,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func isCurrent(_ removal: Removal) -> Bool {
-    accountKey != nil && accountKey == currentAccount && removals[removal.item.threadId] === removal
+    removal.owner.isCurrent && accountKey != nil && accountKey == currentAccount
+      && removals[removal.item.threadId] === removal
   }
 
   private func expireUndo() {
@@ -532,9 +539,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     let tid = removal.item.threadId
     let postId = removal.item.firstPostId
     do {
-      try await TiebaThreadActionAPI.setStore(
-        threadId: tid, firstPostId: postId == tid ? "" : postId, store: true
-      )
+      try await TiebaThreadLedger.shared.setFromFavorites(
+        true, threadId: tid, firstPostId: postId == tid ? "" : postId, owner: removal.owner)
       guard isCurrent(removal) else { return }
       removedCount -= 1
       finish(removal, keep: true)

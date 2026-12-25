@@ -227,9 +227,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      fab.widthAnchor.constraint(equalToConstant: 50),
-      fab.heightAnchor.constraint(equalToConstant: 50),
-      fab.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+      fab.widthAnchor.constraint(equalToConstant: TiebaFeedActions.fabSide),
+      fab.heightAnchor.constraint(equalToConstant: TiebaFeedActions.fabSide),
+      fab.rightAnchor.constraint(equalTo: view.rightAnchor, constant: -TiebaFeedActions.fabInset),
       fab.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
     ])
     setupFab()

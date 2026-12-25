@@ -297,7 +297,7 @@ extension TiebaForumViewController {
         try await TiebaFeedAPI.submitDislike(
           threadId: threadId,
           dislikeIds: ids,
-          forumId: card?.forumId ?? ""
+          forumId: card?.forumId ?? "", owner: .current
         )
         guard self.isCurrentAccount(epoch) else { return }
         TiebaSceneHaptics.fire("action-success")
@@ -370,7 +370,7 @@ extension TiebaForumViewController {
     TiebaSceneHaptics.fire("like")
     applyLike(threadId: threadId, liked: liked)
     likeSubmitter.submit(
-      threadId: threadId, knownFirstPostId: item.firstPostId, liked: liked
+      threadId: threadId, knownFirstPostId: shown.firstPostId, liked: liked, total: shown.zanNum
     ) { [weak self] outcome in
       guard let self else { return }
       applyLike(threadId: threadId, liked: outcome.liked)

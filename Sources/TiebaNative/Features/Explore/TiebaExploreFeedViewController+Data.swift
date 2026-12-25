@@ -31,17 +31,19 @@ extension TiebaExploreFeedViewController {
       do {
         try Task.checkCancellation()
         let mark = likeSubmitter.mark
+        let requestedAt = TiebaPageCache.nowMilliseconds()
         let result = try await fetch(page: 1)
         guard isCurrentAccount, generation == loadGeneration else { return }
         pageTag = result.pageTag
         items = result.items
-        likeSubmitter.reconcile(&items, since: mark, cachedIds: result.cachedIds)
+        likeSubmitter.reconcile(&items, since: mark, cachedAtById: result.cachedAtById)
         hasMore = result.hasMore
         page = 1 + result.pagesConsumed
         lastLoadedAt = Date()
         if result.canCache {
           // 存服务端给的原样：刚点还没提交成的赞写进去，提交失败后冷启动还会显示已赞。
-          TiebaFeedAPI.saveSnapshot(result.items, segment: snapshotSegment)
+          TiebaFeedAPI.saveSnapshot(
+            result.items, segment: snapshotSegment, requestedAt: requestedAt, cachedAtById: result.cachedAtById)
         }
         publishFresh()
         if items.isEmpty {
@@ -85,7 +87,7 @@ extension TiebaExploreFeedViewController {
         let mark = likeSubmitter.mark
         var result = try await fetch(page: page)
         guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
-        likeSubmitter.reconcile(&result.items, since: mark, cachedIds: result.cachedIds)
+        likeSubmitter.reconcile(&result.items, since: mark, cachedAtById: result.cachedAtById)
         page += result.pagesConsumed
         pageTag = result.pageTag
         hasMore = result.hasMore
@@ -104,8 +106,8 @@ extension TiebaExploreFeedViewController {
 
   struct FetchResult {
     var items: [TiebaTypedFeedItem] = []
-    /// 见 TiebaFeedAPI.FeedPage.cachedIds。
-    var cachedIds: Set<String> = []
+    /// 见 TiebaFeedAPI.FeedPage.cachedAtById。
+    var cachedAtById: [String: Int64] = [:]
     var canCache = true
     var hasMore = false
     var pageTag = ""
@@ -137,7 +139,7 @@ extension TiebaExploreFeedViewController {
           page, filterAds: filterAds, mixRecommendations: followedMode == "mixed")
         var result = FetchResult()
         result.items = feed.items
-        result.cachedIds = feed.cachedIds
+        result.cachedAtById = feed.cachedAtById
         result.hasMore = feed.hasMore
         return result
       } catch {
@@ -207,14 +209,14 @@ extension TiebaExploreFeedViewController {
 
   func seedItems() -> [TiebaTypedFeedItem]? {
     guard isCurrentAccount, segment == .personalized || isLoggedIn else { return nil }
-    let snapshot = TiebaFeedAPI.cachedSnapshot(segment: snapshotSegment)
-    guard !snapshot.isEmpty else { return nil }
+    guard let snapshot = TiebaFeedAPI.cachedSnapshot(segment: snapshotSegment) else { return nil }
     var filtered = TiebaFeedFilter.visible(
-      snapshot,
+      snapshot.items,
       filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true),
       applyQualityThresholds: segment == .personalized
     )
-    likeSubmitter.reconcile(&filtered, since: 0)
+    likeSubmitter.reconcile(
+      &filtered, since: 0, cachedAtById: snapshot.cachedAtById ?? [:], fetchedAt: snapshot.requestedAt)
     return filtered.isEmpty ? nil : filtered
   }
 

@@ -348,8 +348,8 @@ enum TiebaProfileAPI {
     return (list.map(typedFavorite), TiebaJSON.int(data, "has_more", "hasMore") == 1)
   }
 
-  static func removeFavorite(tid: String) async throws {
-    try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: "", store: false)
+  static func removeFavorite(tid: String, owner: TiebaInteractionAccount) async throws {
+    try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: "", store: false, owner: owner)
   }
 
   // MARK: 关注 / 拉黑

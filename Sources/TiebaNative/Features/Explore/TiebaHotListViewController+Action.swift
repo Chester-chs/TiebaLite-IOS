@@ -110,24 +110,29 @@ extension TiebaHotListViewController {
   func presentDislikeSheet(_ id: String) {
     guard hotIndex(ofThread: id) != nil else { return }
     TiebaSceneHaptics.fire("sheet-present")
+    let owner = TiebaInteractionAccount.current
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(id, ids: ids)
+      self?.submitDislike(id, ids: ids, owner: owner)
     }
     present(sheet, animated: true)
   }
 
-  func submitDislike(_ id: String, ids: String) {
+  func submitDislike(_ id: String, ids: String, owner: TiebaInteractionAccount) {
     guard let index = hotIndex(ofThread: id) else { return }
     let forumId = threads[index].item.forumId
     Task { @MainActor in
+      guard owner.isCurrent else { return }
       do {
-        try await TiebaFeedAPI.submitDislike(threadId: id, dislikeIds: ids, forumId: forumId)
+        try await TiebaFeedAPI.submitDislike(
+          threadId: id, dislikeIds: ids, forumId: forumId, owner: owner)
+        guard owner.isCurrent else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
         guard hotIndex(ofThread: id) != nil else { return }
         threads.removeAll { $0.item.id == id }
         applyThreadRemoval()
       } catch {
+        guard owner.isCurrent else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }

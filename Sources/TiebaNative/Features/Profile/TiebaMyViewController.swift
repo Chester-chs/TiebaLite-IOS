@@ -562,6 +562,8 @@ private final class TiebaMyStatColumnButton: UIControl {
     isAccessibilityElement = true
     accessibilityTraits = .button
 
+    // 三个统计按钮等宽，滚轮的固有宽不能压过本列宽度。
+    rollLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     rollLabel.isUserInteractionEnabled = false
     rollLabel.textColor = .label
     titleLabel.text = title
@@ -582,6 +584,7 @@ private final class TiebaMyStatColumnButton: UIControl {
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+      rollLabel.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
       stack.topAnchor.constraint(equalTo: topAnchor, constant: 6),
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
     ])
@@ -769,6 +772,8 @@ private final class TiebaMyHeaderView: UIView {
     // 文本列。
     nameLabel.numberOfLines = 1
     nameLabel.textColor = .label
+    nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    introLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     nameLabel.adjustsFontForContentSizeCategory = true
     introLabel.numberOfLines = 2
     introLabel.textColor = .secondaryLabel

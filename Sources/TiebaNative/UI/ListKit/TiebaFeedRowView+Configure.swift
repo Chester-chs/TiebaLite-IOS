@@ -158,9 +158,8 @@ extension TiebaFeedRowView {
         value: palette.textSecondary,
         range: NSRange(location: 0, length: colored.length)
       )
-      // meta 是 makeAttributed 建的（min/maximumLineHeight = lineHeights.subhead）：
-      // 单行自然高恒等于 frame 高 ⇒ inset 0（旧实现量出来也是 0，只是白排一趟）。
-      add(colored, plan.metaFrame, naturalHeight: model.geometry.lineHeights.subhead)
+      // meta 的行盒和换行高度已在模型侧测量，不能再按一行垂直居中。
+      add(colored, plan.metaFrame, naturalHeight: plan.metaFrame?.height)
     }
     // 正文：attributed 已在测量期构建（含行高）；精品徽章按当前色板重建
     //（测量期那份用占位色，尺寸与颜色无关）。IP 已并入元信息行，不再单独绘制。

@@ -122,7 +122,10 @@ extension TiebaPostRowPlan {
     let likeGap: CGFloat = 4
     let likeTextWidth = likeText.isEmpty
       ? 0
-      : TiebaSimpleText.singleLineWidth(likeText, font: actionFont) + 4
+      : min(
+        TiebaSimpleText.singleLineWidth(likeText, font: actionFont) + 4,
+        max(0, contentW - likeIconSide - likeGap)
+      )
     let actionHitHeight = max(44, ceil(actionFont.lineHeight) + 8)
     let menuSide = actionHitHeight
     let likeWidth = max(

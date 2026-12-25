@@ -200,7 +200,14 @@ extension TiebaForumViewController {
       let frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: CGFloat(top))
       if backdrop.frame != frame { backdrop.frame = frame }
     }
-    // 悬浮按钮高 50、离安全区 12，会盖住末卡的操作栏：有按钮时把它的位置也留出来。
+    // 底部 inset 只保护末卡。中途任意一行都可能滑到悬浮钮后面，操作栏还要横向让位。
+    // 宽屏先扣除内容列外已有的空白。只有设置为隐藏才回收空间，滚动显隐不改坐标。
+    let columnInset = TiebaLayout.columnInset(for: view.bounds.width)
+    let clearance = fab.isHidden ? 0 : max(0, TiebaFeedActions.fabClearance - columnInset)
+    if pagingView.traitCollection[TiebaFeedActionClearance.self] != clearance {
+      pagingView.traitOverrides[TiebaFeedActionClearance.self] = clearance
+    }
+    // 末卡仍能滚到悬浮钮上方。
     let bottomGap: CGFloat = fab.isHidden ? 20 : 74
     for board in boardLists.values {
       board.content.contentInsetTop = 0

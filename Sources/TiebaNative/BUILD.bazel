@@ -27,9 +27,11 @@ exports_files([
     "Core/Models/TiebaQualityFilter.swift",
     "Core/Models/TiebaFeedPaging.swift",
     "Core/Models/TiebaThreadPaging.swift",
+    "Core/Models/TiebaThreadInteraction.swift",
     "Core/Models/TiebaSignSummary.swift",
     "Core/TiebaJSON.swift",
     "Core/Routing/TiebaTabLayout.swift",
+    "UI/ListKit/TiebaFeedRowSizing.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

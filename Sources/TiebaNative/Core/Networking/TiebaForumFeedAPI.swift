@@ -67,6 +67,7 @@ struct TiebaForumFeedPage: Sendable {
   var classifies: [TiebaForumClassify] = []
   /// 来自本地旧缓存（冷启动首屏，或断网回退），不是刚从服务端拿到的。
   var isFromCache = false
+  var cachedAt: Int64?
   /// 冷启动先给的缓存已经过期：调用方落地后应再请求一次（`refresh: true`）换成新内容。
   var needsRefresh = false
 }
@@ -114,6 +115,7 @@ enum TiebaForumFeedAPI {
          entry.payload, page: page, forumName: forumName, cachedAt: entry.fetchedAt
        ) {
       cached.isFromCache = true
+      cached.cachedAt = entry.fetchedAt
       if entry.isFresh() == false {
         cached.needsRefresh = true
         scheduleRevalidate(
@@ -131,6 +133,7 @@ enum TiebaForumFeedAPI {
     // 签到状态按发请求那天算：零点前发出、零点后才回来的，带的是昨天的勾号。
     let day = TiebaFollowedForums.today()
     do {
+      let requestedAt = TiebaPageCache.nowMilliseconds()
       let data = try await fetchRawPageData(
         forumName: forumName,
         page: page,
@@ -141,10 +144,10 @@ enum TiebaForumFeedAPI {
       var result = try await decodePageData(data, page: page, forumName: forumName)
       result.card?.signDay = day
       if page == 1, TiebaPageCache.isScopeCurrent(scope) {
-        TiebaPageCache.shared.storeInBackground(
+        TiebaPageCache.shared.store(
           scope: scope,
           payload: data,
-          ttl: TiebaPageCacheKind.forum.freshTTL
+          ttl: TiebaPageCacheKind.forum.freshTTL, requestedAt: requestedAt
         )
       }
       return result
@@ -160,6 +163,7 @@ enum TiebaForumFeedAPI {
            entry.payload, page: page, forumName: forumName, cachedAt: entry.fetchedAt
          ) {
         cached.isFromCache = true
+        cached.cachedAt = entry.fetchedAt
         return cached
       }
       throw error
@@ -202,6 +206,7 @@ enum TiebaForumFeedAPI {
         maxStale: TiebaPageCacheKind.forum.maxStale,
         touch: false
       )?.payload
+      let requestedAt = TiebaPageCache.nowMilliseconds()
       guard let data = try? await fetchRawPageData(
         forumName: forumName,
         page: page,
@@ -214,7 +219,7 @@ enum TiebaForumFeedAPI {
       TiebaPageCache.shared.store(
         scope: scope,
         payload: data,
-        ttl: TiebaPageCacheKind.forum.freshTTL
+        ttl: TiebaPageCacheKind.forum.freshTTL, requestedAt: requestedAt
       )
       // 过期旧值已经先返回给调用方；内容确有变化才广播（消费方在同 generation 内
       // 局部更新，不重建列表、不重出骨架；不订阅也不影响旧值可用）。

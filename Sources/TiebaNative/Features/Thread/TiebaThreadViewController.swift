@@ -131,7 +131,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       for: TiebaThreadLedger.Key(uid: uid, threadId: threadId, item: .collect), since: 0)
     let hintUid = fromFavorites && collected != false ? uid : nil
     self.favoritesHintUid = hintUid
-    self.isCollected = hintUid != nil
+    self.isCollected = collected ?? (hintUid != nil)
     super.init(nibName: nil, bundle: nil)
   }
 

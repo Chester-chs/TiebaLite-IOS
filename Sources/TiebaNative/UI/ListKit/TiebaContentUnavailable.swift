@@ -48,7 +48,10 @@ enum TiebaContentUnavailable {
     if let buttonTitle {
       var button = UIButton.Configuration.borderedProminent()
       button.title = buttonTitle
-      if let buttonImage { button.image = UIImage(systemName: buttonImage) }
+      if let buttonImage {
+        button.image = UIImage(systemName: buttonImage)
+        button.imagePadding = 6
+      }
       config.button = button
       if let onButton {
         config.buttonProperties.primaryAction = UIAction { _ in

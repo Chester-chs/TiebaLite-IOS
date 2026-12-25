@@ -40,7 +40,8 @@ enum TiebaFeedRowInteraction {
   /// 带内序号由 cell 的 mediaHit 另行取得。
   static func tapRegion(
     for point: CGPoint,
-    row: TiebaFeedRowModel
+    row: TiebaFeedRowModel,
+    rightClearance: CGFloat
   ) -> (region: String, actionIndex: Int?) {
     let plan = row.plan
     if row.isTopBanner {
@@ -59,8 +60,12 @@ enum TiebaFeedRowInteraction {
     if let frame = plan.showMoreFrame, frame.contains(point) {
       return ("showMore", nil)
     }
-    for (index, frame) in plan.actionButtonFrames.enumerated() where frame.contains(point) {
-      return ("action", index)
+    if let actions = plan.actions, actions.row.contains(point) {
+      for index in TiebaFeedActions.order {
+        if actions.frames(at: index, rightClearance: rightClearance)?.button.contains(point) == true {
+          return ("action", index)
+        }
+      }
     }
     if let frame = plan.mediaFrame, frame.contains(point) {
       return ("media", nil)

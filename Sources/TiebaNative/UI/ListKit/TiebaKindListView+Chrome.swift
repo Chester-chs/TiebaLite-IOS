@@ -192,7 +192,9 @@ extension TiebaKindListContentView {
         onListEvent?(.rowTap(index: index, region: "card", actionIndex: nil))
         return
       }
-      let hit = TiebaFeedRowInteraction.tapRegion(for: point, row: row)
+      let hit = TiebaFeedRowInteraction.tapRegion(
+        for: point, row: row, rightClearance: traitCollection[TiebaFeedActionClearance.self]
+      )
       // 快照只在**这一次点击会进帖**时写：图/头像等分支不 push 帖子页，而快照没有失效点，
       // 写进去之后从通知/历史/搜索打开同帖会被 peek 命中——源卡已回收就配对失败走慢兜底，
       // 卡还活着则图片从屏下的旧卡位置飞入。

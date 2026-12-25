@@ -9,21 +9,15 @@ enum TiebaSearchAPI {
     var id = ""
     var keyword = ""
     var item: TiebaTypedFeedItem = TiebaTypedFeedItem()
-    /// 接口给的赞数。屏上显示的 item.zanNum 由它、红心和下面这一项算出来。
-    var fetchedLikes: Double = 0
-    /// 上面的数里有没有自己这一个赞。接口不说，nil = 还不知道。
-    var countsOwnLike: Bool?
-
-    /// 刚拿到、还没算过的一条。`confirmed` = 服务端确认过自己赞没赞过，nil = 不知道。
-    mutating func resetLike(shown: Bool, confirmed: Bool?) {
-      fetchedLikes = item.zanNum
-      countsOwnLike = confirmed
-      showLike(shown)
-    }
+    var reading = TiebaLikeReading(total: 0, includesMe: nil)
+    /// 读写重叠且发起页没有总数时，在请求结束后只补这个帖子的数。
+    var needsCountCheck = false
+    /// 查询比写请求先结束时保留接口原数。写请求最终明确失败，仍须采用这份数。
+    var pendingCount: (mark: Int, total: Double)?
 
     mutating func showLike(_ liked: Bool) {
       item.hasAgree = liked
-      item.zanNum = max(0, fetchedLikes + (liked ? 1 : 0) - (countsOwnLike == true ? 1 : 0))
+      item.zanNum = reading.count(showing: liked)
     }
   }
 
@@ -95,16 +89,23 @@ enum TiebaSearchAPI {
     return cache
   }()
 
+  private static let cacheVersion = TiebaMutex(0)
+
   static func clearThreadPageCache() {
-    threadPageCache.removeAllObjects()
+    cacheVersion.withLock {
+      $0 += 1
+      threadPageCache.removeAllObjects()
+    }
   }
 
   static func threads(
     keyword: String,
     page: Int,
-    order: Int
+    order: Int,
+    account: TiebaInteractionAccount
   ) async throws -> (hits: [ThreadHit], hasMore: Bool) {
-    let cacheKey = "\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
+    let version = cacheVersion.withLock { $0 }
+    let cacheKey = "\(account.epoch)\u{1F}\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
     if let box = threadPageCache.object(forKey: cacheKey), box.isFresh {
       return (box.hits, box.hasMore)
     }
@@ -131,7 +132,11 @@ enum TiebaSearchAPI {
       return ThreadHit(id: id, keyword: keyword, item: typed)
     }
     let hasMore = (TiebaSimpleRowParser.double(data["has_more"] ?? data["hasMore"]) ?? 0) == 1
-    threadPageCache.setObject(ThreadPageBox(hits: hits, hasMore: hasMore), forKey: cacheKey)
+    // 清空和回填共用一把锁。旧响应仍可保留当时连续的成员，不能成为下一批读的缓存。
+    cacheVersion.withLock { current in
+      guard current == version else { return }
+      threadPageCache.setObject(ThreadPageBox(hits: hits, hasMore: hasMore), forKey: cacheKey)
+    }
     return (hits, hasMore)
   }
 

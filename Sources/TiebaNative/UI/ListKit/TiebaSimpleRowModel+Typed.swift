@@ -40,8 +40,10 @@ extension TiebaSimpleRowModel {
         font: font,
         scale: TiebaTypography.uiScale()
       )
-      let lineHeight = lines > 1 ? max(scaledHeight, ceil(font.lineHeight)) : scaledHeight
-      let attributed = TiebaSimpleText.makeAttributed(text: trimmed, font: font, lineHeight: lineHeight)
+      let lineHeight = lines == 1 ? scaledHeight : max(scaledHeight, ceil(font.lineHeight))
+      let attributed = TiebaSimpleText.makeAttributed(
+        text: trimmed, font: font, lineHeight: lineHeight, truncating: lines != 0
+      )
       // TextKit 的段落截断会把多行量成一行。标签仍用末尾截断，保留末行省略号。
       let measured = lines > 1
         ? TiebaSimpleText.makeAttributed(text: trimmed, font: font, lineHeight: lineHeight, truncating: false)
@@ -53,7 +55,7 @@ extension TiebaSimpleRowModel {
         lineHeight: lineHeight,
         height: height,
         text: trimmed,
-        lines: max(lines, 1)
+        lines: lines
       )
     }
 
@@ -177,7 +179,8 @@ extension TiebaSimpleRowModel {
         fallbackSize: 12, fallbackWeight: 400
       )
       let timeBlock = makeBlock(
-        text: row.time, width: bodyWidth,
+        // 时间来自本地格式化。辅助字号下绝对日期与时分可分行显示。
+        text: row.time, lines: 0, width: bodyWidth,
         sizeOverride: row.timeSize, weightOverride: row.timeWeight, lineHeightOverride: row.timeLineHeight,
         fallbackSize: 11, fallbackWeight: 400
       )

@@ -968,7 +968,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       !(currentPost(id: post.id) ?? post).isAgree,
       item: isParent ? parentLikeItem(id: post.id) : .postLike(post.id),
       postId: post.id,
-      objType: isParent ? (isParentFirstFloor ? 3 : 1) : 2
+      objType: isParent ? (isParentFirstFloor ? 3 : 1) : 2,
+      total: Double((currentPost(id: post.id) ?? post).agreeNum)
     )
   }
 

@@ -12,6 +12,11 @@
 
 import UIKit
 
+/// 由列表宿主指定行右侧避让距离。未设置的页面（包括首页）仍用整行宽。
+struct TiebaFeedActionClearance: UITraitDefinition {
+  static let defaultValue: CGFloat = 0
+}
+
 // MARK: - 测量块
 
 /// 一行的各块高度与单行文本宽度（测量一次；plan() 只用它做算术）。
@@ -55,9 +60,8 @@ nonisolated struct TiebaFeedRowBlocks {
   let chipWidth: CGFloat?
   let actionHeight: CGFloat?
   let displayNameWidth: CGFloat
-  let handleWidth: CGFloat?
-  let timeWidth: CGFloat?
-  let ipWidth: CGFloat?
+  let metaWidth: CGFloat?
+  let metaHeight: CGFloat
   let showMoreWidth: CGFloat?
   let replyWidth: CGFloat
   let shareWidth: CGFloat
@@ -76,7 +80,6 @@ nonisolated struct TiebaFeedRowLayoutPlan {
   let displayNameFrame: CGRect?
   /// 名字行尾部元信息（@昵称 + 时间）的矩形——一个 label（见 metaAttributed）。
   let metaFrame: CGRect?
-  let ipFrame: CGRect?
   let titleFrame: CGRect?
   let abstractFrame: CGRect?
   /// 「显示更多」的**命中**矩形（文本矩形外扩 6pt，等价旧实现 hitSlop=6；
@@ -103,10 +106,7 @@ nonisolated struct TiebaFeedRowLayoutPlan {
   let chipFrame: CGRect?
   let chipAvatarFrame: CGRect?
   let chipTextFrame: CGRect?
-  let actionRowFrame: CGRect?
-  let actionButtonFrames: [CGRect]
-  let actionIconFrames: [CGRect]
-  let actionLabelFrames: [CGRect]
+  let actions: TiebaFeedActions?
   /// 右上角 26×26 菜单钮（旧实现 closeButton 样式）；无菜单行为 nil。
   let menuButtonFrame: CGRect?
   // 置顶横幅
@@ -178,8 +178,6 @@ nonisolated enum TiebaFeedRowLayout {
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
   static let longTextWeightedChars: CGFloat = 120
   static let topTitleMax = 28
-  // 信息流从左到右依次为分享、评论、点赞。保留事件索引 0 回复、1 分享、2 点赞。
-  static let actionDisplayOrder = [1, 0, 2]
   static let actionRowMinHeight: CGFloat = 30
   static let actionIconSize: CGFloat = 19
   static let actionIconGap: CGFloat = 5

@@ -51,7 +51,6 @@ extension TiebaFeedRowLayout {
         avatarFrame: nil,
         displayNameFrame: nil,
         metaFrame: nil,
-        ipFrame: nil,
         titleFrame: nil,
         abstractFrame: nil,
         showMoreFrame: nil,
@@ -69,10 +68,7 @@ extension TiebaFeedRowLayout {
         chipFrame: nil,
         chipAvatarFrame: nil,
         chipTextFrame: nil,
-        actionRowFrame: nil,
-        actionButtonFrames: [],
-        actionIconFrames: [],
-        actionLabelFrames: [],
+        actions: nil,
         menuButtonFrame: nil,
         bannerIconFrame: iconFrame,
         bannerBadgeFrame: badgeFrame,
@@ -83,25 +79,7 @@ extension TiebaFeedRowLayout {
     // ── 头部 ──
     let headerTop = cardY + cardPaddingTop
     let nameRowHeight = geometry.lineHeights.subhead
-    // AX1+：名字与时间/句柄拆成上下两行，避免把「发帖于…」挤成省略号。
-    // issue #16：搜索卡恒走两行头部（名字 / 时间·吧名），与 AX 分支同一套几何。
-    let stacksHeaderForAccessibility = blocks.searchStyle
-      || geometry.fonts.displayName.pointSize >= 28
-    let hasMeta = blocks.handleWidth != nil || blocks.timeWidth != nil
-    let ipHeight = geometry.fonts.ip.lineHeight
-    let stackedContentHeight = nameRowHeight
-      + (stacksHeaderForAccessibility && hasMeta ? 1 + nameRowHeight : 0)
-      + (blocks.ipWidth == nil ? 0 : 1 + ipHeight)
-    let headerHeight = stacksHeaderForAccessibility
-      ? max(TiebaFeedRowLayout.avatarSize, stackedContentHeight)
-      : blocks.headerHeight
     let avatarFrame = CGRect(x: innerX, y: headerTop, width: avatarSize, height: avatarSize)
-    let nameContentHeight = nameRowHeight + (blocks.ipWidth == nil ? 0 : 1 + ipHeight)
-    let nameTop = stacksHeaderForAccessibility
-      ? headerTop
-      : headerTop + max((headerHeight - nameContentHeight) / 2, 0)
-    // 右上角「更多」钮在 headerRow 里参与 flex 布局（26pt +
-    // headerRow gap 10），名字行可用宽度必须让位，否则长名会压到按钮下面。
     let menuButtonFrame: CGRect? = blocks.showsMenu
       ? CGRect(
           x: innerX + geometry.contentWidth - menuButtonSize,
@@ -110,84 +88,41 @@ extension TiebaFeedRowLayout {
           height: menuButtonSize
         )
       : nil
-    // 名字列左界：普通行 = 正文列（已含头像缩进）；搜索卡正文列贴着头像左边，
-    // 名字/元信息仍要让开头像 + 间距，否则会和头像重叠。
-    let nameX = blocks.flushContent ? innerX + contentIndent : contentX
-    let nameRowWidth = max(contentW - (nameX - contentX), 0)
-    let availableNameWidth = max(
-      nameRowWidth - (blocks.showsMenu ? menuButtonSize + headerTextGap : 0),
-      0
+    // 通栏/缩进档的头像、名字列相同。先扣掉菜单，再按元信息自然宽度分配昵称。
+    let nameX = innerX + contentIndent
+    let header = TiebaFeedHeaderSizing(
+      column: geometry.textColumnWidth, menuSide: menuButtonFrame?.width ?? 0,
+      gap: headerTextGap, name: blocks.displayNameWidth,
+      nameSize: geometry.fonts.displayName.pointSize, lineHeight: nameRowHeight,
+      meta: blocks.metaWidth, search: blocks.searchStyle
     )
-
-    let displayNameWidth = min(blocks.displayNameWidth, availableNameWidth)
-    let displayNameFrame = CGRect(x: nameX, y: nameTop, width: displayNameWidth, height: nameRowHeight)
-    // 名字行的硬右界 = nameX + availableNameWidth（让位 × 钮后与旧实现的
-    // 名字列宽一致）；handle/time 依次排在 displayName 之后、超宽即截断。
-    let nameRowRight = nameX + availableNameWidth
-    var nameCursor = displayNameFrame.maxX
-    // 元信息（@昵称 + 时间）是**一个** label：宽度 = 两段自然宽 + 段间 4pt（段间空隙
-    // 由模型侧烘进 kern，见 metaAttributed）。只有一段时不含段间空隙。
+    let nameTop = header.stacked ? headerTop : headerTop + max((blocks.headerHeight - nameRowHeight) / 2, 0)
+    let displayNameFrame = CGRect(
+      x: nameX, y: nameTop, width: header.nameWidth, height: nameRowHeight
+    )
     var metaFrame: CGRect?
-    let handleWidth = blocks.handleWidth ?? 0
-    let timeWidth = blocks.timeWidth ?? 0
-    if hasMeta {
-      if stacksHeaderForAccessibility {
-        metaFrame = CGRect(
-          x: nameX,
-          y: displayNameFrame.maxY + 1,
-          width: nameRowWidth,
-          height: nameRowHeight
-        )
-        nameCursor = nameX
-      } else {
-        let x = nameCursor + headerTextGap
-        let gapBetween = (blocks.handleWidth != nil && blocks.timeWidth != nil) ? headerTextGap : 0
-        let width = max(min(handleWidth + gapBetween + timeWidth, nameRowRight - x), 0)
-        // 名字（17pt）与元信息（13pt）同框高并排：字号不同 ⇒ 基线差约 1.5pt，
-        // 元信息要按基线差值下移，否则「发帖于…」看起来比名字高、中线不齐。
-        let metaBaselineShift = max(
-          TiebaFeedRowLayout.baselineOffsetFromTop(
-            font: geometry.fonts.displayName, lineHeight: nameRowHeight
-          ) - TiebaFeedRowLayout.baselineOffsetFromTop(
-            font: geometry.fonts.time, lineHeight: nameRowHeight
-          ),
-          0
-        )
-        metaFrame = CGRect(
-          x: x, y: nameTop + metaBaselineShift, width: width, height: nameRowHeight
-        )
-        nameCursor = x + width
-      }
-    }
-    var ipFrame: CGRect?
-    if blocks.ipWidth != nil {
-      let y: CGFloat
-      if stacksHeaderForAccessibility, let metaFrame {
-        y = metaFrame.maxY + 1
-      } else {
-        y = nameTop + nameRowHeight + 1
-      }
-      ipFrame = CGRect(x: nameX, y: y, width: nameRowWidth, height: ipHeight)
+    if blocks.metaWidth != nil {
+      // 同行保持原来的基线修正，拆行则从名字和菜单下方开始。
+      let shift = header.stacked ? header.metaTop : max(
+        baselineOffsetFromTop(font: geometry.fonts.displayName, lineHeight: nameRowHeight)
+          - baselineOffsetFromTop(font: geometry.fonts.time, lineHeight: nameRowHeight),
+        0
+      )
+      metaFrame = CGRect(
+        x: header.stacked ? nameX : displayNameFrame.maxX + headerTextGap,
+        y: nameTop + shift, width: header.metaWidth, height: blocks.metaHeight
+      )
     }
 
-    // ── 内容列（顺序与旧实现内容列子节点一致：正文 → 媒体 → 引用 → chip → 操作栏）──
-    // 两行头部（AX 放大字号 / 搜索卡）时，名字行与元信息行实际只排到
-    // stackedContentHeight，而 headerHeight 取 max(avatarSize, …) 可能比它高：
-    // 直接按 headerHeight 落正文会让标题压到「发帖于…」行上（issue #16 反馈
-    // 「完全没有间隔」）。显式从头部实际排布高度之下起排；单行头部保持原公式。
-    // 正文列贴着头像左边（flushContent）时，头像底边正好在正文列上方：不能再用
-    // 单行头部的 -6pt 上提（那是给"缩进到名字列"的正文用的视觉对齐，flush 之后
-    // 标题会顶到头像底边上，issue #16 反馈"标题完全贴着头像下边缘"）。flush 行
-    // 统一按「头部实际高度与头像底边取大 + 12pt」起排。
-    let flushContentTopGap = TiebaFeedRowLayout.flushContentTopGap
+    // 正文从实际排版的最下沿起排，包括跨行的绝对时间。通栏还要避让头像。
+    let textBottom = max(displayNameFrame.maxY, metaFrame?.maxY ?? 0)
     var cursor: CGFloat
     if blocks.flushContent {
-      let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
-      cursor = headerBottom + flushContentTopGap
-    } else if stacksHeaderForAccessibility {
-      cursor = headerTop + stackedContentHeight + 8
+      cursor = max(avatarFrame.maxY, textBottom) + flushContentTopGap
+    } else if header.stacked {
+      cursor = textBottom + 8
     } else {
-      cursor = headerTop + headerHeight + contentColumnTopOffset
+      cursor = max(headerTop + blocks.headerHeight + contentColumnTopOffset, textBottom)
     }
     var placedAny = false
     func nextChildY() -> CGFloat {
@@ -315,7 +250,8 @@ extension TiebaFeedRowLayout {
     var chipFrame: CGRect?
     var chipAvatarFrame: CGRect?
     var chipTextFrame: CGRect?
-    if let chipHeight = blocks.chipHeight, let chipWidth = blocks.chipWidth {
+    if let chipHeight = blocks.chipHeight, let naturalWidth = blocks.chipWidth {
+      let chipWidth = min(naturalWidth, contentW)
       let y = nextChildY()
       chipFrame = CGRect(x: contentX, y: y, width: chipWidth, height: chipHeight)
       let avatarY = y + (chipHeight - chipAvatarSize) / 2
@@ -323,53 +259,25 @@ extension TiebaFeedRowLayout {
       chipTextFrame = CGRect(
         x: chipAvatarFrame!.maxX + chipGap,
         y: y + (chipHeight - geometry.lineHeights.chipText) / 2,
-        width: max(chipWidth - chipPadding * 2 - chipAvatarSize - chipGap - 4, 0) + 4,
+        width: max(chipWidth - chipPadding * 2 - chipAvatarSize - chipGap, 0),
         height: geometry.lineHeights.chipText
       )
       cursor += chipHeight
     }
 
-    var actionRowFrame: CGRect?
-    let actionCount = blocks.actionHeight == nil ? 0 : actionDisplayOrder.count
-    var actionButtonFrames = Array(repeating: CGRect.zero, count: actionCount)
-    var actionIconFrames = Array(repeating: CGRect.zero, count: actionCount)
-    var actionLabelFrames = Array(repeating: CGRect.zero, count: actionCount)
+    var actions: TiebaFeedActions?
     if let actionHeight = blocks.actionHeight {
-      // 整张卡片的内容区三等分，正文缩进和计数位数都不改变按键的中心与热区。
-      let columnWidth = geometry.contentWidth / CGFloat(actionDisplayOrder.count)
-      let available = max(columnWidth - 8, 0)
-      let iconSize = min(actionIconSize, available)
-      let gap = min(actionIconGap, available - iconSize)
-      let textWidths = [blocks.replyWidth, blocks.shareWidth, blocks.likeWidth]
-      // 极窄屏或辅助字号时三列一起改为上图下文，避免数字末尾的计量单位被截掉。
-      let stacked = (textWidths.max() ?? 0) * 0.85 > available - iconSize - gap
-      let visualHeight = stacked ? iconSize + 2 + actionHeight : actionHeight
-      let hitHeight = max(visualHeight, 44)
-      let visualTop = nextChildY() + actionRowTopGap
-      let hitTop = visualTop - (hitHeight - visualHeight) / 2
-      let row = CGRect(x: innerX, y: hitTop, width: geometry.contentWidth, height: hitHeight)
-      actionRowFrame = row
+      let layout = TiebaFeedActions(
+        x: innerX, visualTop: nextChildY() + actionRowTopGap, width: geometry.contentWidth,
+        iconSize: actionIconSize, iconGap: actionIconGap, textHeight: actionHeight,
+        reply: blocks.replyWidth, share: blocks.shareWidth, like: blocks.likeWidth
+      )
+      actions = layout
+      let hitTop = layout.row.minY
       if let more = showMoreFrame, more.maxY > hitTop {
         showMoreFrame = CGRect(x: more.minX, y: more.minY, width: more.width, height: max(0, hitTop - more.minY))
       }
-      for (column, index) in actionDisplayOrder.enumerated() {
-        let button = CGRect(
-          x: row.minX + CGFloat(column) * columnWidth, y: hitTop,
-          width: columnWidth, height: hitHeight
-        )
-        let textWidth = min(textWidths[index], stacked ? available : available - iconSize - gap)
-        let iconX = button.midX - (stacked ? iconSize : iconSize + gap + textWidth) / 2
-        actionButtonFrames[index] = button
-        actionIconFrames[index] = CGRect(
-          x: iconX, y: stacked ? visualTop : row.midY - iconSize / 2, width: iconSize, height: iconSize
-        )
-        actionLabelFrames[index] = CGRect(
-          x: stacked ? button.midX - textWidth / 2 : iconX + iconSize + gap,
-          y: stacked ? visualTop + iconSize + 2 : visualTop,
-          width: textWidth, height: actionHeight
-        )
-      }
-      cursor += visualHeight + actionRowTopGap
+      cursor += layout.visualHeight + actionRowTopGap
     }
 
     let cardHeight = cursor + geometry.surface.paddingBottom - cardY
@@ -379,7 +287,6 @@ extension TiebaFeedRowLayout {
       avatarFrame: avatarFrame,
       displayNameFrame: displayNameFrame,
       metaFrame: metaFrame,
-      ipFrame: ipFrame,
       titleFrame: titleFrame,
       abstractFrame: abstractFrame,
       showMoreFrame: showMoreFrame,
@@ -397,10 +304,7 @@ extension TiebaFeedRowLayout {
       chipFrame: chipFrame,
       chipAvatarFrame: chipAvatarFrame,
       chipTextFrame: chipTextFrame,
-      actionRowFrame: actionRowFrame,
-      actionButtonFrames: actionButtonFrames,
-      actionIconFrames: actionIconFrames,
-      actionLabelFrames: actionLabelFrames,
+      actions: actions,
       menuButtonFrame: menuButtonFrame,
       bannerIconFrame: nil,
       bannerBadgeFrame: nil,

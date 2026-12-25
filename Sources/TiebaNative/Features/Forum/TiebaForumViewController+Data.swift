@@ -290,7 +290,8 @@ extension TiebaForumViewController {
     }
     let visibleBefore = page == 1 ? 0 : makeTypedInputs().count
     var threads = result.threads
-    likeSubmitter.reconcile(&threads, since: result.isFromCache ? 0 : mark.likes)
+    likeSubmitter.reconcile(
+      &threads, since: result.isFromCache ? 0 : mark.likes, fetchedAt: result.cachedAt)
     rowInputsVersion += 1
     if page == 1 {
       buckets[tab] = threads

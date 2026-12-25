@@ -157,6 +157,12 @@ extension TiebaPostRowView {
     likeIcon.isAccessibilityElement = false
     // M-B ⑤：点赞计数等宽数字，数字变化（999→1.0万）不抖宽。
     likeLabel.font = TiebaPostRowLayout.likeCountFont
+    // 楼层号、赞数的 frame 最宽是一整列，继续放大会丢掉末尾数字或计量单位。
+    for label in [floorLabel, likeLabel] {
+      label.adjustsFontSizeToFitWidth = true
+      label.minimumScaleFactor = 0.5
+      label.baselineAdjustment = .alignCenters
+    }
     likeLabel.isAccessibilityElement = false
     addSubview(likeLabel)
     addSubview(likeControl)

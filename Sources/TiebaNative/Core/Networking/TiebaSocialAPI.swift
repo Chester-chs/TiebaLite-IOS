@@ -224,7 +224,14 @@ enum TiebaSocialAPI {
 
   /// 签名 JSON 通道（tiebac）。非 private：TiebaFeedAPI 的不感兴趣上报复用同一份
   /// common params / sign / st 参数（签名链与表单通道同值）。
-  static func signedPost(path: String, fields: [String: String]) async throws -> [String: Any] {
+  static func signedPost(
+    path: String, fields: [String: String], owner: TiebaInteractionAccount? = nil
+  ) async throws -> [String: Any] {
+    // 页面通过检查后，真正开始组包前仍可能发生切号。
+    if let owner {
+      guard await owner.isCurrent, TiebaBackgroundSnapshot.shared.uid == owner.uid
+      else { throw TiebaAccountChangedError() }
+    }
     var params = commonParams()
     params.merge(stParams()) { _, new in new }
     params.merge(fields) { _, new in new }
@@ -246,6 +253,11 @@ enum TiebaSocialAPI {
     if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
     if !cookies.isEmpty { headers["Cookie"] = cookies.joined(separator: "; ") }
 
+    // 组包期间换过账号（含 A→B→A）就丢弃。后续传输只使用已经构造好的请求。
+    if let owner {
+      guard await owner.isCurrent, TiebaBackgroundSnapshot.shared.uid == owner.uid
+      else { throw TiebaAccountChangedError() }
+    }
     let response = try await TiebaHttpClient.shared.send(
       urlString: "https://tiebac.baidu.com\(path)",
       method: "POST",
@@ -259,6 +271,9 @@ enum TiebaSocialAPI {
     guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
     else { throw TiebaForumAPIError.invalidResponse }
     try assertNoError(object)
+    if owner != nil, !TiebaInteractionResponse.confirmed(object) {
+      throw TiebaForumAPIError.invalidResponse
+    }
     return object
   }
 
@@ -335,10 +350,10 @@ enum TiebaSocialAPI {
       let message = TiebaJSON.string(object, "error_msg", "msg")
         ?? TiebaJSON.string(protoError, "error_msg", "errorMsg")
         ?? "API error: \(code)"
-      throw TiebaForumAPIError.api(code: Int32(code), message: message)
+      throw TiebaForumAPIError.api(code: Int32(clamping: code), message: message)
     }
     if let raw = TiebaJSON.int(object, "code"), raw != 0, raw != 1 {
-      throw TiebaForumAPIError.api(code: Int32(raw), message: TiebaJSON.string(object, "message", "msg") ?? "API returned code: \(raw)")
+      throw TiebaForumAPIError.api(code: Int32(clamping: raw), message: TiebaJSON.string(object, "message", "msg") ?? "API returned code: \(raw)")
     }
   }
 }

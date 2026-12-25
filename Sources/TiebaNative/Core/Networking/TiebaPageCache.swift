@@ -276,12 +276,14 @@ final class TiebaPageCache: @unchecked Sendable {
   func store(
     scope: TiebaPageCacheScope,
     payload: Data,
-    ttl: TimeInterval
+    ttl: TimeInterval,
+    requestedAt: Int64? = nil
   ) {
     guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return }
-    // L1 同步写内存（纯内存，无 I/O）；L2 排进串行队列异步落盘，主线程不等。
-    storeMemory(scope: scope, entry: Self.makeEntry(payload: payload, ttl: ttl))
-    enqueueStore(scope: scope, payload: payload, ttl: ttl)
+    // 吧列表用请求开始时间比较赞的先后。L1 与 L2 写入相同的来源时间。
+    let entry = Self.makeEntry(payload: payload, ttl: ttl, requestedAt: requestedAt)
+    storeMemory(scope: scope, entry: entry)
+    enqueueStore(scope: scope, payload: payload, ttl: ttl, requestedAt: requestedAt)
   }
 
   /// 只写 L1 内存：预热/网络成功路径用它保证用户点进来立刻内存命中。
@@ -290,11 +292,13 @@ final class TiebaPageCache: @unchecked Sendable {
     storeMemory(scope: scope, entry: Self.makeEntry(payload: payload, ttl: ttl))
   }
 
-  private static func makeEntry(payload: Data, ttl: TimeInterval) -> TiebaPageCacheEntry {
+  private static func makeEntry(
+    payload: Data, ttl: TimeInterval, requestedAt: Int64? = nil
+  ) -> TiebaPageCacheEntry {
     let now = nowMilliseconds()
     return TiebaPageCacheEntry(
       payload: payload,
-      fetchedAt: now,
+      fetchedAt: requestedAt ?? now,
       expiresAt: now + Int64(max(ttl, 1) * 1000),
       lastAccessAt: now
     )
@@ -302,7 +306,9 @@ final class TiebaPageCache: @unchecked Sendable {
 
   /// L2 落盘：排进串行 IO 队列（按调用顺序执行），调用方不等结果。
   /// 失败等价于一次缓存 miss，不影响业务正确性（enqueue 内部只 DEBUG 记日志）。
-  private func enqueueStore(scope: TiebaPageCacheScope, payload: Data, ttl: TimeInterval) {
+  private func enqueueStore(
+    scope: TiebaPageCacheScope, payload: Data, ttl: TimeInterval, requestedAt: Int64? = nil
+  ) {
     guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return }
     let now = Self.nowMilliseconds()
     let expiresAt = now + Int64(max(ttl, 1) * 1000)
@@ -340,7 +346,7 @@ final class TiebaPageCache: @unchecked Sendable {
           TiebaSQLiteCore.transient()
         )
       }
-      sqlite3_bind_int64(statement, 6, now)
+      sqlite3_bind_int64(statement, 6, requestedAt ?? now)
       sqlite3_bind_int64(statement, 7, expiresAt)
       sqlite3_bind_int64(statement, 8, now)
       sqlite3_bind_int64(statement, 9, byteCount)

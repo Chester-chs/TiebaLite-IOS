@@ -230,6 +230,35 @@ extension TiebaSearchViewController {
     )
   }
 
+  func reloadForAccount() {
+    requestSeq += 1
+    threadGeneration += 1
+    suggestTask?.cancel()
+    remoteSuggestions = []
+    cancelUIDMatch()
+    refreshHistory()
+    searchedTabs = []
+    threadHits = []
+    userHits = []
+    forumHits = []
+    displayedRows = []
+    expandedIds = []
+    prefetched = nil
+    prefetchingPage = 0
+    hasMore = false
+    page = 1
+    isLoading = false
+    isUserRefresh = false
+    revealPending = false
+    list.endRefreshing()
+    list.footerState = .none
+    guard hasSearched, !keyword.isEmpty else { return }
+    if let uid = Self.numericTiebaUid(in: keyword), activeTab == .user {
+      startUIDMatch(tiebaUid: uid)
+    }
+    runSearch(reset: true)
+  }
+
   func runSearch(reset: Bool) {
     guard !keyword.isEmpty else { return }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
@@ -243,6 +272,7 @@ extension TiebaSearchViewController {
       // 页码、预取页和展开记录都是贴桶的，搜吧、搜人时不能动，否则切回贴 tab 会从第 2 页重拉。
       switch target {
       case .thread:
+        threadGeneration += 1
         threadHits = []
         page = 1
         prefetched = nil
@@ -259,16 +289,20 @@ extension TiebaSearchViewController {
       showState(.loading)
     }
     Task { @MainActor in
+      guard seq == requestSeq else { return }
       defer {
         if seq == requestSeq { isLoading = false }
       }
       do {
         switch target {
         case .thread:
-          let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
+          let mark = likeSubmitter.mark
+          let result = try await TiebaSearchAPI.threads(
+            keyword: keyword, page: requestPage, order: order, account: .current)
           guard seq == requestSeq else { return }
           let hits = dedupedThreads(
-            visibleThreadHits(result.hits), excluding: reset ? [] : Set(threadHits.map(\.id)))
+            visibleThreadHits(preparedHits(result.hits, since: mark)),
+            excluding: reset ? [] : Set(threadHits.map(\.id)))
           threadHits = reset ? hits : threadHits + hits
           page = requestPage
           hasMore = result.hasMore
@@ -372,32 +406,50 @@ extension TiebaSearchViewController {
     prefetchingPage = next
     let word = keyword
     let sortOrder = order
+    let generation = threadGeneration
     Task { @MainActor in
+      guard generation == threadGeneration else { return }
       defer {
-        if prefetchingPage == next { prefetchingPage = 0 }
+        if generation == threadGeneration, prefetchingPage == next { prefetchingPage = 0 }
       }
+      let mark = likeSubmitter.mark
       guard let result = try? await TiebaSearchAPI.threads(
-        keyword: word, page: next, order: sortOrder
+        keyword: word, page: next, order: sortOrder, account: .current
       ) else { return }
-      // 响应回来时用户可能已经改词/改排序/翻页：只在"游标没动"时才收下。
-      guard word == keyword, sortOrder == order, page + 1 == next, !isLoading else { return }
+      guard generation == threadGeneration, word == keyword, sortOrder == order,
+            page + 1 == next, !isLoading else { return }
       prefetched = PrefetchedPage(
         keyword: word, order: sortOrder, page: next,
-        hits: result.hits, hasMore: result.hasMore
+        hits: preparedHits(result.hits, since: mark), hasMore: result.hasMore
       )
     }
   }
 
-  /// 拉黑/屏蔽词过滤（审计 B8）：贴子结果落地前过 TiebaPostBlockFilter。
-  /// 屏蔽作者只在本地 removeAll 行不够——重搜/翻页/预取命中时同一批内容会复活，
-  /// 所以过滤放在每次写 threadHits 的入口（runSearch 两个分支 + 预取消费）。
-  /// 本机赞过的帖子也在这里点亮，接口不说自己赞没赞过。
-  private func visibleThreadHits(_ found: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
+  /// 普通结果和预取结果只初始化一次。预取到触底之间按帖收通知，消费时不再重置基数。
+  private func preparedHits(
+    _ found: [TiebaSearchAPI.ThreadHit], since mark: Int
+  ) -> [TiebaSearchAPI.ThreadHit] {
     var hits = found
     for index in hits.indices {
-      let known = likeSubmitter.knownLike(threadId: hits[index].id)
-      hits[index].resetLike(shown: known?.shown ?? false, confirmed: known?.confirmed)
+      let id = hits[index].id
+      let known = likeSubmitter.knownLike(threadId: id)
+      let overlap = likeSubmitter.overlappingLike(threadId: id, since: mark)
+      let check = overlap != nil && overlap?.reading == nil
+      if overlap != nil, likeSubmitter.overlappingLike(threadId: id, since: likeSubmitter.mark) != nil {
+        let total = hits[index].item.zanNum
+        hits[index].pendingCount = (mark, total)
+      }
+      hits[index].reading = overlap?.reading ?? TiebaLikeReading(
+        total: hits[index].item.zanNum, includesMe: check ? nil : known?.confirmed)
+      hits[index].needsCountCheck = check
+      hits[index].showLike(known?.shown ?? false)
+      if check { checkCountAfterSubmission(id: id) }
     }
+    return hits
+  }
+
+  /// 预取后可能才拉黑，消费时再过一遍屏蔽表。
+  private func visibleThreadHits(_ hits: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
     let filter = TiebaPostBlockFilter.load()
     guard !filter.isEmpty || !filter.users.isEmpty else { return hits }
     return hits.filter { hit in

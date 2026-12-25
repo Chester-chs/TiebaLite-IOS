@@ -455,6 +455,7 @@ public final class TiebaSimpleRowView: UIView {
       subtitleLabel.numberOfLines = model.contentBlock?.lines ?? 1
       setText(subtitleLabel, model.contentBlock)
       setText(threadLabel, model.threadBlock)
+      timeLabel.numberOfLines = model.timeBlock?.lines ?? 1
       setText(timeLabel, model.timeBlock)
     case .section:
       setText(titleLabel, model.titleBlock)

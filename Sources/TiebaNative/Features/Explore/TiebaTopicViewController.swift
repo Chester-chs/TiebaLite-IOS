@@ -60,7 +60,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = .systemBackground
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
-    likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
+    likeSubmitter.onAccountChange = { [weak self] in self?.reloadForAccount() }
     likeSubmitter.onLikeChange = { [weak self] threadId, liked in
       self?.applyLike(threadId: threadId, liked: liked)
     }
@@ -232,14 +232,19 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     isLoadingMore = false
     list.footerState = threads.isEmpty ? .hidden : (hasMore ? .more : .none)
     if threads.isEmpty { showState(.loading) }
+    let generation = loadGeneration
     Task { @MainActor in
+      guard generation == loadGeneration else { return }
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
+        if generation == loadGeneration {
+          isLoading = false
+          isUserRefresh = false
+          list.endRefreshing()
+        }
       }
       do {
         let result = try await fetchPage(1)
+        guard generation == loadGeneration else { return }
         detail = result
         threads = TiebaExploreFeedViewController.uniqueById(visibleThreads(result.threads))
         hasMore = result.hasMore
@@ -255,6 +260,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
+        guard generation == loadGeneration else { return }
         if threads.isEmpty {
           showError(error.localizedDescription)
         } else {
@@ -296,14 +302,11 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  /// 拉一页。途中换了账号的话，回来的红心是上一个账号的，按没赞显示（同 clearLikes）。
   private func fetchPage(_ number: Int) async throws -> TiebaTopicDetail {
-    let uid = TiebaSession.activeUid
+    let account = TiebaInteractionAccount.current
     let mark = likeSubmitter.mark
     var result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: number)
-    if uid != TiebaSession.activeUid {
-      for index in result.threads.indices { result.threads[index].hasAgree = false }
-    }
+    guard account.isCurrent else { throw CancellationError() }
     likeSubmitter.reconcile(&result.threads, since: mark)
     return result
   }
@@ -365,7 +368,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func showList() {
     // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
+    let generation = loadGeneration
     list.revealWhenReady { [weak self] in
+      guard self?.loadGeneration == generation else { return }
       self?.stateView.isHidden = true
       self?.list.isHidden = false
       self?.clearStateHeader()
@@ -531,7 +536,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     TiebaSceneHaptics.fire("like")
     applyLike(threadId: threadId, liked: next)
     likeSubmitter.submit(
-      threadId: threadId, knownFirstPostId: current.firstPostId, liked: next
+      threadId: threadId, knownFirstPostId: current.firstPostId, liked: next, total: current.zanNum
     ) { [weak self] outcome in
       guard let self else { return }
       applyLike(threadId: threadId, liked: outcome.liked)
@@ -547,12 +552,22 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     if changed { publish(fresh: false) }
   }
 
-  /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
-  private func clearLikes() {
-    guard threads.contains(where: { $0.hasAgree }) else { return }
-    for index in threads.indices { threads[index].hasAgree = false }
-    // 首屏还没拿到页键时同页发布会落空，只能整页发。
-    publish(fresh: driver.pageKey.isEmpty)
+  private func reloadForAccount() {
+    loadGeneration += 1
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
+    list.endRefreshing()
+    threads = []
+    displayedThreads = []
+    expandedIds = []
+    lastWarmupRange = nil
+    detail = nil
+    list.headerSpec = nil
+    page = 1
+    hasMore = false
+    publish(fresh: true)
+    reload()
   }
 
   private func blockAuthor(_ item: TiebaTypedFeedItem) {

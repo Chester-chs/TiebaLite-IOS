@@ -67,7 +67,8 @@ extension TiebaFeedRowView {
     // 在应用卡面阴影前落定 bounds，避免拿到上一行的 shadowPath。
     if !model.isTopBanner { cardView.frame = plan.cardFrame }
     updateFeedSurfaceAppearance()
-    updateAccessibilityElements()
+    // 复用后等菜单和操作栏位置都落定，再计算读屏触控框。
+    defer { updateAccessibilityElements() }
 
     if model.isTopBanner {
       bannerView.frame = plan.cardFrame
@@ -166,19 +167,14 @@ extension TiebaFeedRowView {
       chipView.layer.cornerRadius = chipRadius
     }
 
+    let clearance = traitCollection[TiebaFeedActionClearance.self]
     for (index, item) in actionItems.enumerated() {
-      guard index < plan.actionButtonFrames.count,
-            index < plan.actionIconFrames.count,
-            index < plan.actionLabelFrames.count else {
-        break
-      }
-      let button = plan.actionButtonFrames[index]
+      guard let frames = plan.actions?.frames(at: index, rightClearance: clearance) else { break }
+      let button = frames.button
       item.frame = plan.cardRect(button) ?? .zero
-      let icon = plan.actionIconFrames[index]
-      let label = plan.actionLabelFrames[index]
       item.layout(
-        iconFrame: icon.offsetBy(dx: -button.minX, dy: -button.minY),
-        labelFrame: label.offsetBy(dx: -button.minX, dy: -button.minY)
+        iconFrame: frames.icon.offsetBy(dx: -button.minX, dy: -button.minY),
+        labelFrame: frames.label.offsetBy(dx: -button.minX, dy: -button.minY)
       )
     }
 
