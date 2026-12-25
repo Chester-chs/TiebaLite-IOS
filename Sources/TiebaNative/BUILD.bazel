@@ -19,6 +19,7 @@ exports_files([
     "Proto/proto-descriptors.json",
     # Tests/ 里直接编译 Foundation-only 的纯逻辑文件做回归测试（不引入 UIKit 依赖）。
     "Core/TiebaURLQueryValue.swift",
+    "Core/TiebaHTMLText.swift",
     "Core/TiebaEmoji.swift",
     "Core/Tables/TiebaTransliteration.swift",
     "Core/TiebaAdaptiveThrottle.swift",

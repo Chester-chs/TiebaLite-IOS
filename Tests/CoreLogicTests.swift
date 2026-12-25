@@ -23,6 +23,21 @@ final class CoreLogicTests: XCTestCase {
     XCTAssertEqual(TiebaFeedPaging.consecutivePages([2, 3]) { $0 != 2 }, [2])
   }
 
+  // MARK: - 搜索摘要转纯文本
+
+  func testPlainTextDecodesEntitiesWithoutTags() {
+    XCTAssertEqual(TiebaHTMLText.plain("回应网友&quot;回去做手机&quot;时说"), "回应网友\"回去做手机\"时说")
+    XCTAssertEqual(TiebaHTMLText.plain("<em>iPhone</em> 18 &amp; Air&nbsp;2"), "iPhone 18 & Air 2")
+    XCTAssertEqual(TiebaHTMLText.plain("a<script>var x = 1;</script>b\n c"), "a b c")
+  }
+
+  func testEntitiesDecodeOnceAndKeepUnknownText() {
+    XCTAssertEqual(TiebaHTMLText.decodeEntities("&amp;lt;b&amp;gt;"), "&lt;b&gt;")
+    XCTAssertEqual(TiebaHTMLText.decodeEntities("&#039;A&#x42;&#39;"), "'AB'")
+    XCTAssertEqual(TiebaHTMLText.decodeEntities("AT&T; R&D &foo; &#0; &"), "AT&T; R&D &foo; &#0; &")
+    XCTAssertEqual(TiebaHTMLText.decodeEntities("没有转义符"), "没有转义符")
+  }
+
   // MARK: - URL 查询值转义集合
 
   func testQueryValueAllowedDropsDelimiters() {

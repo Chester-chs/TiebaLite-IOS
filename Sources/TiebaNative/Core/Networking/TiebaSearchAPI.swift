@@ -285,8 +285,8 @@ enum TiebaSearchAPI {
     return TiebaTypedFeedItem(
       id: id,
       threadId: id,
-      title: TiebaSimpleRowParser.string(item["title"]) ?? "",
-      abstractText: htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
+      title: TiebaHTMLText.decodeEntities(TiebaSimpleRowParser.string(item["title"]) ?? ""),
+      abstractText: TiebaHTMLText.plain(TiebaSimpleRowParser.string(item["content"]) ?? ""),
       forumName: forumName,
       forumAvatar: forumAvatar,
       authorId: TiebaSimpleRowParser.string(user["id"] ?? user["uid"] ?? user["user_id"] ?? user["userId"]) ?? "",
@@ -350,7 +350,7 @@ enum TiebaSearchAPI {
     let fans = TiebaSimpleRowParser.double(
       item["fans_num_ori"] ?? item["fansNumOri"] ?? item["fans_num"]
     ) ?? 0
-    let intro = htmlToText(TiebaSimpleRowParser.string(item["intro"]) ?? "")
+    let intro = TiebaHTMLText.plain(TiebaSimpleRowParser.string(item["intro"]) ?? "")
     var parts: [String] = []
     if !intro.isEmpty { parts.append(intro) }
     if fans > 0 { parts.append("\(TiebaForumFormat.count(Int(fans))) 粉丝") }
@@ -388,8 +388,8 @@ enum TiebaSearchAPI {
     return TiebaTypedSimpleRow(
       variant: .message,
       name: displayName,
-      content: htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
-      threadTitle: TiebaSimpleRowParser.string(item["title"]) ?? "",
+      content: TiebaHTMLText.plain(TiebaSimpleRowParser.string(item["content"]) ?? ""),
+      threadTitle: TiebaHTMLText.decodeEntities(TiebaSimpleRowParser.string(item["title"]) ?? ""),
       time: seconds > 0 ? TiebaTimeText.relative(ms: seconds * 1000) : "",
       avatar: TiebaSimpleRowParser.string(user["portrait"]) ?? "",
       avatarInitial: String(displayName.prefix(1)),
@@ -489,34 +489,6 @@ enum TiebaSearchAPI {
     if let list = value as? [[String: Any]] { return list }
     if let dict = value as? [String: Any] { return Array(dict.values.compactMap { $0 as? [String: Any] }) }
     return nil
-  }
-
-  /// 搜索摘要里的 HTML 去标签：块级标签留空格 + 实体解码。
-  static func htmlToText(_ html: String) -> String {
-    guard html.contains("<") else { return collapse(html) }
-    var text = html
-    for raw in ["script", "style"] {
-      text = text.replacingOccurrences(
-        of: "<\(raw)[^>]*>[\\s\\S]*?</\(raw)>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-    }
-    text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-    let entities = [
-      "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
-      "&#39;": "'", "&apos;": "'", "&hellip;": "…", "&mdash;": "—", "&ldquo;": "“",
-      "&rdquo;": "”", "&middot;": "·", "&copy;": "©",
-    ]
-    for (key, value) in entities {
-      text = text.replacingOccurrences(of: key, with: value, options: .caseInsensitive)
-    }
-    return collapse(text)
-  }
-
-  private static func collapse(_ text: String) -> String {
-    text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 

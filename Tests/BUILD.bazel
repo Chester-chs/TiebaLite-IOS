@@ -15,6 +15,7 @@ swift_test(
         "//Sources/TiebaNative:Core/Routing/TiebaTabLayout.swift",
         "//Sources/TiebaNative:Core/Models/TiebaQualityFilter.swift",
         "//Sources/TiebaNative:Core/Models/TiebaFeedPaging.swift",
+        "//Sources/TiebaNative:Core/TiebaHTMLText.swift",
         "//Sources/TiebaNative:Core/TiebaURLQueryValue.swift",
         "//Sources/TiebaNative:Core/TiebaEmoji.swift",
         "//Sources/TiebaNative:Core/Tables/TiebaTransliteration.swift",
