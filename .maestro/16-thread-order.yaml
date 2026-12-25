@@ -1,0 +1,66 @@
+appId: com.tiebalite.app
+name: 16-thread-order
+---
+# 从消息进帖要停在那条回复上，倒序要从最新一楼开始。用一个 217 页的老帖，楼层和回复 id 是固定的。
+# 帖子内容走真实网络，也可能哪天被删：楼层检查都是可选的，靠截图和命令记录判断。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+# 1. 楼层的 id（2606 楼）。
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://thread/9916162412?postId=152825213625"
+      OPENED_ID: "BackButton"
+- extendedWaitUntil:
+    visible: "第2606楼"
+    timeout: 60000
+    optional: true
+- takeScreenshot: 16-1-landed-floor
+- tapOn:
+    id: "BackButton"
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 30000
+# 2. 楼中楼回复的 id：2606 楼里的第 4 条，不在预览的 3 条里，也要落到 2606 楼。
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://thread/9916162412?postId=152825218969"
+      OPENED_ID: "BackButton"
+- extendedWaitUntil:
+    visible: "第2606楼"
+    timeout: 60000
+    optional: true
+- takeScreenshot: 16-2-landed-subpost
+- tapOn:
+    id: "BackButton"
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 30000
+# 3. 倒序：第一屏是最新的楼层（3930 楼上下），往下翻楼层号接着变小。
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://thread/9916162412"
+      OPENED_ID: "BackButton"
+- tapOn:
+    text: "回复排序"
+    optional: true
+- tapOn:
+    text: "倒序"
+    optional: true
+- extendedWaitUntil:
+    visible: "第39[0-9]{2}楼"
+    timeout: 60000
+    optional: true
+- takeScreenshot: 16-3-newest-first
+- repeat:
+    times: 6
+    commands:
+      - swipe:
+          start: "50%, 80%"
+          end: "50%, 20%"
+          duration: 250
+- takeScreenshot: 16-4-newest-first-scrolled

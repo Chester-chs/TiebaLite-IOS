@@ -69,6 +69,48 @@ final class CoreLogicTests: XCTestCase {
     XCTAssertEqual("❤️".strippedEmoji, "❤")
   }
 
+  // MARK: - 帖子页翻页
+
+  /// 按 217 页的帖子走一遍倒序：首包由服务端给最新楼层，报的页码却是 1。
+  func testDescendingThreadStartsFromLastPageAndWalksBack() {
+    let first = TiebaThreadPaging.first(descending: true)
+    XCTAssertEqual(first, 0)
+    let landed = TiebaThreadPaging.landed(requested: first, reported: 1, total: 217, descending: true)
+    XCTAssertEqual(landed, 217)
+    XCTAssertTrue(
+      TiebaThreadPaging.hasMore(current: landed, total: 217, serverHasMore: true, descending: true))
+    XCTAssertEqual(TiebaThreadPaging.next(after: landed, descending: true), 216)
+    // 翻到第 1 页就到头，服务端那时仍可能说还有。
+    XCTAssertEqual(
+      TiebaThreadPaging.landed(requested: 1, reported: 1, total: 217, descending: true), 1)
+    XCTAssertFalse(
+      TiebaThreadPaging.hasMore(current: 1, total: 217, serverHasMore: true, descending: true))
+  }
+
+  /// 倒序时没给总页数就当只有一页：再往前翻会变成第 0 页，又回到最新楼层。
+  func testDescendingThreadWithoutTotalStops() {
+    let landed = TiebaThreadPaging.landed(requested: 0, reported: 1, total: 0, descending: true)
+    XCTAssertEqual(landed, 1)
+    XCTAssertFalse(
+      TiebaThreadPaging.hasMore(current: landed, total: 0, serverHasMore: true, descending: true))
+  }
+
+  func testAscendingThreadPaging() {
+    XCTAssertEqual(TiebaThreadPaging.first(descending: false), 1)
+    XCTAssertEqual(TiebaThreadPaging.next(after: 3, descending: false), 4)
+    // 带楼层锚点时由服务端定位置，页码以它报的为准。
+    XCTAssertEqual(
+      TiebaThreadPaging.landed(requested: 0, reported: 216, total: 217, descending: false), 216)
+    XCTAssertEqual(
+      TiebaThreadPaging.landed(requested: 0, reported: 0, total: 0, descending: false), 1)
+    XCTAssertTrue(
+      TiebaThreadPaging.hasMore(current: 216, total: 217, serverHasMore: false, descending: false))
+    XCTAssertFalse(
+      TiebaThreadPaging.hasMore(current: 217, total: 217, serverHasMore: true, descending: false))
+    XCTAssertTrue(
+      TiebaThreadPaging.hasMore(current: 1, total: 0, serverHasMore: true, descending: false))
+  }
+
   // MARK: - 转写/搜索折叠
 
   func testTransliterationStripped() {

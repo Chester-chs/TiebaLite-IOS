@@ -12,12 +12,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var screenRightBarItems: [UIBarButtonItem]? { forumBarItems() }
 
   let threadId: String
-  /// 进帖定位锚点（回复 pid）。首包落地、或服务端说这条回复取不到，就清空（见 reload / apply）：
+  /// 进帖定位锚点（回复 pid，可能是楼中楼的）。首包落地、或找不到这条回复，就清空（见 reload / apply）：
   /// 一直带着它，下拉刷新回不到第 1 页。
   var postId: String?
   /// 首包里找到的锚点楼层，等行落地后滚过去。
   var landingPostId: String?
-  /// 锚点被服务端拒绝，正在不带锚点重取；取到了才提示没能定位到那条回复。
+  /// 按锚点找不到那条回复，正在不带锚点重取；取到了才提示没能定位到。
   private var isRetryingWithoutAnchor = false
   let fromFavorites: Bool
   let knownSnapshot: TiebaThreadSnapshot?
@@ -306,20 +306,48 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           self.list.endRefreshing()
         }
       }
+      // 首次进入 / 返回本页：先拿缓存，命中即出内容（SWR 再后台补新）。
+      // 只有下拉刷新才绕过缓存。
+      let preferCache = !isPulled
+      // 断网时下拉也不退回旧缓存：那会把已经翻过的楼层顶掉，还当成刷新成功。
+      let cacheNotBefore = isPulled && self.hasContent ? TiebaPageCache.nowMilliseconds() : 0
       do {
-        let page = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
-          page: 1,
-          postId: self.postId,
-          seeLz: self.seeLz,
-          sort: self.sort,
-          // 首次进入 / 返回本页：先拿缓存，命中即出内容（SWR 再后台补新）。
-          // 只有下拉刷新才绕过缓存。
-          preferCache: !isPulled,
-          // 断网时下拉也不退回旧缓存：那会把已经翻过的楼层顶掉，还当成刷新成功。
-          cacheNotBefore: isPulled && self.hasContent ? TiebaPageCache.nowMilliseconds() : 0
-        )
-        guard self.isCurrent(generation) else { return }
+        let page: TiebaThreadPage
+        if let anchor = self.postId, !anchor.isEmpty {
+          let located = try await TiebaThreadAPI.page(
+            startingAt: anchor,
+            threadId: self.threadId,
+            seeLz: self.seeLz,
+            preferCache: preferCache,
+            cacheNotBefore: cacheNotBefore
+          )
+          guard self.isCurrent(generation) else { return }
+          // 那条回复可能已被删除（推荐流/搜索里「回复：…」卡点进来也走这条路径）：清掉锚点
+          // 重取一次，帖子本体还在就正常打开，只是落不到那一楼。断网、超时、换了账号
+          // 走下面的 catch：锚点留着，重试还能落到那一楼。
+          guard let located else {
+            self.postId = nil
+            self.isRetryingWithoutAnchor = true
+            self.isLoading = false
+            self.reload()
+            return
+          }
+          // 这一页是按楼层顺序取的，排序跟着换成正序，往后翻才接得上。
+          self.postId = located.floorId
+          self.sort = .asc
+          page = located.page
+        } else {
+          page = try await TiebaThreadAPI.page(
+            threadId: self.threadId,
+            page: TiebaThreadPaging.first(descending: self.sort == .desc),
+            postId: nil,
+            seeLz: self.seeLz,
+            sort: self.sort,
+            preferCache: preferCache,
+            cacheNotBefore: cacheNotBefore
+          )
+          guard self.isCurrent(generation) else { return }
+        }
         self.apply(page, replacing: true, generation: generation, editsBefore: edits)
         if isPulled, self.isOnScreen {
           TiebaSceneHaptics.fire("toggle")
@@ -333,17 +361,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
       } catch {
         guard self.isCurrent(generation) else { return }
-        // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
-        // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
-        // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
-        // 落不到被推荐的那一楼。断网、超时、换了账号都不算：锚点留着，重试还能落到那一楼。
-        if let anchored = self.postId, !anchored.isEmpty, Self.isServerRejection(error) {
-          self.postId = nil
-          self.isRetryingWithoutAnchor = true
-          self.isLoading = false
-          self.reload()
-          return
-        }
         self.isRetryingWithoutAnchor = false
         if self.hasContent {
           self.recoverAfterFailedReplace()
@@ -376,7 +393,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       do {
         let page = try await TiebaThreadAPI.page(
           threadId: self.threadId,
-          page: self.currentPage + 1,
+          page: TiebaThreadPaging.next(
+            after: self.currentPage, descending: self.landedSort == .desc),
           postId: nil,
           seeLz: self.landedSeeLz,
           sort: self.landedSort,

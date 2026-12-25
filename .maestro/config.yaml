@@ -22,3 +22,4 @@ executionOrder:
     - 12-switch-and-favorites
     - 13-setting-labels
     - 14-tab-layout
+    - 16-thread-order

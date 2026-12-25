@@ -103,13 +103,14 @@ enum TiebaThreadWarmup {
   /// 单条预热：成功返回 true；失败/取消返回 false 且静默。
   private static func warmOne(_ id: String, preferCache: Bool = false) async -> Bool {
     guard !Task.isCancelled else { return false }
+    let sort = defaultSort()
     do {
       let page = try await TiebaThreadAPI.page(
         threadId: id,
-        page: 1,
+        page: TiebaThreadPaging.first(descending: sort == .desc),
         postId: nil,
         seeLz: false,
-        sort: defaultSort(),
+        sort: sort,
         // 滚动预热传 false = 真发一次网络（true 会命中缓存直接返回，等于不预热）；
         // 按下预载传 true：已有缓存就不必再拉，没有才走网络。
         // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page）。

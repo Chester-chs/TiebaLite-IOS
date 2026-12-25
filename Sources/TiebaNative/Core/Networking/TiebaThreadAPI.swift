@@ -280,6 +280,8 @@ enum TiebaThreadAPI {
   ///
   /// `cacheNotBefore`：早于这个时间取回的缓存一律不用，失败兜底也不用。翻页时传首页的
   /// `fetchedAt` —— 首页是新的、下一页是几小时前的，中间会缺一截楼层。
+  ///
+  /// `page` 从 `TiebaThreadPaging` 取：倒序和带锚点时首包都不是第 1 页。
   static func page(
     threadId: String,
     page: Int,
@@ -307,7 +309,7 @@ enum TiebaThreadAPI {
        ),
        entry.fetchedAt >= cacheNotBefore,
        TiebaPageCache.isScopeCurrent(scope),
-       var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+       var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page, sort: sort) {
       cached.fetchedAt = entry.fetchedAt
       if entry.isFresh() == false {
         scheduleRevalidate(
@@ -334,7 +336,7 @@ enum TiebaThreadAPI {
       )
       // 先取时间再解码、落缓存：这一页自己写进缓存的时间不会早于它。
       let fetchedAt = TiebaPageCache.nowMilliseconds()
-      var result = try await decodePageData(data, threadId: threadId, page: page)
+      var result = try await decodePageData(data, threadId: threadId, page: page, sort: sort)
       result.fetchedAt = fetchedAt
       if TiebaPageCache.isScopeCurrent(scope), isRequestedPage(result, page: page, postId: postId) {
         TiebaPageCache.shared.storeInBackground(
@@ -353,12 +355,72 @@ enum TiebaThreadAPI {
            maxStale: TiebaPageCacheKind.thread.maxStale
          ),
          entry.fetchedAt >= cacheNotBefore,
-         var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+         var cached = try? await decodePageData(entry.payload, threadId: threadId, page: page, sort: sort) {
         cached.fetchedAt = entry.fetchedAt
         return cached
       }
       throw error
     }
+  }
+
+  /// 从某条回复开始的一页，固定按楼层顺序：热门档带锚点时服务端不给总页数，后面的翻不下去。
+  /// 返回 nil = 在这个帖子里找不到那条回复（多半已经被删）。
+  ///
+  /// 消息、收到的赞给的可能是楼中楼回复自己的 id。帖子页接口不认它，会随便回一页或者报错，
+  /// 这时先用楼中楼接口查出它在哪一层，再从那一层开始取。
+  static func page(
+    startingAt replyId: String,
+    threadId: String,
+    seeLz: Bool,
+    preferCache: Bool,
+    cacheNotBefore: Int64
+  ) async throws -> (page: TiebaThreadPage, floorId: String)? {
+    func load(_ postId: String) async throws -> TiebaThreadPage {
+      try await page(
+        threadId: threadId,
+        page: TiebaThreadPaging.serverPositioned,
+        postId: postId,
+        seeLz: seeLz,
+        sort: .asc,
+        preferCache: preferCache,
+        cacheNotBefore: cacheNotBefore
+      )
+    }
+    do {
+      let direct = try await load(replyId)
+      let floor = direct.posts.first { post in
+        post.id == replyId || post.subPosts.contains { $0.id == replyId }
+      }
+      if let floor { return (direct, floor.id) }
+    } catch let error where isServerRejection(error) {
+      // 按楼层取不到，下面再按楼中楼回复找。
+    }
+    guard let floorId = try await parentFloorId(of: replyId, threadId: threadId) else { return nil }
+    do {
+      let page = try await load(floorId)
+      guard page.posts.contains(where: { $0.id == floorId }) else { return nil }
+      return (page, floorId)
+    } catch let error where isServerRejection(error) {
+      return nil
+    }
+  }
+
+  /// 楼中楼回复所在的楼层；它不是楼中楼回复、或者已经删了，返回 nil。
+  private static func parentFloorId(of replyId: String, threadId: String) async throws -> String? {
+    do {
+      let result = try await floor(
+        threadId: threadId, postId: "", forumId: "", page: 1, replyId: replyId)
+      return result.floorPost?.id
+    } catch let error where isServerRejection(error) {
+      return nil
+    }
+  }
+
+  /// 服务端明确回了错误码，才说明按这个 id 取不到内容；断网、超时、网关错误都不算。
+  private static func isServerRejection(_ error: Error) -> Bool {
+    if error is TiebaViewModelError { return true }
+    if let error = error as? TiebaForumAPIError, case .api = error { return true }
+    return false
   }
 
   private static func cacheScope(
@@ -408,7 +470,7 @@ enum TiebaThreadAPI {
         cacheMark: cacheMark
       ) else { return }
       guard TiebaPageCache.isScopeCurrent(scope),
-            let fresh = try? await decodePageData(data, threadId: threadId, page: page),
+            let fresh = try? await decodePageData(data, threadId: threadId, page: page, sort: sort),
             isRequestedPage(fresh, page: page, postId: postId) else { return }
       // L1 内存 + 后台落盘：用户等这页时直接内存命中。
       TiebaPageCache.shared.storeInBackground(
@@ -426,9 +488,9 @@ enum TiebaThreadAPI {
   }
 
   /// 服务端回的是不是要的那一页。页码超出范围时它会回别的页，记在请求的页码名下，
-  /// 之后再翻到这一页拿到的还是错的。带楼层锚点时页码本来就由服务端定。
+  /// 之后再翻到这一页拿到的还是错的。带楼层锚点、倒序首包的位置本来就由服务端定。
   private static func isRequestedPage(_ result: TiebaThreadPage, page: Int, postId: String?) -> Bool {
-    postId != nil || result.current == page
+    postId != nil || page == TiebaThreadPaging.serverPositioned || result.current == page
   }
 
   private static func fetchRawPageData(
@@ -480,7 +542,8 @@ enum TiebaThreadAPI {
   private static func decodePageData(
     _ data: Data,
     threadId: String,
-    page: Int
+    page: Int,
+    sort: TiebaThreadSort
   ) async throws -> TiebaThreadPage {
     let started = DispatchTime.now().uptimeNanoseconds
     let result = try await Task.detached(priority: .userInitiated) {
@@ -492,7 +555,7 @@ enum TiebaThreadAPI {
         )
       }
       guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
-      return makePage(response.data, threadId: threadId, page: page)
+      return makePage(response.data, threadId: threadId, page: page, sort: sort)
     }.value
     TiebaPageCache.debugDidDecode(kind: .thread, pageKey: threadId, started: started)
     return result
@@ -500,17 +563,19 @@ enum TiebaThreadAPI {
 
   /// 楼中楼（pbFloor，cmd=302002）：floorPost = 目标
   /// 楼层本体（楼中楼页顶部父楼的权威来源），subPosts 按时间升序分页。
+  /// 不知道是哪一层时，postId 留空、给 replyId（楼中楼回复的 id），服务端回它所在的那一层。
   static func floor(
     threadId: String,
     postId: String,
     forumId: String,
-    page: Int
+    page: Int,
+    replyId: String = ""
   ) async throws -> TiebaThreadFloorPage {
-    guard !threadId.isEmpty, !postId.isEmpty, Int32(exactly: page) != nil else {
+    guard !threadId.isEmpty, !postId.isEmpty || !replyId.isEmpty, Int32(exactly: page) != nil else {
       throw TiebaForumAPIError.invalidURL
     }
     // 带上缓存代际，理由同 fetchRawPageData：点赞后马上重开楼中楼，不能并到点赞前的请求上。
-    let coalescingKey = "threadfloor|\(threadId)|\(postId)|\(forumId)|\(page)"
+    let coalescingKey = "threadfloor|\(threadId)|\(postId)|\(replyId)|\(forumId)|\(page)"
       + "|\(TiebaPageCache.shared.invalidationMark)"
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/pb/floor",
@@ -521,6 +586,7 @@ enum TiebaThreadAPI {
       request.common = common
       request.kz = Int64(threadId) ?? 0
       request.pid = Int64(postId) ?? 0
+      if let spid = Int64(replyId) { request.spid = spid }
       request.pn = Int32(page)
       request.forumID = Int64(forumId) ?? 0
       // 服务端要求的非零常量（其余保持 proto 默认 0）。
@@ -556,7 +622,8 @@ enum TiebaThreadAPI {
   private static func makePage(
     _ data: Tieba_PbPage_PbPageResponseData,
     threadId: String,
-    page: Int
+    page: Int,
+    sort: TiebaThreadSort
   ) -> TiebaThreadPage {
     var result = TiebaThreadPage()
     let users = userMap(data.userList)
@@ -589,7 +656,7 @@ enum TiebaThreadAPI {
          let index = result.posts.firstIndex(where: { $0.floor == 1 }) {
         result.posts[index].poll = poll
       }
-      if page == 1, let index = result.posts.firstIndex(where: { $0.floor == 1 }) {
+      if page <= 1, let index = result.posts.firstIndex(where: { $0.floor == 1 }) {
         appendMainPostImages(
           to: &result.posts[index],
           media: data.thread.media,
@@ -598,11 +665,14 @@ enum TiebaThreadAPI {
       }
     }
 
-    let current = data.page.currentPage > 0 ? Int(data.page.currentPage) : page
     let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : Int(data.page.totalCount)
+    let current = TiebaThreadPaging.landed(
+      requested: page, reported: Int(data.page.currentPage), total: total, descending: sort == .desc)
     result.current = current
     result.total = total
-    result.hasMore = total > 0 ? current < total : data.page.hasMore_p == 1
+    result.hasMore = TiebaThreadPaging.hasMore(
+      current: current, total: total, serverHasMore: data.page.hasMore_p == 1,
+      descending: sort == .desc)
     return result
   }
 

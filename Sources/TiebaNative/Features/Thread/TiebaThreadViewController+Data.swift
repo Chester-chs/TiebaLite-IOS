@@ -32,7 +32,7 @@ extension TiebaThreadViewController {
       do {
         let page = try await TiebaThreadAPI.page(
           threadId: self.threadId,
-          page: 1,
+          page: TiebaThreadPaging.first(descending: self.sort == .desc),
           postId: nil,
           seeLz: self.seeLz,
           sort: self.sort,
@@ -84,13 +84,6 @@ extension TiebaThreadViewController {
       self.apply(result, replacing: true, generation: generation, editsBefore: edits)
       self.list.scrollToTop(animated: true)
     }
-  }
-
-  /// 服务端明确回了错误码，才说明按这个楼层锚点取不到内容；断网、超时、网关错误都不算。
-  static func isServerRejection(_ error: Error) -> Bool {
-    if error is TiebaViewModelError { return true }
-    if let error = error as? TiebaForumAPIError, case .api = error { return true }
-    return false
   }
 
   /// keepMain = 只看楼主/正序倒序的"只换回复"：主贴引用与页键都不动（换页键会让
