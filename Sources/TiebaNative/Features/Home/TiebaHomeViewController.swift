@@ -224,6 +224,16 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       }
       activeObservers.append(TiebaPreferenceObservation(observer: token))
     }
+    // 在吧页点了关注或取消就返回，结果回来时已经在本页了，列表要跟着变。
+    let editToken = NotificationCenter.default.addObserver(
+      forName: TiebaFollowedForums.didEditNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.view.window != nil, !self.pendingAppearanceRefresh else { return }
+        self.loadFollowedForums()
+      }
+    }
+    activeObservers.append(TiebaPreferenceObservation(observer: editToken))
     // 设置页改这两个键时本页可能就在屏/在栈里：订阅广播即时生效（列表列数、
     // 历史吧行不等到下次 viewWillAppear）。
     prefToken = TiebaPreferenceChange.observe(

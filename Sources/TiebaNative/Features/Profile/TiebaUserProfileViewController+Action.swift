@@ -355,7 +355,7 @@ extension TiebaUserProfileViewController {
         }
       }
       do {
-        try await TiebaProfileAPI.follow(portrait: portrait, follow: next)
+        try await TiebaProfileAPI.follow(uid: uid, portrait: portrait, follow: next)
         guard epoch == accountEpoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已关注" : "已取消关注", style: .success)

@@ -476,6 +476,7 @@ extension TiebaForumViewController {
             : "关注成功"
           TiebaStatusPill.shared.show(message: text, style: .success)
         }
+        NotificationCenter.default.post(name: TiebaFollowedForums.didEditNotification, object: nil)
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         self.refreshMoreMenu()
       } catch {

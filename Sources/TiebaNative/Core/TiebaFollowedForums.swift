@@ -44,6 +44,8 @@ enum TiebaFollowedForums {
   // 即使同一个账号很快切出又切回，失效前发起的请求也不能覆盖新列表。
   nonisolated(unsafe) private static var cacheGeneration: UInt = 0
   static var generation: UInt { lock.withLock { cacheGeneration } }
+  /// 在吧页关注或取消了一个吧，名单已经改好。
+  static let didEditNotification = Notification.Name("TiebaFollowedForumsDidEdit")
   /// 本会话内已签到的吧：服务端列表 is_sign 滞后时不让勾号回退（旧实现同款合并）。
   /// **按天作用域**：进程跨天活着（后台挂一夜）时，昨天的集合会让今天的服务端列表
   /// 全被标成已签到 —— 一键签到于是回"今天所有关注的吧都已签到过了"（用户 2026-09-15 报）。
@@ -259,7 +261,9 @@ enum TiebaFollowedForums {
       // 可能还是昨天的列表，而写盘一律记成今天的：先摘掉旧勾号，否则昨天签过的吧
       // 今天全算已签，一键签到和自动签到都会跳过它们。
       let today = dayKey()
-      var forums = current.day == today ? current.forums : withoutSigns(current.forums)
+      // 名单还没加载时，在吧页单独签到的勾号只记在会话集合里，也要补上。
+      var forums = mergeSignedLocked(
+        current.day == today ? current.forums : withoutSigns(current.forums))
       applyFollow(followed, forum: forum, to: &forums)
       memory = CacheEntry(expiresAt: current.expiresAt, forums: forums, day: today)
       writeDiskCache(forums, day: today)

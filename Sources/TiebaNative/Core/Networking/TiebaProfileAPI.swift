@@ -349,8 +349,9 @@ enum TiebaProfileAPI {
 
   // MARK: 关注 / 拉黑
 
-  static func follow(portrait: String, follow: Bool) async throws {
+  static func follow(uid: String, portrait: String, follow: Bool) async throws {
     guard !portrait.isEmpty else { throw TiebaForumAPIError.invalidURL }
+    let scope = TiebaPageCache.scope(kind: .user, pageKey: uid)
     let tbs = TiebaBackgroundSnapshot.shared.tbs
     guard !tbs.isEmpty else { throw TiebaProfileError.missingTbs }
     var fields = [
@@ -362,6 +363,8 @@ enum TiebaProfileAPI {
       path: follow ? "/c/c/user/follow" : "/c/c/user/unfollow",
       fields: fields
     )
+    // 缓存的资料里还是操作前的关注状态，留着的话重开 App 或断网刷新，按钮又会变回去。
+    TiebaPageCache.shared.remove(scope: scope)
   }
 
   static func setBlack(uid: String, black: Bool) async throws {
