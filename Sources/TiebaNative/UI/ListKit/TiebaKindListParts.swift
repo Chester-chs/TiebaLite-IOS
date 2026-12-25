@@ -169,10 +169,19 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
     rowView.playEntranceAnimation(index: index)
   }
 
-  /// 不感兴趣折叠退场（280ms opacity + scaleY，见 TiebaFeedRowView）。
-  /// completion 在动画结束（或动画被复位移除）时回调，列表据此删数据。
+  private var hasCollapse = false
+
   func playCollapse(completion: (() -> Void)? = nil) {
+    hasCollapse = true
     rowView.playCollapseAnimation(completion: completion)
+  }
+
+  // 没有新快照时原行还在，复用后的新行则不能动。
+  func restoreAfterCollapse() {
+    guard hasCollapse else { return }
+    hasCollapse = false
+    rowView.resetCollapse()
+    rowView.frame = contentView.bounds
   }
 
   /// 媒体命中查询（行视图只读几何）：point 为 cell 坐标；命中返回
@@ -204,6 +213,8 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
     // 完整复位：取消在途图片任务、清文本/图片/横滑带、归位动画终态。
+    // 同尺寸复用时也要把折叠过的零高行撑回去。
+    restoreAfterCollapse()
     rowView.prepareForReuse()
   }
 

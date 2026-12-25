@@ -10,18 +10,10 @@ extension TiebaFeedRowView {
     TiebaEntrance.play(on: self, index: index)
   }
 
-  /// 折叠退场时长（只读暴露，别在两处各写一个 0.28）。删数据现在由
-  /// playCollapseAnimation 的 completion 驱动，不再需要外部约这时长。
+  /// 下方行位移、折叠和回调兜底共用同一时长。
   public static var collapseDuration: CFTimeInterval { TiebaFeedRowMotion.collapseDuration }
 
-  /// 不感兴趣折叠：280ms、EASE_OUT、opacity 1→0。
-  /// 数据移除仍由 completion 驱动（旧实现动画窗口后 360ms 兜底定时器已删）。
-  ///
-  /// **视觉高度与布局高度解耦**（TiebaApparentHeight）：动画只收**本视图的高度**
-  /// （顶边不动、内容裁剪），列表给的布局高度在动画结束、数据真正移除之后才变。
-  /// ⚠️ 改前是 `transform.scale.y`：整层连同**文字**一起被纵向压扁——文字在那个
-  /// 280ms 里被压成半高，是可见的缺陷（同仓查看器的缩放不用在文字上也是这个道理）。
-  /// Reduce Motion 无动画可等，必须同步回调一次，否则列表永远不删数据。
+  /// 只收视觉高度并裁剪，避免缩放把文字一起压扁。复用中断时由列表兜底。
   public func playCollapseAnimation(completion: (() -> Void)? = nil) {
     collapseState.setLayoutHeight(max(bounds.height, 0))
     collapseState.beginTransition(to: 0)
@@ -68,19 +60,20 @@ extension TiebaFeedRowView {
     frame = collapseState.apparentFrame(from: frame)
   }
 
-  /// 复位行级动画（复用/换行）：动画 key 移除 + 终态归位，防止 transform/alpha
-  /// 残留串到下一行（prepareForReuse 与 apply 都会走）。
-  public func resetAnimations() {
-    layer.removeAnimation(forKey: "tieba.entrance")
-    layer.removeAnimation(forKey: "tieba.collapse")
-    // 折叠：停掉动画并复位折叠状态（高度由列表下次布局重新给，这里只保证
-    // alpha/裁剪/在途标记不串到下一行）。
+  // 单独撤销折叠，保留同行的点赞和按压反馈。
+  func resetCollapse() {
     collapseAnimator?.stopAnimation(true)
     collapseAnimator = nil
     isCollapsing = false
     collapseState = TiebaApparentHeight(layoutHeight: max(bounds.height, 0))
     clipsToBounds = false
     alpha = 1
+  }
+
+  public func resetAnimations() {
+    layer.removeAnimation(forKey: "tieba.entrance")
+    layer.removeAnimation(forKey: "tieba.collapse")
+    resetCollapse()
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
     // 放大动画把终值写在图层本身，只摘动画会让 1.35 / 1.28 留给下一行。

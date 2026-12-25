@@ -35,13 +35,18 @@ extension TiebaSimpleRowModel {
       let size = sizeOverride.map { CGFloat($0) } ?? fallbackSize
       let weight = TiebaSimpleText.weight(weightOverride ?? fallbackWeight)
       let font = TiebaSimpleText.font(size: size, weight: weight)
-      let lineHeight = TiebaSimpleText.lineHeight(
+      let scaledHeight = TiebaSimpleText.lineHeight(
         lineHeightOverride,
         font: font,
         scale: TiebaTypography.uiScale()
       )
+      let lineHeight = lines > 1 ? max(scaledHeight, ceil(font.lineHeight)) : scaledHeight
       let attributed = TiebaSimpleText.makeAttributed(text: trimmed, font: font, lineHeight: lineHeight)
-      let height = TiebaSimpleText.measureHeight(attributed, width: width, maxLines: lines)
+      // TextKit 的段落截断会把多行量成一行。标签仍用末尾截断，保留末行省略号。
+      let measured = lines > 1
+        ? TiebaSimpleText.makeAttributed(text: trimmed, font: font, lineHeight: lineHeight, truncating: false)
+        : attributed
+      let height = TiebaSimpleText.measureHeight(measured, width: width, maxLines: lines)
       return TiebaSimpleTextBlock(
         attributed: attributed,
         font: font,

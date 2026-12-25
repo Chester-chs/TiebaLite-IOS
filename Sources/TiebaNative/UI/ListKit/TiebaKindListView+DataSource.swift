@@ -9,6 +9,14 @@ import Nuke
 extension TiebaKindListContentView {
 
   public func setPage(pageKey: String, identities: [TiebaRowDiff.Entry.Identity] = []) {
+    defer {
+      // 同页点赞等重推仍有原行，不能提前撤位移。
+      if let collapse = pendingCollapse,
+         pageKey != collapse.item.pageKey || !rowIdentities.contains(collapse.item.identity) {
+        collectionView.layoutIfNeeded()
+        clearCollapse()
+      }
+    }
     let previousItemCount = itemCount
     let previousIdentities = currentIdentities
     self.currentIdentities = identities
@@ -101,11 +109,14 @@ extension TiebaKindListContentView {
         if newRows != previousRows || !changedRows.isEmpty { relayout(keeping: anchor) }
         refreshGeometry()
       } else if remeasureRowsForPreciseInvalidation(at: preciseChangedRows) {
+        // 内容已经换了，行框不能等到滚动停稳才跟上。
+        relayout(keeping: anchor)
         geometryInvalidations.invalidateAndRebuild(itemsAt: preciseChangedRows)
       } else {
         // 精确路径的前提（同页/同宽/同行数的帧高缓存）不成立：退回整表强失效；
         // 缓存已不可信，清掉让它按新内容重测。
         frameHeightCache = nil
+        relayout(keeping: anchor)
         refreshGeometry()
       }
       flushPendingReveal()

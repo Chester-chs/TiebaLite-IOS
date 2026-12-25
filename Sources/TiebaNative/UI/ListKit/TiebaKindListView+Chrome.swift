@@ -226,32 +226,59 @@ extension TiebaKindListContentView {
     onListEvent?(.menuAction(index: indexPath.item, action: action))
   }
 
-  /// 不感兴趣退场：先让该行播折叠动画（数据保持在位），动画结束（真 completion，
-  /// Reduce Motion 同步回调）后删数据。行已滚出/被复用 → 直接回调。
+  @MainActor
+  final class RowCollapse {
+    let item: TiebaKindItem
+    weak var source: TiebaKindListFeedCell?
+    let followers: [UICollectionViewCell]
+    private var remove: (() -> Void)?
+
+    init(
+      item: TiebaKindItem,
+      source: TiebaKindListFeedCell,
+      followers: [UICollectionViewCell],
+      remove: @escaping () -> Void
+    ) {
+      self.item = item
+      self.source = source
+      self.followers = followers
+      self.remove = remove
+    }
+
+    func finish(in list: TiebaKindListContentView?) {
+      // 先取走回调，动画结束、复用兜底和同步发布都不会重复删。
+      guard let remove else { return }
+      self.remove = nil
+      remove()
+      guard list?.pendingCollapse === self else { return }
+      // 业务可能直接返回、没有发布。旧计时器不能复位下一次折叠。
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak list, weak self] in
+        guard let self, list?.pendingCollapse === self else { return }
+        list?.clearCollapse()
+      }
+    }
+  }
+
   func collapseRowThen(atIndex index: Int, remove: @escaping () -> Void) {
     let indexPath = IndexPath(item: index, section: 0)
-    guard !pageKey.isEmpty,
+    // 同一批格子只能挂一份位移，第二次删除直接交给数据源。
+    guard pendingCollapse == nil, tiebaIsOnScreen, !UIAccessibility.isReduceMotionEnabled,
+          !pageKey.isEmpty, collectionView.indexPathsForVisibleItems.contains(indexPath),
           let item = dataSource.itemIdentifier(for: indexPath), item.pageKey == pageKey,
           let cell = collectionView.cellForItem(at: indexPath) as? TiebaKindListFeedCell
     else {
       remove()
       return
     }
-    // 04-08 + 04-09：折叠只收**本行**高度（`TiebaApparentHeight`：顶边不动、下方行不位移），
-    // 于是 280ms 里下面留出一段空白，动画结束真正 `remove` 时下方整体上跳一次 ——
-    // 观感上"折叠"被拆成了两段。
-    //
-    // 修法：给下方可见行加一条**同曲线、同时长**的纯合成位移（`transform.translation.y`）。
-    // 为什么不用逐帧回调改 frame：`UIViewPropertyAnimator` 的 block 只在开始设终值，
-    // 中间帧由 Core Animation 插值，我们拿不到每帧回调；而两条同参数动画天然同步。
-    // transform 不参与布局，所以既不会触发重排，也不会污染 cell 复用的 frame。
-    let shiftDistance = cell.bounds.height
-    let followers = visibleCellsBelow(indexPath)
-    animateCollapseShift(followers, distance: shiftDistance)
-    cell.playCollapse { [weak self] in
-      // 此刻真布局已经把这一行删掉、下方行自然落位；把合成位移撤掉不会看到跳。
-      self?.clearCollapseShift(followers)
-      remove()
+    let collapse = RowCollapse(
+      item: item, source: cell, followers: visibleCellsBelow(indexPath), remove: remove)
+    pendingCollapse = collapse
+    animateCollapseShift(collapse.followers, distance: cell.bounds.height)
+    cell.playCollapse { [weak self] in collapse.finish(in: self) }
+    // 复用或离窗会 stopAnimation(true)，不能只靠动画回调删数据。
+    let delay = TiebaFeedRowView.collapseDuration + 0.1
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      collapse.finish(in: self)
     }
   }
 
@@ -281,8 +308,11 @@ extension TiebaKindListContentView {
     }
   }
 
-  private func clearCollapseShift(_ cells: [UICollectionViewCell]) {
-    for cell in cells {
+  func clearCollapse() {
+    guard let collapse = pendingCollapse else { return }
+    pendingCollapse = nil
+    collapse.source?.restoreAfterCollapse()
+    for cell in collapse.followers {
       cell.layer.removeAnimation(forKey: "collapseShift")
     }
   }

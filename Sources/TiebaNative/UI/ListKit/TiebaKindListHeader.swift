@@ -208,10 +208,9 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
 
     // 简介
     descLabel.isHidden = centered || desc == nil
-    descLabel.text = desc
     descLabel.numberOfLines = 0
-    descLabel.lineBreakMode = .byTruncatingTail
-    descLabel.font = TiebaSimpleText.font(size: 14, weight: .regular)
+    descLabel.lineBreakMode = .byWordWrapping
+    descLabel.attributedText = desc.flatMap { TiebaTopicHeaderLayout.descriptionText($0) }
     descLabel.textColor = colors.textSecondary
 
     // 相关吧
@@ -474,7 +473,7 @@ enum TiebaTopicHeaderLayout {
 
     if centered {
       // 精简页头：padding + 居中标题（20/700）+ padding（原 simpleHeader 分支）。
-      let attributed = attributed(text: title, size: 20, weight: .bold, lineHeight: nil)
+      let attributed = attributed(text: title, size: 20, weight: .bold, lineHeight: nil, truncating: true)
       var y = padding
       if let attributed {
         let height = TiebaSimpleText.measureHeight(attributed, width: contentWidth, maxLines: 1)
@@ -521,7 +520,7 @@ enum TiebaTopicHeaderLayout {
 
     // ── 简介 ──
     if let desc = TiebaSimpleRowParser.nonEmpty(spec["desc"]) {
-      let descHeight = attributed(text: desc, size: 14, weight: .regular, lineHeight: descLineHeight)
+      let descHeight = descriptionText(desc)
         .map { TiebaSimpleText.measureHeight($0, width: contentWidth, maxLines: 0) } ?? 0
       y += descMarginTop
       plan.descFrame = CGRect(x: padding, y: y, width: contentWidth, height: descHeight)
@@ -566,21 +565,27 @@ enum TiebaTopicHeaderLayout {
     return plan
   }
 
-  /// 测量用 attributed（TiebaSimpleText：UIFontMetrics 缩放 + 旧实现显式 lineHeight
-  /// 语义；颜色不参与测量，绘制期由 label 自带）。
+  // 简介按显式行高绘制，避免行数越多，量高与自然行高的差距越大。
+  fileprivate static func descriptionText(_ text: String) -> NSAttributedString? {
+    attributed(text: text, size: 14, weight: .regular, lineHeight: descLineHeight)
+  }
+
+  // 多行段落按换行测量，末行截断交给容器和标题标签。
   private static func attributed(
     text: String,
     size: CGFloat,
     weight: UIFont.Weight,
-    lineHeight: Double?
+    lineHeight: Double?,
+    truncating: Bool = false
   ) -> NSAttributedString? {
     guard !text.isEmpty else { return nil }
     let font = TiebaSimpleText.font(size: size, weight: weight)
+    let height = TiebaSimpleText.lineHeight(lineHeight, font: font, scale: TiebaTypography.uiScale())
     return TiebaSimpleText.makeAttributed(
       text: text,
       font: font,
-      lineHeight: TiebaSimpleText.lineHeight(
-        lineHeight, font: font, scale: TiebaTypography.uiScale())
+      lineHeight: max(height, ceil(font.lineHeight)),
+      truncating: truncating
     )
   }
 }

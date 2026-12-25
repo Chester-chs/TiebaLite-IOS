@@ -204,6 +204,9 @@ public final class TiebaKindListContentView: UIView {
   /// 屏上快照里每行的行身份（见 TiebaKindItem）：同页重推时与新一版对照，找出还在、但内容变了的行。
   var rowIdentities: [TiebaRowDiff.Entry.Identity] = []
 
+  // 数据发布异步落地，折叠后的位移要保留到原行离开快照。
+  var pendingCollapse: RowCollapse?
+
   /// 有行没取到内容、已请宿主重推：下一次同页落地要把在屏行重配一遍（见 setPage）。
   var needsRowRefill = false
 
@@ -592,6 +595,7 @@ public final class TiebaKindListContentView: UIView {
     // M-B ①：离窗时复位装饰闸门（甩动中被 push 的页面盖住时 delegate 会断流，
     // 不复位会把闸门停在「关」，别的页面刚打开时装饰动画也不播）。
     if !tiebaIsOnScreen {
+      clearCollapse()
       TiebaMotionWiring.resetDecorationGate()
     }
     if tiebaIsOnScreen { hasBeenOnScreen = true }
