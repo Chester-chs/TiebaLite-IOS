@@ -7,12 +7,18 @@ extension TiebaBackgroundSync {
   func performAutoSign() async throws {
     let snapshot = TiebaBackgroundSnapshot.shared
     guard !snapshot.bduss.isEmpty else { return }
-    let uid = snapshot.uid
+    let run = TiebaSignRun(
+      uid: snapshot.uid, generation: TiebaFollowedForums.generation,
+      day: TiebaFollowedForums.today(), background: true)
     do {
-      try await runAutoSign(uid: uid)
+      // 后台不续期。走下面的未完成通知，让用户知道需要回到前台。
+      guard run.tokenSource(hasToken: !snapshot.tbs.isEmpty) == .existing else {
+        throw TiebaSignRun.Unavailable()
+      }
+      try await runAutoSign(run)
     } catch {
       // 失败也要告诉用户，否则会以为今天已经自动签过。
-      if uid == snapshot.uid {
+      if run.isCurrent {
         let reason = Task.isCancelled ? "系统提前结束了后台任务" : error.localizedDescription
         notifyAutoSign("自动签到未完成", "\(reason)，打开 App 可手动签到")
       }
@@ -21,18 +27,12 @@ extension TiebaBackgroundSync {
   }
 
   /// 和手动签到同一套口径：先取最新关注列表，批量签，漏掉的逐个补签。
-  private func runAutoSign(uid: String) async throws {
-    let snapshot = TiebaBackgroundSnapshot.shared
-    // 贴吧按北京时间换日，不能用手机所在时区。
-    let day = TiebaFollowedForums.today()
-    let generation = TiebaFollowedForums.generation
+  private func runAutoSign(_ run: TiebaSignRun) async throws {
+    let uid = run.uid
+    let day = run.day
+    try run.checkCurrent()
     let forums = try await TiebaFollowedForums.fetchAll(force: true)
-    // 换出后再切回同一账号，旧任务也不能继续。
-    func isCurrent() -> Bool {
-      uid == snapshot.uid && generation == TiebaFollowedForums.generation && day == TiebaFollowedForums.today()
-    }
-    guard isCurrent() else { return }
-    try Task.checkCancellation()
+    try run.checkCurrent()
 
     // 服务端列表的勾号有延迟，本机今天确认过的不再重复提交。
     let confirmedToday = Set(loadAutoSignSuccessIds(uid: uid, day: day))
@@ -44,12 +44,13 @@ extension TiebaBackgroundSync {
     if !slow, TiebaPreferenceSnapshot.bool("useOfficialSign", default: true) {
       let ids = targets.map(\.forumId)
       do {
-        let rows = try await TiebaSignAPI.msign(forumIds: ids)
+        let rows = try await TiebaSignAPI.msign(forumIds: ids, run: run)
+        try run.checkCurrent()
         for (id, outcome) in TiebaSignSummary.batchResults(rows, requested: ids) {
           summary.record(outcome, for: id)
         }
       } catch {
-        guard isCurrent() else { return }
+        guard run.isCurrent else { throw CancellationError() }
         try TiebaSignAPI.checkBatchFallback(error)
       }
     }
@@ -57,10 +58,10 @@ extension TiebaBackgroundSync {
     let failAutoStop = TiebaPreferenceSnapshot.bool("failAutoStop", default: true)
     var interruption: Error?
     for forum in targets where summary.pendingIDs.contains(forum.forumId) {
-      guard !Task.isCancelled, isCurrent() else { break }
+      guard !Task.isCancelled, run.isCurrent else { break }
       let outcome: TiebaSignSummary.Outcome
       do {
-        outcome = try await TiebaSignAPI.sign(forum)
+        outcome = try await TiebaSignAPI.sign(forum, run: run)
       } catch {
         // 断网或系统收回后台时间时保留已确认的结果，当前吧仍算未处理。
         if TiebaSignAPI.failure(error) == .interrupted {
@@ -69,20 +70,20 @@ extension TiebaBackgroundSync {
         }
         outcome = .failed
       }
-      guard !Task.isCancelled, isCurrent() else { break }
+      guard !Task.isCancelled, run.isCurrent else { break }
       summary.record(outcome, for: forum.forumId)
       if failAutoStop, outcome == .failed { break }
       let delay = slow ? Double.random(in: 3.5...8.0) : 1.2
       try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
     }
 
-    guard isCurrent() else { return }
+    guard run.isCurrent else { throw CancellationError() }
     saveAutoSignSuccessIds(uid: uid, day: day, ids: Array(confirmedToday.union(summary.signedIDs)))
     saveLastAutoSignSummary(
       uid: uid, day: day, success: summary.newlySigned, fail: summary.failed,
       alreadySigned: summary.signedIDs.count - summary.newlySigned, exp: summary.exp
     )
-    TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation, day: day)
+    TiebaFollowedForums.markSigned(summary.signedIDs, generation: run.generation, day: day)
     if let interruption { throw interruption }
     notifyAutoSign(summary.title, summary.resultText)
   }

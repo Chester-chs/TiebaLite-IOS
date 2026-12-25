@@ -2,6 +2,25 @@ import Foundation
 import XCTest
 
 final class SignSummaryTests: XCTestCase {
+  func testSignRunRejectsAccountSwitchRoundTripAndNewDay() {
+    for background in [true, false] {
+      let run = TiebaSignRun(uid: "A", generation: 4, day: "2026-12-25", background: background)
+      XCTAssertTrue(run.matches(uid: "A", generation: 4, day: "2026-12-25"))
+      XCTAssertFalse(run.matches(uid: "B", generation: 4, day: "2026-12-25"))
+      XCTAssertFalse(run.matches(uid: "A", generation: 6, day: "2026-12-25"))
+      XCTAssertFalse(run.matches(uid: "A", generation: 4, day: "2026-12-26"))
+    }
+  }
+
+  func testBackgroundSignNeverRenewsMissingToken() {
+    let background = TiebaSignRun(uid: "A", generation: 1, day: "2026-12-25", background: true)
+    let foreground = TiebaSignRun(uid: "A", generation: 1, day: "2026-12-25", background: false)
+    XCTAssertEqual(background.tokenSource(hasToken: true), .existing)
+    XCTAssertEqual(background.tokenSource(hasToken: false), .unavailable)
+    XCTAssertEqual(foreground.tokenSource(hasToken: true), .existing)
+    XCTAssertEqual(foreground.tokenSource(hasToken: false), .renew)
+  }
+
   func testSameDayCacheMergesLastSignWithoutChangingListOrExpiry() {
     let expiry = Date(timeIntervalSince1970: 1_800_000_000)
     let forums = (1...24).map { TiebaForumInfo(forumId: String($0), isSign: $0 != 24) }

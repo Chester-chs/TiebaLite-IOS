@@ -7,6 +7,22 @@ import UIKit
 import UserNotifications
 import os
 
+extension TiebaSignRun {
+  var isCurrent: Bool {
+    matches(uid: TiebaBackgroundSnapshot.shared.uid, generation: TiebaFollowedForums.generation,
+            day: TiebaFollowedForums.today())
+  }
+
+  func checkCurrent() throws {
+    try Task.checkCancellation()
+    guard isCurrent else { throw CancellationError() }
+  }
+
+  struct Unavailable: LocalizedError {
+    var errorDescription: String? { "登录信息需要更新" }
+  }
+}
+
 /// 批量与单吧签到的唯一请求入口：前台一键签到与后台自动签到（BGTask）共用，
 /// 避免 user_id / stoken 这类参数在两条路径上漂移。
 nonisolated enum TiebaSignAPI {
@@ -14,6 +30,7 @@ nonisolated enum TiebaSignAPI {
 
   static func failure(_ error: Error) -> TiebaSignSummary.RequestFailure {
     guard !Task.isCancelled, TiebaNetworkMonitor.shared.snapshot().isConnected else { return .interrupted }
+    if error is TiebaSignRun.Unavailable { return .interrupted }
     if let client = error as? TiebaClientError {
       switch client {
       case .httpStatus, .invalidResponse: return .retryIndividually
@@ -39,10 +56,21 @@ nonisolated enum TiebaSignAPI {
     log.error("批量签到改为逐吧补签：\(reason, privacy: .public)")
   }
 
-  static func msign(forumIds: [String], timeout: Double = 25) async throws -> [[String: Any]] {
+  // 每次取用都检查，防止后台取名单时或两次补签之间 tbs 已被清掉。
+  private static func token(for run: TiebaSignRun) async throws -> String {
+    try run.checkCurrent()
+    let existing = TiebaBackgroundSnapshot.shared.tbs
+    switch run.tokenSource(hasToken: !existing.isEmpty) {
+    case .existing: return existing
+    case .renew: return try await TiebaSession.requireTbs()
+    case .unavailable: throw TiebaSignRun.Unavailable()
+    }
+  }
+
+  static func msign(forumIds: [String], run: TiebaSignRun, timeout: Double = 25) async throws -> [[String: Any]] {
     let snapshot = TiebaBackgroundSnapshot.shared
-    // tbs 缺失会向 /c/s/login 续期。
-    let tbs = try await TiebaSession.requireTbs()
+    let tbs = try await token(for: run)
+    try run.checkCurrent()
     let response = try await TiebaNativeClient.shared.postForm(
       urlString: "https://c.tieba.baidu.com/c/c/forum/msign",
       fields: [
@@ -50,7 +78,7 @@ nonisolated enum TiebaSignAPI {
         "tbs": tbs,
         "authsid": "null",
         "stoken": snapshot.stoken,
-        "user_id": snapshot.uid,
+        "user_id": run.uid,
       ],
       includeCommon: true,
       includeSign: true,
@@ -60,12 +88,14 @@ nonisolated enum TiebaSignAPI {
     return try TiebaSignSummary.batchRows(response)
   }
 
-  static func sign(_ forum: TiebaForumInfo) async throws -> TiebaSignSummary.Outcome {
+  static func sign(_ forum: TiebaForumInfo, run: TiebaSignRun) async throws -> TiebaSignSummary.Outcome {
     try Task.checkCancellation()
     guard TiebaNetworkMonitor.shared.snapshot().isConnected else { throw URLError(.notConnectedToInternet) }
+    let tbs = try await token(for: run)
+    try run.checkCurrent()
     return try await TiebaForumFeedAPI.sign(
       forumName: forum.forumName,
-      tbs: try await TiebaSession.requireTbs(),
+      tbs: tbs,
       forumId: forum.forumId
     )
   }
@@ -166,6 +196,7 @@ final class TiebaSignService {
     let generation = TiebaFollowedForums.generation
     self.generation = generation
     day = TiebaFollowedForums.today()
+    let run = TiebaSignRun(uid: uid, generation: generation, day: day, background: false)
     notifyProgress()
 
     // 展示位只有灵动岛（liveActivitySignEnabled 关掉就后台静默完成）。
@@ -180,8 +211,7 @@ final class TiebaSignService {
       }
       // 慢速签到可能跨天或换号。旧任务不能回填新一天或新账号的勾号。
       @MainActor func checkList() throws {
-        try Task.checkCancellation()
-        guard hasCurrentRun, uid == snapshot.uid else { throw CancellationError() }
+        try run.checkCurrent()
       }
       do {
         try checkList()
@@ -208,7 +238,7 @@ final class TiebaSignService {
             let ids = chunk.map(\.forumId)
             let outcomes: [String: TiebaSignSummary.Outcome]
             do {
-              outcomes = try await Self.signBatch(ids)
+              outcomes = try await Self.signBatch(ids, run: run)
             } catch {
               try checkList()
               for index in chunk.indices { progressItems[index].status = "pending" }
@@ -241,7 +271,7 @@ final class TiebaSignService {
           publishProgress(progress, activityId: activityId, name: forum.forumName)
           let result: TiebaSignSummary.Outcome
           do {
-            result = try await TiebaSignAPI.sign(forum)
+            result = try await TiebaSignAPI.sign(forum, run: run)
           } catch {
             if TiebaSignAPI.failure(error) == .interrupted {
               progressItems[itemIndex].status = "pending"
@@ -317,8 +347,8 @@ final class TiebaSignService {
   // MARK: - 接口
 
   /// 在网络侧解析非 Sendable 的 JSON，只把本批各吧的结果带回主线程。
-  private nonisolated static func signBatch(_ ids: [String]) async throws -> [String: TiebaSignSummary.Outcome] {
-    let rows = try await TiebaSignAPI.msign(forumIds: ids)
+  private nonisolated static func signBatch(_ ids: [String], run: TiebaSignRun) async throws -> [String: TiebaSignSummary.Outcome] {
+    let rows = try await TiebaSignAPI.msign(forumIds: ids, run: run)
     return TiebaSignSummary.batchResults(rows, requested: ids)
   }
 

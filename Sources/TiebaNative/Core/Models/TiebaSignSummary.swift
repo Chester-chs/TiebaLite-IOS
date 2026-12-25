@@ -35,6 +35,27 @@ struct TiebaForumListCache {
   }
 }
 
+/// 一轮签到只属于发起它的账号和当天。切出再切回同一账号时，代次也会变化。
+struct TiebaSignRun: Sendable {
+  let uid: String
+  let generation: UInt
+  let day: String
+  let background: Bool
+
+  func matches(uid: String, generation: UInt, day: String) -> Bool {
+    self.uid == uid && self.generation == generation && self.day == day
+  }
+
+  enum TokenSource: Equatable {
+    case existing, renew, unavailable
+  }
+
+  func tokenSource(hasToken: Bool) -> TokenSource {
+    if hasToken { return .existing }
+    return background ? .unavailable : .renew
+  }
+}
+
 /// 关注列表中的已签数和本轮实际提交数使用不同的分母。已签过的吧只补齐今日勾号。
 struct TiebaSignSummary {
   enum Outcome: Equatable {

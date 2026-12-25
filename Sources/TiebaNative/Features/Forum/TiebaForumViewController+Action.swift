@@ -524,24 +524,24 @@ extension TiebaForumViewController {
     let epoch = accountEpoch
     let generation = TiebaFollowedForums.generation
     let day = TiebaFollowedForums.today()
+    let run = TiebaSignRun(uid: TiebaBackgroundSnapshot.shared.uid, generation: generation, day: day, background: false)
     Task { @MainActor in
       // 换号时标记已经清过，之后它归新账号的签到用。
       defer { if epoch == self.accountEpoch { self.isSubmittingSign = false } }
+      guard self.isCurrentAccount(epoch), run.isCurrent, !Task.isCancelled else { return }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
-      guard self.isCurrentAccount(epoch) else { return }
+      guard self.isCurrentAccount(epoch), run.isCurrent, !Task.isCancelled else { return }
       do {
         let outcome = try await TiebaForumFeedAPI.sign(
           forumName: self.forumName,
           tbs: tbs,
           forumId: card.forumId
         )
-        guard self.isCurrentAccount(epoch), generation == TiebaFollowedForums.generation,
-          day == TiebaFollowedForums.today()
-        else { return }
+        guard self.isCurrentAccount(epoch), run.isCurrent, !Task.isCancelled else { return }
         self.cardRevision += 1
         // 「我的」、签到页和关注列表共用这份勾号。
-        TiebaFollowedForums.markSigned([card.forumId], generation: generation)
+        TiebaFollowedForums.markSigned([card.forumId], generation: generation, day: day)
         if case .signed(let exp) = outcome {
           self.markSigned(exp: exp)
           TiebaStatusPill.shared.show(
