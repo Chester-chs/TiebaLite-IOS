@@ -736,7 +736,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         guard let rawTid = path.split(separator: "/").first.map(String.init),
           let tid = Self.normalizedThreadId(rawTid)
         else { break }
-        return navigateDeepLink("thread/\(tid)")
+        return navigateDeepLink(TiebaThreadLink.path(threadId: tid, postId: query("postId")))
       case "forum":
         // 吧名可含斜杠转义与百分号编码：切段在 percentEncodedPath 上做（%2F 不会被当成
         // 分隔符），再对**每段各解码一次**——整串解码会把字面量 %252F 二次解码。

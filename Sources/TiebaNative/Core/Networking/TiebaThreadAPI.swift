@@ -386,6 +386,22 @@ enum TiebaThreadAPI {
         cacheNotBefore: cacheNotBefore
       )
     }
+    // 楼中楼 id 不一定出现在父楼的三条预览里。只缓存已核实的映射，与帖子页一起按账号隔离和失效。
+    let mapping = TiebaPageCache.scope(
+      kind: .thread,
+      pageKey: [threadId, "parent", replyId, seeLz ? "lz" : "all"].joined(separator: "\u{1F}"))
+    let cacheMark = TiebaPageCache.shared.invalidationMark
+    if preferCache,
+       let entry = await TiebaPageCache.shared.load(scope: mapping, maxStale: TiebaPageCacheKind.thread.maxStale),
+       entry.fetchedAt >= cacheNotBefore, TiebaPageCache.isScopeCurrent(mapping),
+       let floorId = String(data: entry.payload, encoding: .utf8), let pid = Int64(floorId), pid > 0 {
+      do {
+        let cached = try await load(floorId)
+        if cached.posts.contains(where: { $0.id == floorId }) { return (cached, floorId) }
+      } catch let error where isServerRejection(error) {
+        // 父楼可能已被删除，重新按回复 id 定位。
+      }
+    }
     do {
       let direct = try await load(replyId)
       let floor = direct.posts.first { post in
@@ -399,6 +415,11 @@ enum TiebaThreadAPI {
     do {
       let page = try await load(floorId)
       guard page.posts.contains(where: { $0.id == floorId }) else { return nil }
+      if TiebaPageCache.isScopeCurrent(mapping) {
+        TiebaPageCache.shared.storeInBackground(
+          scope: mapping, payload: Data(floorId.utf8), ttl: TiebaPageCacheKind.thread.freshTTL,
+          ifUnchangedSince: cacheMark)
+      }
       return (page, floorId)
     } catch let error where isServerRejection(error) {
       return nil
@@ -490,7 +511,8 @@ enum TiebaThreadAPI {
   /// 服务端回的是不是要的那一页。页码超出范围时它会回别的页，记在请求的页码名下，
   /// 之后再翻到这一页拿到的还是错的。带楼层锚点、倒序首包的位置本来就由服务端定。
   private static func isRequestedPage(_ result: TiebaThreadPage, page: Int, postId: String?) -> Bool {
-    postId != nil || page == TiebaThreadPaging.serverPositioned || result.current == page
+    postId != nil || page == TiebaThreadPaging.serverPositioned
+      || TiebaThreadPaging.matches(requested: page, current: result.current, total: result.total)
   }
 
   private static func fetchRawPageData(

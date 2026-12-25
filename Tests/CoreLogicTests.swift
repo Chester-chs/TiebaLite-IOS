@@ -71,6 +71,36 @@ final class CoreLogicTests: XCTestCase {
 
   // MARK: - 帖子页翻页
 
+  func testThreadDeepLinkKeepsOnlyValidReplyIDs() {
+    for id in ["152825213625", "152825218969", String(Int64.max)] {
+      XCTAssertEqual(TiebaThreadLink.path(threadId: "9916162412", postId: id),
+                     "thread/9916162412?postId=\(id)")
+    }
+    let invalid: [String?] = [
+      nil, "", "0", "-1", "+1", "１２", "1 2", "1&seeLz=1", "1#2", "9223372036854775808",
+      "00000000000000000001",
+    ]
+    for id in invalid {
+      XCTAssertEqual(TiebaThreadLink.path(threadId: "123", postId: id), "thread/123")
+    }
+  }
+
+  func testAnchorPageCanAlreadyContainEveryReplyOnTheNextPage() {
+    let known = Set((1...17).map { String($0) })
+    let repeated = (3...17).map { String($0) }
+    XCTAssertTrue(TiebaThreadPaging.overlapsEntirePage(repeated, known: known, hasMore: true))
+    XCTAssertFalse(TiebaThreadPaging.overlapsEntirePage(repeated + ["18"], known: known, hasMore: true))
+    XCTAssertFalse(TiebaThreadPaging.overlapsEntirePage(repeated, known: known, hasMore: false))
+    XCTAssertFalse(TiebaThreadPaging.overlapsEntirePage([], known: known, hasMore: true))
+  }
+
+  func testJumpRejectsOutOfRangeEchoWhenTotalShrinks() {
+    XCTAssertFalse(TiebaThreadPaging.matches(requested: 218, current: 218, total: 217))
+    XCTAssertFalse(TiebaThreadPaging.matches(requested: 218, current: 217, total: 217))
+    XCTAssertTrue(TiebaThreadPaging.matches(requested: 217, current: 217, total: 217))
+    XCTAssertTrue(TiebaThreadPaging.matches(requested: 2, current: 2, total: 0))
+  }
+
   /// 按 217 页的帖子走一遍倒序：首包由服务端给最新楼层，报的页码却是 1。
   func testDescendingThreadStartsFromLastPageAndWalksBack() {
     let first = TiebaThreadPaging.first(descending: true)

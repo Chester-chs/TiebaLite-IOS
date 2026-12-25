@@ -17,6 +17,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var postId: String?
   /// 首包里找到的锚点楼层，等行落地后滚过去。
   var landingPostId: String?
+  /// 锚点首包从页中间开始，跳到当前页也要取回这一页前面的回复。
+  var isPartialAnchorPage = false
   /// 按锚点找不到那条回复，正在不带锚点重取；取到了才提示没能定位到。
   private var isRetryingWithoutAnchor = false
   let fromFavorites: Bool
@@ -264,6 +266,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     hasMore = false
     listFetchedAt = 0
     landingPostId = nil
+    isPartialAnchorPage = false
+    isRetryingWithoutAnchor = false
     hasLandedFirstPage = false
     restoresReadingPosition = false
     scrollsToReplies = false
@@ -391,17 +395,34 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
       }
       do {
-        let page = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
-          page: TiebaThreadPaging.next(
-            after: self.currentPage, descending: self.landedSort == .desc),
-          postId: nil,
-          seeLz: self.landedSeeLz,
-          sort: self.landedSort,
-          cacheNotBefore: self.listFetchedAt
-        )
-        guard self.isCurrent(generation) else { return }
-        self.apply(page, replacing: false, generation: generation, editsBefore: edits)
+        var cursor = self.currentPage
+        let descending = self.landedSort == .desc
+        for skipped in 0...Self.maxAutoFilledPages {
+          let requested = TiebaThreadPaging.next(after: cursor, descending: descending)
+          let page = try await TiebaThreadAPI.page(
+            threadId: self.threadId,
+            page: requested,
+            postId: nil,
+            seeLz: self.landedSeeLz,
+            sort: self.landedSort,
+            cacheNotBefore: self.listFetchedAt
+          )
+          guard self.isCurrent(generation) else { return }
+          guard TiebaThreadPaging.matches(requested: requested, current: page.current, total: page.total)
+          else { throw TiebaForumAPIError.invalidResponse }
+          var known = Set(self.posts.map(\.id))
+          if let main = self.mainPost { known.insert(main.id) }
+          if TiebaThreadPaging.overlapsEntirePage(page.posts.map(\.id), known: known, hasMore: page.hasMore) {
+            if skipped < Self.maxAutoFilledPages {
+              cursor = page.current
+              continue
+            }
+            // 连着几页全是旧楼层时停下来，保留可以点的页脚。
+            didFail = true
+          }
+          self.apply(page, replacing: false, generation: generation, editsBefore: edits)
+          break
+        }
       } catch {
         guard self.isCurrent(generation) else { return }
         didFail = true

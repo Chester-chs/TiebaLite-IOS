@@ -76,7 +76,9 @@ extension TiebaThreadViewController {
       guard self.isCurrent(generation) else { return }
       defer { self.isLoading = false }
       // 页码超出范围时服务端会回别的页：没跳成就留着原来的列表和页码。
-      guard let result = response, result.current == page else {
+      guard let result = response,
+            TiebaThreadPaging.matches(requested: page, current: result.current, total: result.total)
+      else {
         self.recoverAfterFailedReplace()
         if self.isOnScreen { self.showNotice(success: false, text: "跳转失败") }
         return
@@ -106,6 +108,7 @@ extension TiebaThreadViewController {
       landedSeeLz = seeLz
       landedSort = sort
       let anchor = postId
+      isPartialAnchorPage = anchor != nil
       postId = nil
       // 消息里的 pid 也可能是楼中楼的回复：落到带着它的那一层。
       landingPostId = anchor.flatMap { anchor in
@@ -135,6 +138,7 @@ extension TiebaThreadViewController {
       autoFilledPages = 0
       owesBlockedLanding = false
     } else {
+      isPartialAnchorPage = false
       // 翻页回来的帖子信息可能比屏上的旧（点赞数、已赞、回复数）：只在还没有时补上。
       if thread == nil { thread = page.thread }
       // 服务端每页都会回吐楼主楼层：按 id 去重（主贴单独钉着，不进回复数组）。

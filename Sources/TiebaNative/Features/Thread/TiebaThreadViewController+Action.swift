@@ -323,7 +323,7 @@ extension TiebaThreadViewController {
         return
       }
       let page = Int(number)
-      guard page != self.currentPage else { return }
+      guard page != self.currentPage || self.isPartialAnchorPage else { return }
       self.jump(to: page)
     })
     presenterViewController.present(alert, animated: true)
