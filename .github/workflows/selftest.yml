@@ -220,6 +220,15 @@ jobs:
       - name: Install app on simulator
         run: xcrun simctl install "$SIM_UDID" "$APP_PATH"
 
+      # 流程用 openurl 打开 tiebalite:// 链接，系统头一次会弹确认框，机器慢时弹得很晚
+      # （run 51819074895）。这里预先写好「允许打开」的记录，也就是点过 Open 之后系统自己记下的那条。
+      # 写不进去或系统不认也不影响自测：common/open-link.yaml 照样会等这个框、点 Open。
+      - name: Pre-approve the app link prompt (best effort)
+        run: |
+          xcrun simctl spawn "$SIM_UDID" defaults write com.apple.launchservices.schemeapproval \
+            "com.apple.CoreSimulator.CoreSimulatorBridge-->tiebalite" com.tiebalite.app 2>&1 || true
+          xcrun simctl spawn "$SIM_UDID" defaults read com.apple.launchservices.schemeapproval 2>&1 || true
+
       - name: Set up Java (Maestro needs 17+)
         uses: actions/setup-java@v4
         with:
@@ -347,6 +356,9 @@ jobs:
             done
           done
           xcrun simctl install "$udid" "$APP_PATH"
+          # 和主模拟器一样，预先允许打开 tiebalite:// 链接（写不进去也不影响）。
+          xcrun simctl spawn "$udid" defaults write com.apple.launchservices.schemeapproval \
+            "com.apple.CoreSimulator.CoreSimulatorBridge-->tiebalite" com.tiebalite.app 2>&1 || true
           # 新模拟器开机后还要在后台忙几分钟，这时开跑，测试驱动可能等不到系统的辅助功能服务
           # （run 51648612635 的大字号那遍就没启动起来）。等机器闲下来再开始，最多等 8 分钟：
           # 5 分钟不够，run 51692097575 等满了负载还有 23。

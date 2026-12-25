@@ -23,11 +23,11 @@ name: 06-tabs-and-search
 - assertNotVisible: "个人主页|我的帖子|社交与内容|偏好与系统"
 - takeScreenshot: 06-3-my
 - tapOn: "首页"
-- openLink: "tiebalite://search?q=iphone"
-# iOS 26 起 openurl 会弹「在“Tieba”中打开？」系统确认框（模拟器英文界面按钮叫 Open）。
-- tapOn:
-    text: "Open"
-    optional: true
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://search?q=iphone"
+      OPENED_ID: "BackButton"
 - extendedWaitUntil:
     visible: "(?i).*iphone.*"
     timeout: 30000

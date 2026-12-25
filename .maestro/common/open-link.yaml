@@ -1,0 +1,39 @@
+appId: com.tiebalite.app
+---
+# 子流程（02、03、06、12、15 共用，不单独当测试跑）：打开 tiebalite:// 链接，直到目标页真的推上来。
+# env：LINK 是链接；OPENED_ID 是「已经打开」的标志，必须是当前页没有、目标页才有的元素 id
+#（从底栏页打开时用系统返回键 BackButton，不等内容加载）。
+#
+# iOS 26 起 openurl 会弹「在“Tieba”中打开？」系统确认框（模拟器英文界面按钮叫 Open），点过一次后
+# 同一台模拟器不再弹。机器慢的时候它会晚到：run 51819074895 里只等一次、框晚到没人点，一直盖着
+# App，后面的流程全部连带失败。所以没进到目标页就接着点，最多约一分半钟。
+#
+# 两个 Maestro 2.13 的细节：
+# - 「可见」一看到就往下走，「不可见」会等满 7 秒，所以循环条件用变量，不用 notVisible。
+#   02 要赶在列表加载前拖动，页面一出来就得返回。
+# - 可选步骤的等待时间从上一次操作算起，连着落空几次就不等了。循环开头的 evalScript 算一次操作，
+#   让每一轮都重新等满。
+- openLink: ${LINK}
+- evalScript: ${output.linkOpened = false}
+- repeat:
+    times: 12
+    while:
+      true: ${output.linkOpened == false}
+    commands:
+      - evalScript: ${output.linkOpened = false}
+      - runFlow:
+          when:
+            visible:
+              id: ${OPENED_ID}
+          commands:
+            - evalScript: ${output.linkOpened = true}
+      - runFlow:
+          when:
+            true: ${output.linkOpened == false}
+          commands:
+            - tapOn:
+                text: "Open"
+                optional: true
+# 硬门槛：链接必须真的把页面打开，没打开就在这里报错，不留到后面某个不相干的步骤。
+- assertVisible:
+    id: ${OPENED_ID}

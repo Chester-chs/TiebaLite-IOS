@@ -33,17 +33,11 @@ name: 15-compact
     timeout: 30000
     optional: true
 - takeScreenshot: 15-${VARIANT}-3-thread
-- openLink: "tiebalite://forum/iphone"
-# 机器慢的时候，确认框可能十几秒后才弹出来（run 51692097575）：没进到吧页就再点一次。
-- repeat:
-    times: 5
-    while:
-      notVisible:
-        id: "forum-board-0"
-    commands:
-      - tapOn:
-          text: "Open"
-          optional: true
+- runFlow:
+    file: ../common/open-link.yaml
+    env:
+      LINK: "tiebalite://forum/iphone"
+      OPENED_ID: "forum-board-0"
 - extendedWaitUntil:
     visible:
       id: "forum-board-0"

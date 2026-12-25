@@ -6,11 +6,11 @@ name: 03-forum-info
 - extendedWaitUntil:
     visible: "推荐"
     timeout: 60000
-- openLink: "tiebalite://forum/iphone"
-# iOS 26 起 openurl 会弹「在“Tieba”中打开？」系统确认框（模拟器英文界面按钮叫 Open）。
-- tapOn:
-    text: "Open"
-    optional: true
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://forum/iphone"
+      OPENED_ID: "BackButton"
 - extendedWaitUntil:
     visible: "(?i)iphone吧"
     timeout: 30000

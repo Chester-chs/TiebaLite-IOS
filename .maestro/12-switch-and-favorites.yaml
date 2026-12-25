@@ -43,17 +43,11 @@ name: 12-switch-and-favorites
       - assertVisible:
           id: "hot-category-1"
       - takeScreenshot: 12-3-hot-all
-- openLink: "tiebalite://forum/iphone"
-# 机器慢的时候，确认框可能十几秒后才弹出来：没进到吧页就再点一次。
-- repeat:
-    times: 5
-    while:
-      notVisible:
-        id: "forum-board-0"
-    commands:
-      - tapOn:
-          text: "Open"
-          optional: true
+- runFlow:
+    file: common/open-link.yaml
+    env:
+      LINK: "tiebalite://forum/iphone"
+      OPENED_ID: "forum-board-0"
 - extendedWaitUntil:
     visible:
       id: "forum-board-0"
