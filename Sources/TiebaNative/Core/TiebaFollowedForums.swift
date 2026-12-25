@@ -247,7 +247,10 @@ enum TiebaFollowedForums {
     guard !forum.forumId.isEmpty else { return }
     lock.withLock {
       guard generation == cacheGeneration else { return }
-      followEdits.append((forum, followed))
+      // 补到名单里时可能已经过了零点，这里不带勾号；今天签过的由 mergeSignedLocked 补上。
+      var unsigned = forum
+      unsigned.isSign = false
+      followEdits.append((unsigned, followed))
       // 直接进吧时名单还没读进内存，改磁盘里的那份。
       let current: CacheEntry
       if let memory {

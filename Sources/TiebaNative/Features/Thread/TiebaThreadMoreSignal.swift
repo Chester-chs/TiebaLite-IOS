@@ -240,8 +240,6 @@ final class TiebaThreadLedger {
         continue
       }
       requests[key] = nil
-      // 点亮又取消，取消没成功：屏上本来就是没赞的样子，不用报失败。
-      let isBackToStart = record.isGuess && record.shown == record.confirmed
       record.shown = record.confirmed
       if record.isGuess {
         records[key] = nil
@@ -250,9 +248,7 @@ final class TiebaThreadLedger {
         records[key] = record
         notify(key, value: record.shown, isGuess: false)
       }
-      if failure == nil || !(isSuperseded || isBackToStart) {
-        latest.finish(record.confirmed, failure)
-      }
+      if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
       return
     }
   }
