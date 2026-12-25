@@ -40,7 +40,8 @@ extension TiebaExploreFeedViewController {
         page = 1 + result.pagesConsumed
         lastLoadedAt = Date()
         if result.canCache {
-          TiebaFeedAPI.saveSnapshot(items, segment: snapshotSegment)
+          // 存服务端给的原样：刚点还没提交成的赞写进去，提交失败后冷启动还会显示已赞。
+          TiebaFeedAPI.saveSnapshot(result.items, segment: snapshotSegment)
         }
         publishFresh()
         if items.isEmpty {

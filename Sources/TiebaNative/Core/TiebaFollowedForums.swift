@@ -104,7 +104,7 @@ enum TiebaFollowedForums {
         // 列表还没加载时，在吧页单独签到的勾号只记在会话集合里，这里补上。
         let merged = mergeSignedLocked(forums)
         memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: today)
-        if crossedDay { writeDiskCache(merged, expiresAt: disk.expiresAt) }
+        if crossedDay { writeDiskCache(merged, day: today, expiresAt: disk.expiresAt) }
         return merged
       }
     }
@@ -133,15 +133,16 @@ enum TiebaFollowedForums {
     let fetched = try await fetchAllPages()
     try Task.checkCancellation()
     // 零点前发出的请求带回的是昨天的勾号。
-    let forums = day == dayKey() ? fetched : withoutSigns(fetched)
+    let today = dayKey()
+    let forums = day == today ? fetched : withoutSigns(fetched)
     let merged = try lock.withLock { () throws -> [TiebaForumInfo] in
       guard generation == cacheGeneration else { throw CancellationError() }
       let merged = mergeSignedLocked(forums)
       guard TiebaBackgroundSnapshot.shared.replaceFollowedForums(
         ids: merged.map(\.forumId), names: merged.map(\.forumName), for: uid
       ) else { throw CancellationError() }
-      memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: dayKey())
-      writeDiskCache(merged)
+      memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: today)
+      writeDiskCache(merged, day: today)
       return merged
     }
     try Task.checkCancellation()
@@ -191,7 +192,7 @@ enum TiebaFollowedForums {
       memory = entry
       // 磁盘缓存也跟上：否则同日冷启动后勾号要等网络回来才亮。期限用磁盘自己的 24 小时，
       // 不能写成内存的 5 分钟，否则签完到再冷启动就没有列表可用。
-      writeDiskCache(entry.forums)
+      writeDiskCache(entry.forums, day: entry.day)
     }
   }
 
@@ -233,7 +234,7 @@ enum TiebaFollowedForums {
       let forums = current.day == today ? current.forums : withoutSigns(current.forums)
       let filtered = forums.filter { $0.forumId != forumId }
       memory = CacheEntry(expiresAt: current.expiresAt, forums: filtered, day: today)
-      writeDiskCache(filtered)
+      writeDiskCache(filtered, day: today)
     }
   }
 
@@ -379,12 +380,15 @@ enum TiebaFollowedForums {
     return (expiresAt, list.compactMap(mapForumInfo), day)
   }
 
-  private static func writeDiskCache(_ forums: [TiebaForumInfo], expiresAt: Date? = nil) {
+  /// `day` = 这些勾号是哪天的。不能写盘时现取：过滤完恰好过了零点，昨天的勾号会记成今天的。
+  private static func writeDiskCache(
+    _ forums: [TiebaForumInfo], day: String, expiresAt: Date? = nil
+  ) {
     let payload: [String: Any] = [
       "expiresAt": Int(
         (expiresAt ?? Date().addingTimeInterval(diskTTL)).timeIntervalSince1970 * 1000
       ),
-      "day": dayKey(),
+      "day": day,
       "forums": forums.map { forum -> [String: Any] in
         [
           "forumId": forum.forumId,

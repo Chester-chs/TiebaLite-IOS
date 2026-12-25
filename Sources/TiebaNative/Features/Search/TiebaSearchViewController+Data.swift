@@ -265,16 +265,10 @@ extension TiebaSearchViewController {
       do {
         switch target {
         case .thread:
-          let mark = likeSubmitter.mark
           let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
           guard seq == requestSeq else { return }
-          var hits = dedupedThreads(
+          let hits = dedupedThreads(
             visibleThreadHits(result.hits), excluding: reset ? [] : Set(threadHits.map(\.id)))
-          for index in hits.indices {
-            if let liked = likeSubmitter.liked(threadId: hits[index].id, since: mark) {
-              hits[index].item.setLiked(liked)
-            }
-          }
           threadHits = reset ? hits : threadHits + hits
           page = requestPage
           hasMore = result.hasMore
@@ -397,7 +391,12 @@ extension TiebaSearchViewController {
   /// 拉黑/屏蔽词过滤（审计 B8）：贴子结果落地前过 TiebaPostBlockFilter。
   /// 屏蔽作者只在本地 removeAll 行不够——重搜/翻页/预取命中时同一批内容会复活，
   /// 所以过滤放在每次写 threadHits 的入口（runSearch 两个分支 + 预取消费）。
-  private func visibleThreadHits(_ hits: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
+  /// 本机赞过的帖子也在这里点亮：预取和 5 分钟缓存里的结果可能是点赞之前取的。
+  private func visibleThreadHits(_ found: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
+    var hits = found
+    for index in hits.indices {
+      hits[index].item.hasAgree = likeSubmitter.isKnownLiked(threadId: hits[index].id)
+    }
     let filter = TiebaPostBlockFilter.load()
     guard !filter.isEmpty || !filter.users.isEmpty else { return hits }
     return hits.filter { hit in

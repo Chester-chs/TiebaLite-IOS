@@ -65,6 +65,8 @@ final class TiebaThreadLedger {
     var shown: Bool
     /// 服务端最后确认过的状态。
     var confirmed: Bool
+    /// confirmed 只是从界面反推的：点的那个列表，接口不说自己赞没赞过。
+    var isGuess: Bool
     /// 最后一次点击或提交成功时的 revision。
     var changedAt: Int
   }
@@ -84,8 +86,28 @@ final class TiebaThreadLedger {
   private var requests: [Key: Request] = [:]
   private let pages = NSHashTable<TiebaPostListPageController>.weakObjects()
   private let lists = NSHashTable<TiebaThreadLikeSubmitter>.weakObjects()
+  private var accountUid = TiebaSession.activeUid
+  /// 换一次账号加一：换走又换回来，uid 虽然相同，之前在途的请求也不再算数。
+  private var accountEpoch = 0
+  private var sessionObservation: TiebaPreferenceObservation?
 
-  private init() {}
+  private init() {
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.accountMayHaveChanged() }
+    }
+    sessionObservation = TiebaPreferenceObservation(observer: token)
+  }
+
+  /// 在途的几条没有结果了，去掉；已经确认过的留着，换回来时还能补正旧缓存。
+  private func accountMayHaveChanged() {
+    guard accountUid != TiebaSession.activeUid else { return }
+    accountUid = TiebaSession.activeUid
+    accountEpoch += 1
+    for key in requests.keys { records[key] = nil }
+    requests = [:]
+  }
 
   /// 页面打开时登记一次，之后它这个帖子的变动都会送到 showLedgerValue。
   func register(_ page: TiebaPostListPageController) {
@@ -108,26 +130,36 @@ final class TiebaThreadLedger {
 
   /// 以本机为准时该显示的状态。mark = 发出页面请求那一刻的 revision；nil = 以服务端为准。
   func value(for key: Key, since mark: Int) -> Bool? {
-    guard let record = records[key], isSubmitting(key) || record.changedAt > mark else { return nil }
+    guard let record = records[key], !record.isGuess,
+          isSubmitting(key) || record.changedAt > mark
+    else { return nil }
     return record.shown
   }
 
   /// 用户点了一下，把状态翻成 `shown`：先改显示，再提交。
+  /// `knowsPrior` = 点之前显示的状态是服务端给的。搜索、用户主页的接口不说自己赞没赞过，一律
+  /// 按没赞显示，不能当真：等有了结果才通知别处，没提交成功也只退回点的那一页。
   /// `finish` 只在最后一次点击有了结果时回调一次；途中换了账号，或者失败的那次已经被后一次
   /// 点击取代，都不回调。
   func set(
     _ shown: Bool,
     for key: Key,
+    knowsPrior: Bool = true,
     send: @escaping @MainActor (Bool) async throws -> Void,
     finish: @escaping @MainActor (_ confirmed: Bool, _ failure: (any Error)?) -> Void
   ) {
     let isRunning = isSubmitting(key)
     let version = advance()
-    // 没有请求在途时，屏上翻转前的状态就是服务端的状态。
-    let confirmed = isRunning ? (records[key]?.confirmed ?? !shown) : !shown
-    records[key] = Record(shown: shown, confirmed: confirmed, changedAt: version)
+    var record = Record(
+      shown: shown, confirmed: !shown, isGuess: !knowsPrior, changedAt: version)
+    // 没有请求在途时，服务端给的翻转前状态就是最新的；否则沿用账本里确认过的那个。
+    if let previous = records[key], !previous.isGuess, isRunning || !knowsPrior {
+      record.confirmed = previous.confirmed
+      record.isGuess = false
+    }
+    records[key] = record
     requests[key] = Request(version: version, send: send, finish: finish)
-    notify(key, value: shown)
+    if !record.isGuess { notify(key, value: shown) }
     guard !isRunning else { return }
     Task { await submit(key) }
   }
@@ -154,6 +186,7 @@ final class TiebaThreadLedger {
   }
 
   private func submit(_ key: Key) async {
+    let epoch = accountEpoch
     while let request = requests[key], let wanted = records[key]?.shown {
       var failure: (any Error)?
       do {
@@ -164,7 +197,8 @@ final class TiebaThreadLedger {
           && TiebaThreadActionAPI.isAlreadyAgreed(error)
         failure = isAlreadyDone ? nil : error
       }
-      // 途中换了账号：两页都已清空重取，这一条不再可信，回到这个账号时以服务端为准。
+      // 途中换过账号（见 accountMayHaveChanged）：账本里要是还有这一条，也是换回来之后新点的。
+      guard epoch == accountEpoch else { return }
       guard TiebaSession.activeUid == key.uid, var record = records[key],
             let latest = requests[key]
       else {
@@ -174,6 +208,7 @@ final class TiebaThreadLedger {
       }
       if failure == nil {
         record.confirmed = wanted
+        record.isGuess = false
         record.changedAt = advance()
         records[key] = record
       }
@@ -186,9 +221,13 @@ final class TiebaThreadLedger {
         continue
       }
       record.shown = record.confirmed
-      records[key] = record
       requests[key] = nil
-      notify(key, value: record.shown)
+      if record.isGuess {
+        records[key] = nil
+      } else {
+        records[key] = record
+        notify(key, value: record.shown)
+      }
       if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
       return
     }

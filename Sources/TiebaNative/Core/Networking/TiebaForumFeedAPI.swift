@@ -37,10 +37,11 @@ struct TiebaForumCard: Sendable {
   }
 
   /// 公开资料和凭据用这一份，关注、等级、签到沿用 `current`：请求发出之后用户又点过关注或签到，
-  /// 这一份带回来的还是点之前的状态。
+  /// 这一份带回来的还是点之前的状态。会员数也一样，关注成功时服务端给过更新的数。
   func keepingAccountState(of current: TiebaForumCard) -> TiebaForumCard {
     var copy = self
     copy.isLike = current.isLike
+    copy.memberCount = current.memberCount
     copy.levelId = current.levelId
     copy.levelName = current.levelName
     copy.curScore = current.curScore

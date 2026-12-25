@@ -51,7 +51,7 @@ extension TiebaThreadViewController {
         self.seeLz = self.landedSeeLz
         self.sort = self.landedSort
         self.pill.hide()
-        self.list.footerState = self.restingFooter
+        self.recoverAfterFailedReplace()
         if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
       }
     }
@@ -77,7 +77,7 @@ extension TiebaThreadViewController {
       defer { self.isLoading = false }
       // 页码超出范围时服务端会回别的页：没跳成就留着原来的列表和页码。
       guard let result = response, result.current == page else {
-        self.list.footerState = self.restingFooter
+        self.recoverAfterFailedReplace()
         if self.isOnScreen { self.showNotice(success: false, text: "跳转失败") }
         return
       }
@@ -139,6 +139,7 @@ extension TiebaThreadViewController {
       scrollsToReplies = keepMain
       restoresReadingPosition = false
       autoFilledPages = 0
+      owesBlockedLanding = false
     } else {
       // 翻页回来的帖子信息可能比屏上的旧（点赞数、已赞、回复数）：只在还没有时补上。
       if thread == nil { thread = page.thread }
@@ -358,6 +359,11 @@ extension TiebaThreadViewController {
     let land: @MainActor (String, PreparedThreadPage) -> Void = { [weak self] key, prepared in
       // 测量途中换了账号：这份还是上一个账号的。
       guard let self, self.accountEpoch == epoch else { return }
+      // 量完发现全被屏蔽，但用户又在跳页或换档了：屏上还是更早那一页，先别动它。
+      if prepared.models.isEmpty, generation != self.loadGeneration {
+        self.owesBlockedLanding = true
+        return
+      }
       var page = prepared
       // 测量期间点的赞、投的票只改了数据源：先补上再上屏，不然红心会灭一下又亮。
       if self.editRevision != editsBefore {

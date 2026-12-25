@@ -184,6 +184,7 @@ final class TiebaSignRankViewController: UIViewController {
     let seq = requestSeq
     let keyword = Self.catalogs[catalogIndex].keyword
     isLoading = true
+    items = []
     showState(.loading)
     if resetHighlight {
       loadLikedForums()
@@ -272,8 +273,10 @@ final class TiebaSignRankViewController: UIViewController {
   private func publish(fresh: Bool, reveal: Bool = false) {
     var onLanded: (@MainActor () -> Void)?
     if reveal {
+      // 量行高期间又换了分类：上一类的榜单不能盖住新分类的加载或失败提示。
+      let seq = requestSeq
       onLanded = { [weak self] in
-        guard let self else { return }
+        guard let self, seq == self.requestSeq else { return }
         stateView.isHidden = true
         list.isHidden = false
       }

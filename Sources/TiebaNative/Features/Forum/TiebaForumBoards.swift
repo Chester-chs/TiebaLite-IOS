@@ -401,6 +401,8 @@ enum TiebaForumBoardAPI {
       guard !thread.hasAlaInfo else { continue }
       var item = TiebaFeedDirectDecoder.typedThread(thread)
       guard !item.id.isEmpty || !item.title.isEmpty else { continue }
+      // 吧页的 id 就是帖子 id，理由同 TiebaForumAPI.typedThread。
+      if item.threadId.isEmpty { item.threadId = item.id }
       if item.forumName.isEmpty { item.forumName = forumName }
       if let user = users[item.authorId] {
         if item.authorName.isEmpty { item.authorName = user.name }

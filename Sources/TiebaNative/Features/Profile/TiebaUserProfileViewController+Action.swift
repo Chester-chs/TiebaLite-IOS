@@ -297,7 +297,8 @@ extension TiebaUserProfileViewController {
       threadId: id,
       // 回复 tab 里这个字段是回复自己的楼层 id，拿它点赞会点到别的楼：传空串去现查首楼。
       knownFirstPostId: activeTab == "threads" ? current.firstPostId : "",
-      liked: next
+      liked: next,
+      knowsPrior: false
     ) { [weak self] outcome in
       guard let self else { return }
       applyLike(threadId: id, liked: outcome.liked)
@@ -313,10 +314,12 @@ extension TiebaUserProfileViewController {
   }
 
   /// 点赞是帖子级的：回复 tab 里同一帖可能占好几行，要一起变。
+  /// 主页接口不给赞数，只点红心，不从 0 数起。
   func applyLike(threadId: String, liked: Bool) {
     updatePosts { input in
-      guard input.item.threadId == threadId else { return false }
-      return input.item.setLiked(liked)
+      guard input.item.threadId == threadId, input.item.hasAgree != liked else { return false }
+      input.item.hasAgree = liked
+      return true
     }
   }
 

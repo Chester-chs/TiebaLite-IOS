@@ -198,6 +198,7 @@ extension TiebaSearchViewController {
       threadId: id,
       knownFirstPostId: current.item.firstPostId,
       liked: next,
+      knowsPrior: false,
       finish: { [weak self] outcome in
         guard let self else { return }
         applyLike(id: id, liked: outcome.liked)

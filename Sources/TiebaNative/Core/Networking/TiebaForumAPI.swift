@@ -819,6 +819,9 @@ extension TiebaForumAPI {
     }()
 
     let idValue = thread.id != 0 ? thread.id : thread.threadID
+    // 吧页的 id 就是帖子 id。留空的话，转帖卡会被当成回复卡，点赞点到被引用的原帖上。
+    let threadIdValue = thread.threadID != 0 ? thread.threadID : idValue
+    let threadId = threadIdValue != 0 ? String(threadIdValue) : ""
     let resolvedForumId: String
     if thread.forumID != 0 {
       resolvedForumId = String(thread.forumID)
@@ -894,7 +897,7 @@ extension TiebaForumAPI {
 
     return TiebaTypedFeedItem(
       id: idValue != 0 ? String(idValue) : "",
-      threadId: thread.threadID != 0 ? String(thread.threadID) : "",
+      threadId: threadId,
       firstPostId: thread.firstPostID != 0 ? String(thread.firstPostID) : "",
       postId: thread.postID != 0 ? String(thread.postID) : "",
       isAd: false,

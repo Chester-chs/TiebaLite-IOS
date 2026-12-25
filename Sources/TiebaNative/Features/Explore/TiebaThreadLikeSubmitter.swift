@@ -67,8 +67,14 @@ final class TiebaThreadLikeSubmitter {
   }
 
   /// 该以本机为准时的点赞态，nil = 以服务端为准。
-  func liked(threadId: String, since mark: Int) -> Bool? {
+  private func liked(threadId: String, since mark: Int) -> Bool? {
     TiebaThreadLedger.shared.value(for: Self.key(threadId), since: mark)
+  }
+
+  /// 本次运行里赞过这一帖。搜索、用户主页的接口不说自己赞没赞过，靠它点亮红心；
+  /// 只改红心不加赞数，服务端给的总数里多半已经有这一个了。
+  func isKnownLiked(threadId: String) -> Bool {
+    liked(threadId: threadId, since: 0) == true
   }
 
   private static func key(_ threadId: String) -> TiebaThreadLedger.Key {
@@ -85,6 +91,7 @@ final class TiebaThreadLikeSubmitter {
 
   /// - Parameters:
   ///   - knownFirstPostId: 列表接口给的首楼 id；不可信时传空串，这里会按需拉一次帖子首页。
+  ///   - knowsPrior: 接口给了自己赞没赞过。没给的（搜索、用户主页）传 false。
   ///   - finish: 只在"用户没有再改主意、账号也没换"时回调一次；连点抵消掉的不回调。
   ///   - alreadyLiked: 服务端说这帖早就赞过了。赞完马上又取消时 finish 只报取消的结果，
   ///     所以单独通知；接口不给点赞态的列表（搜索）靠它改正计数。
@@ -92,13 +99,14 @@ final class TiebaThreadLikeSubmitter {
     threadId: String,
     knownFirstPostId: String,
     liked: Bool,
+    knowsPrior: Bool = true,
     finish: @escaping @MainActor (Outcome) -> Void,
     alreadyLiked: (@MainActor () -> Void)? = nil
   ) {
     let key = Self.key(threadId)
     let answer = Answer()
     TiebaThreadLedger.shared.set(
-      liked, for: key,
+      liked, for: key, knowsPrior: knowsPrior,
       send: { wanted in
         do {
           try await TiebaThreadLedger.shared.sendThreadLike(

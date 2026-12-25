@@ -192,6 +192,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       self.republishAfterLayoutChange()
     }
     observeAccountAndDay()
+    likeSubmitter.onLikeChange = { [weak self] threadId, liked in
+      self?.applyLike(threadId: threadId, liked: liked)
+    }
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark

@@ -164,6 +164,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     requestSeq += 1
     let seq = requestSeq
     isLoading = true
+    items = []
     showState(.loading)
     Task { @MainActor in
       defer {
@@ -224,8 +225,10 @@ final class TiebaSquareForumListViewController: UIViewController {
   private func publish(fresh: Bool, reveal: Bool = false) {
     var onLanded: (@MainActor () -> Void)?
     if reveal {
+      // 量行高期间又换了分类：上一类的列表不能盖住新分类的加载或失败提示。
+      let seq = requestSeq
       onLanded = { [weak self] in
-        guard let self else { return }
+        guard let self, seq == self.requestSeq else { return }
         stateView.isHidden = true
         list.isHidden = false
       }

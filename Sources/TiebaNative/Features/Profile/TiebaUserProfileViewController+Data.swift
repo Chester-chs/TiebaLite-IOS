@@ -126,14 +126,15 @@ extension TiebaUserProfileViewController {
         hasMore: result.hasMore
       )
     default:
-      let mark = likeSubmitter.mark
       var result = try await TiebaProfileAPI.posts(
         uid: uid,
         page: page,
         isThread: tab == "threads",
         detail: detail
       )
-      likeSubmitter.reconcile(&result.items, since: mark)
+      for index in result.items.indices {
+        result.items[index].hasAgree = likeSubmitter.isKnownLiked(threadId: result.items[index].threadId)
+      }
       let options = postRowOptions()
       let prepared: [TiebaTypedKindRow] = result.items.map { item in
         .feed(TiebaTypedFeedRowInput(

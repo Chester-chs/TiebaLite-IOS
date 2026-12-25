@@ -290,8 +290,9 @@ extension TiebaForumViewController {
   /// `epoch` = 打开面板时的账号。换了账号就不提交，回来的结果也不能去动新账号的列表。
   func submitDislike(_ item: TiebaTypedFeedItem, tab: Int, epoch: Int, ids: String) {
     let threadId = item.id
-    guard !threadId.isEmpty, isCurrentAccount(epoch) else { return }
+    guard !threadId.isEmpty else { return }
     Task { @MainActor in
+      guard self.isCurrentAccount(epoch) else { return }
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: threadId,

@@ -50,7 +50,9 @@ enum TiebaTopicAPI {
     for item in rawThreads {
       guard let raw = item as? [String: Any] else { continue }
       let mapped = TiebaViewModelMapper.mapProtoThread(raw["thread_info"] ?? raw)
-      if let typed = TiebaTypedFeedItem.fromLegacyDict(mapped) {
+      if var typed = TiebaTypedFeedItem.fromLegacyDict(mapped) {
+        // 话题页的 id 就是帖子 id。留空的话，转帖卡会被当成回复卡，点赞点到被引用的原帖上。
+        if typed.threadId.isEmpty { typed.threadId = typed.id }
         detail.threads.append(typed)
       }
     }

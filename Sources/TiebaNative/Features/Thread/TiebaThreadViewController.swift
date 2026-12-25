@@ -79,6 +79,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 整页回复都被屏蔽时连着自动翻了几页（见 landBlockedPage）。
   var autoFilledPages = 0
   static let maxAutoFilledPages = 3
+  /// 有一页全被屏蔽，量完时又在跳页或换档：先不处理，那次没成功再补上。
+  var owesBlockedLanding = false
   /// 换了只看楼主 / 排序：落地后如果回复开头已经滚过去了，就回到那里。
   var scrollsToReplies = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。
@@ -262,6 +264,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     hasLandedFirstPage = false
     restoresReadingPosition = false
     scrollsToReplies = false
+    owesBlockedLanding = false
     isCollected = favoritesHintUid == accountUid
   }
 
@@ -340,7 +343,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
         self.isRetryingWithoutAnchor = false
         if self.hasContent {
-          self.list.footerState = self.restingFooter
+          self.recoverAfterFailedReplace()
           if self.isOnScreen { self.showNotice(success: false, text: "加载失败") }
         } else {
           self.showState(.error(error.localizedDescription))
@@ -389,9 +392,22 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   }
 
   override func continueBlockedPage() {
+    // 正在跳页或换档：由那一次决定显示什么，这里切成骨架就没人撤了。
+    guard !isLoading else { return }
     autoFilledPages = 0
     showState(.loading)
     loadMore()
+  }
+
+  /// 刷新、跳页、换档没成功，留着原来的内容。
+  func recoverAfterFailedReplace() {
+    list.footerState = restingFooter
+    if owesBlockedLanding {
+      owesBlockedLanding = false
+      publish(fresh: false)
+    } else if rowPosts.isEmpty, list.isHidden {
+      showState(.blocked(canLoadMore: hasMore))
+    }
   }
 
   /// 已经有东西可看（只有主贴、一条回复都没有也算）：刷新和失败都不能把它换成整页状态。

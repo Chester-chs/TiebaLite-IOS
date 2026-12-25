@@ -264,7 +264,9 @@ extension TiebaForumViewController {
   func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, mark: LoadMark, keepsRows: Bool = false) {
     // 旧缓存里的名片不能盖掉已经拿到的关注、签到状态。
     if let card = result.card, !result.isFromCache || needsAccountState {
-      if let current = self.card, !needsAccountState, mark.card != cardRevision {
+      if let current = self.card, !needsAccountState,
+        mark.card != cardRevision || isSubmittingFollow || isSubmittingSign
+      {
         self.card = card.keepingAccountState(of: current)
       } else {
         self.card = card
