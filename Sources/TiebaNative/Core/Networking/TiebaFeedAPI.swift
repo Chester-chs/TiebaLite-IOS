@@ -9,6 +9,8 @@ enum TiebaFeedAPI {
   struct FeedPage: Sendable {
     var items: [TiebaTypedFeedItem] = []
     var hasMore = false
+    /// 其中取自旧缓存的条目 id：点赞态可能是老的，见 TiebaThreadLikeSubmitter.reconcile。
+    var cachedIds: Set<String> = []
   }
 
   struct UserLikePage: Sendable {

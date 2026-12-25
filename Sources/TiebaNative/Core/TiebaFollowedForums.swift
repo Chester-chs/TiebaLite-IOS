@@ -49,6 +49,8 @@ enum TiebaFollowedForums {
   /// 全被标成已签到 —— 一键签到于是回"今天所有关注的吧都已签到过了"（用户 2026-09-15 报）。
   nonisolated(unsafe) private static var sessionSigned: Set<String> = []
   nonisolated(unsafe) private static var sessionSignedDay = ""
+  /// 本会话里做成的关注、取消关注，按先后排。在它之前发出的名单请求还是旧样子，回来时要补上。
+  nonisolated(unsafe) private static var followEdits: [(forum: TiebaForumInfo, followed: Bool)] = []
 
   /// 签到状态的自然日（北京时间：服务端按它换日）。列表可以缓存 24h，但**勾号不能
   /// 跨天**——跨天读取时把 isSign 全部清零，靠服务端/重新签到再亮起来。
@@ -130,13 +132,18 @@ enum TiebaFollowedForums {
     }
     try Task.checkCancellation()
     let day = dayKey()
+    let editsBefore = lock.withLock { followEdits.count }
     let fetched = try await fetchAllPages()
     try Task.checkCancellation()
     // 零点前发出的请求带回的是昨天的勾号。
     let today = dayKey()
-    let forums = day == today ? fetched : withoutSigns(fetched)
+    let base = day == today ? fetched : withoutSigns(fetched)
     let merged = try lock.withLock { () throws -> [TiebaForumInfo] in
       guard generation == cacheGeneration else { throw CancellationError() }
+      var forums = base
+      for edit in followEdits.dropFirst(editsBefore) {
+        applyFollow(edit.followed, forum: edit.forum, to: &forums)
+      }
       let merged = mergeSignedLocked(forums)
       guard TiebaBackgroundSnapshot.shared.replaceFollowedForums(
         ids: merged.map(\.forumId), names: merged.map(\.forumName), for: uid
@@ -159,6 +166,7 @@ enum TiebaFollowedForums {
       inflight = nil
       memory = nil
       sessionSigned.removeAll()
+      followEdits.removeAll()
       do {
         try TiebaKvStore.shared.remove(key: diskKey)
       } catch {
@@ -237,6 +245,7 @@ enum TiebaFollowedForums {
     guard !forum.forumId.isEmpty else { return }
     lock.withLock {
       guard generation == cacheGeneration else { return }
+      followEdits.append((forum, followed))
       // 直接进吧时名单还没读进内存，改磁盘里的那份。
       let current: CacheEntry
       if let memory {
@@ -251,14 +260,25 @@ enum TiebaFollowedForums {
       // 今天全算已签，一键签到和自动签到都会跳过它们。
       let today = dayKey()
       var forums = current.day == today ? current.forums : withoutSigns(current.forums)
-      if !followed {
-        forums.removeAll { $0.forumId == forum.forumId }
-      } else if !forums.contains(where: { $0.forumId == forum.forumId }) {
-        forums.append(forum)
-      }
+      applyFollow(followed, forum: forum, to: &forums)
       memory = CacheEntry(expiresAt: current.expiresAt, forums: forums, day: today)
       writeDiskCache(forums, day: today)
     }
+  }
+
+  private static func applyFollow(
+    _ followed: Bool, forum: TiebaForumInfo, to forums: inout [TiebaForumInfo]
+  ) {
+    if !followed {
+      forums.removeAll { $0.forumId == forum.forumId }
+    } else if !forums.contains(where: { $0.forumId == forum.forumId }) {
+      forums.append(forum)
+    }
+  }
+
+  /// 本会话里最后一次对这个吧做成的是关注还是取消，nil = 没动过。旧缓存里的吧名片靠它改正。
+  static func confirmedFollow(forumId: String) -> Bool? {
+    lock.withLock { followEdits.last { $0.forum.forumId == forumId }?.followed }
   }
 
   // MARK: - 网络

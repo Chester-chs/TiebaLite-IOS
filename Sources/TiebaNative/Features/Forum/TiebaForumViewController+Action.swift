@@ -499,7 +499,8 @@ extension TiebaForumViewController {
     info.memberCount = card.memberCount
     info.levelId = card.levelId
     info.levelName = card.levelName
-    info.isSign = card.isSignIn
+    // 名片可能是昨天取的，昨天的勾号不能带进今天的名单。
+    info.isSign = card.isSignIn && card.signDay == TiebaFollowedForums.today()
     return info
   }
 

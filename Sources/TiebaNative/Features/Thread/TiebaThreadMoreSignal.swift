@@ -130,12 +130,16 @@ final class TiebaThreadLedger {
   }
 
   /// 以本机为准时该显示的状态。mark = 发出页面请求那一刻的 revision；nil = 以服务端为准。
-  /// `includesGuess` 只给接口不说自己赞没赞过的列表用：它们之间，还没有结果的赞也要一致。
-  func value(for key: Key, since mark: Int, includesGuess: Bool = false) -> Bool? {
-    guard let record = records[key], includesGuess || !record.isGuess,
+  func value(for key: Key, since mark: Int) -> Bool? {
+    guard let record = records[key], !record.isGuess,
           isSubmitting(key) || record.changedAt > mark
     else { return nil }
     return record.shown
+  }
+
+  /// 本次运行里点过的这一条，反推来的也算：给接口不说自己赞没赞过的列表用。
+  func known(_ key: Key) -> (shown: Bool, confirmed: Bool)? {
+    records[key].map { ($0.shown, $0.confirmed) }
   }
 
   /// 用户点了一下，把状态翻成 `shown`：先改显示，再提交。
@@ -227,18 +231,28 @@ final class TiebaThreadLedger {
         }
       }
       let isSuperseded = latest.version != request.version
-      // 等结果时又点过：和服务端对不上就补发。上一次可能已经生效时，也要再发一遍才算数。
+      // 等结果时又点过：和服务端对不上就补发。原来赞没赞过不清楚，或者上一次可能已经生效时，
+      // 也要再发一遍才算数。
       if isSuperseded,
-         record.shown != record.confirmed
+         record.isGuess || record.shown != record.confirmed
            || failure.map(TiebaThreadActionAPI.isOutcomeUnknown) == true
       {
         continue
       }
-      record.shown = record.confirmed
       requests[key] = nil
-      records[key] = record.isGuess ? nil : record
-      notify(key, value: record.shown, isGuess: record.isGuess)
-      if failure == nil || !isSuperseded { latest.finish(record.confirmed, failure) }
+      // 点亮又取消，取消没成功：屏上本来就是没赞的样子，不用报失败。
+      let isBackToStart = record.isGuess && record.shown == record.confirmed
+      record.shown = record.confirmed
+      if record.isGuess {
+        records[key] = nil
+        for list in lists.allObjects where !list.knowsLikes { list.onLikeUnknown?(key.threadId) }
+      } else {
+        records[key] = record
+        notify(key, value: record.shown, isGuess: false)
+      }
+      if failure == nil || !(isSuperseded || isBackToStart) {
+        latest.finish(record.confirmed, failure)
+      }
       return
     }
   }

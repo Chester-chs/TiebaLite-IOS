@@ -35,11 +35,15 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 没有帖子可显示时，占位行说的是哪一种。
   enum ListPhase { case loading, loaded, failed }
   var listPhase = ListPhase.loading
-  /// 本页的关注状态、是不是本人，都是按这个账号取的。
-  private(set) var accountUid = TiebaSession.activeUid
+  /// 本页的关注状态、是不是本人、看得到哪些内容，都是按这个账号取的。
+  private var accountUid = TiebaSession.activeUid
+  /// 换一次账号加一：换走又换回来，之前在途的请求也不再算数。
+  private(set) var accountEpoch = 0
+  /// 刚换过账号，还不知道新账号关注没关注：先不给「关注」按钮，免得点反。
+  var awaitsAccountState = false
   private var sessionObservation: TiebaPreferenceObservation?
   var isSubmittingFollow = false
-  /// 点关注、关注有结果、换账号各加一：之前发出的资料请求，带回来的关注状态不算数。
+  /// 点关注、关注有结果各加一：之前发出的资料请求，带回来的关注状态不算数。
   var followRevision = 0
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
@@ -101,6 +105,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     likeSubmitter.onLikeChange = { [weak self] threadId, liked in
       self?.applyLike(threadId: threadId, liked: liked)
     }
+    likeSubmitter.onLikeUnknown = { [weak self] threadId in
+      self?.applyLike(threadId: threadId, liked: false)
+    }
     list.isHidden = true
     stateView.isHidden = true
     skeletonView.isHidden = true
@@ -139,22 +146,26 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     reload()
   }
 
-  /// 登录、换号、登出后，关注按钮和「是不是本人」按新账号重取。登录会连发几条会话通知，
-  /// 账号没变就不动。帖子列表不分账号，先留着。
+  /// 登录、换号、登出后整页按新账号重取。回复、关注的吧可能只有上一个账号看得到，不能留着。
+  /// 登录会连发几条会话通知，账号没变就不动。
   private func reloadIfAccountChanged() {
     let current = TiebaSession.activeUid
     guard current != accountUid else { return }
     accountUid = current
-    followRevision += 1
+    accountEpoch += 1
     isSubmittingFollow = false
     isFollowing = false
+    awaitsAccountState = true
     isOwn = uid == current
-    if !isOwn, activeTab == "replies" {
-      // 别人的主页没有回复这一栏。
-      activeTab = "threads"
-      clearRows()
-    }
+    // 别人的主页没有回复这一栏。
+    if !isOwn, activeTab == "replies" { activeTab = "threads" }
     syncHeader()
+    clearRows()
+    // 在途的加载是上一个账号的，不等它，它自己会退出。
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
+    list.endRefreshing()
     reload()
   }
 

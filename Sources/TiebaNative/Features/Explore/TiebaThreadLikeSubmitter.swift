@@ -30,8 +30,10 @@ final class TiebaThreadLikeSubmitter {
   /// 同一帖的赞变了，包括在帖子页或别的列表里点的。页面按帖子 id 找到卡片改过来，
   /// 本来就是这个状态的不要动，否则计数会重复加减。
   var onLikeChange: (@MainActor (_ threadId: String, _ liked: Bool) -> Void)?
-  /// 服务端说这一帖早就赞过了。点亮红心时加了 1 的列表，靠它把赞数改正。
+  /// 服务端说这一帖早就赞过了：接口给的赞数里已经有自己这一个。
   var onAlreadyLiked: (@MainActor (_ threadId: String) -> Void)?
+  /// 没提交成功，又回到不知道自己赞没赞过。只有 knowsLikes 为 false 的列表会收到。
+  var onLikeUnknown: (@MainActor (_ threadId: String) -> Void)?
   /// 列表的接口给不给自己赞没赞过。搜索、用户主页不给，传 false。
   let knowsLikes: Bool
   private var accountUid = TiebaSession.activeUid
@@ -62,37 +64,24 @@ final class TiebaThreadLikeSubmitter {
   var mark: Int { TiebaThreadLedger.shared.revision }
 
   /// 请求发出之后才点的赞，回来的数据里还没有：补上，免得刚点亮的红心又灭了。
-  /// `mark` 传 0 表示这份数据是旧缓存，本次运行里点过的都要补。
-  func reconcile(_ items: inout [TiebaTypedFeedItem], since mark: Int) {
+  /// `mark` 传 0 表示这份数据是旧缓存，本次运行里点过的都要补；只有一部分来自旧缓存时，
+  /// 把那些条目的 id 放进 `cachedIds`。
+  func reconcile(
+    _ items: inout [TiebaTypedFeedItem], since mark: Int, cachedIds: Set<String> = []
+  ) {
     for index in items.indices {
-      if let liked = liked(threadId: items[index].resolvedThreadTarget().threadId, since: mark) {
+      let key = Self.key(items[index].resolvedThreadTarget().threadId)
+      let start = cachedIds.contains(items[index].id) ? 0 : mark
+      if let liked = TiebaThreadLedger.shared.value(for: key, since: start) {
         items[index].setLiked(liked)
       }
     }
   }
 
-  /// 该以本机为准时的点赞态，nil = 以服务端为准。
-  private func liked(threadId: String, since mark: Int) -> Bool? {
-    TiebaThreadLedger.shared.value(
-      for: Self.key(threadId), since: mark, includesGuess: !knowsLikes)
-  }
-
-  /// 旧缓存里的列表：本次运行里点过的都以本机为准。
-  static func correctingCached(_ items: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
-    items.map { item in
-      var item = item
-      let ledgerKey = Self.key(item.resolvedThreadTarget().threadId)
-      if let liked = TiebaThreadLedger.shared.value(for: ledgerKey, since: 0) {
-        item.setLiked(liked)
-      }
-      return item
-    }
-  }
-
-  /// 本次运行里这一帖赞没赞过，nil = 没点过，不知道。搜索、用户主页的接口不说自己赞没赞过，
-  /// 靠它点亮红心；只改红心不加赞数，服务端给的总数里多半已经有这一个了。
-  func knownLike(threadId: String) -> Bool? {
-    liked(threadId: threadId, since: 0)
+  /// 本次运行里点过这一帖没有，nil = 没点过，不知道。搜索、用户主页的接口不说自己赞没赞过，
+  /// 靠它点亮红心。`confirmed` 是服务端确认过的那一档，和 `shown` 不同就是还在等结果。
+  func knownLike(threadId: String) -> (shown: Bool, confirmed: Bool)? {
+    TiebaThreadLedger.shared.known(Self.key(threadId))
   }
 
   private static func key(_ threadId: String) -> TiebaThreadLedger.Key {

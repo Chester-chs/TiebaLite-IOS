@@ -35,7 +35,7 @@ extension TiebaExploreFeedViewController {
         guard isCurrentAccount, generation == loadGeneration else { return }
         pageTag = result.pageTag
         items = result.items
-        likeSubmitter.reconcile(&items, since: mark)
+        likeSubmitter.reconcile(&items, since: mark, cachedIds: result.cachedIds)
         hasMore = result.hasMore
         page = 1 + result.pagesConsumed
         lastLoadedAt = Date()
@@ -85,7 +85,7 @@ extension TiebaExploreFeedViewController {
         let mark = likeSubmitter.mark
         var result = try await fetch(page: page)
         guard isCurrentAccount, generation == loadGeneration, !items.isEmpty else { return }
-        likeSubmitter.reconcile(&result.items, since: mark)
+        likeSubmitter.reconcile(&result.items, since: mark, cachedIds: result.cachedIds)
         page += result.pagesConsumed
         pageTag = result.pageTag
         hasMore = result.hasMore
@@ -104,6 +104,8 @@ extension TiebaExploreFeedViewController {
 
   struct FetchResult {
     var items: [TiebaTypedFeedItem] = []
+    /// 见 TiebaFeedAPI.FeedPage.cachedIds。
+    var cachedIds: Set<String> = []
     var canCache = true
     var hasMore = false
     var pageTag = ""
@@ -135,6 +137,7 @@ extension TiebaExploreFeedViewController {
           page, filterAds: filterAds, mixRecommendations: followedMode == "mixed")
         var result = FetchResult()
         result.items = feed.items
+        result.cachedIds = feed.cachedIds
         result.hasMore = feed.hasMore
         return result
       } catch {

@@ -17,15 +17,16 @@ extension TiebaUserProfileViewController {
     }
     isLoading = true
     if detail == nil { showState(.loading) }
-    let account = accountUid
+    let epoch = accountEpoch
     let revision = followRevision
     Task { @MainActor in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
-        // 途中换了账号：这一份的关注状态是旧账号的，按新账号重取。
-        if account != accountUid { reload() }
+        // 途中换了账号：标记已经归新账号那一次。
+        if epoch == accountEpoch {
+          isLoading = false
+          isUserRefresh = false
+          list.endRefreshing()
+        }
       }
       // 列表 tab 校正要在并发前定下来（loadList 一进去就读 activeTab）：回复 tab
       // 只在本人主页存在，别人的主页被指到 replies 时回落贴子（旧实现同判据）。
@@ -36,11 +37,9 @@ extension TiebaUserProfileViewController {
       async let listTask: Void = loadList(reset: true)
       do {
         let result = try await profileTask
-        guard account == accountUid else {
-          await listTask
-          return
-        }
+        guard epoch == accountEpoch else { return }
         detail = result
+        awaitsAccountState = false
         // 请求途中点过关注：以刚才的操作为准。
         if revision == followRevision, !isSubmittingFollow { isFollowing = result.isConcerned }
         isOwn = result.uid == TiebaBackgroundSnapshot.shared.uid
@@ -59,6 +58,7 @@ extension TiebaUserProfileViewController {
         await listTask
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
+        guard epoch == accountEpoch else { return }
         if detail == nil {
           showState(.error(error.localizedDescription))
         } else {
@@ -152,7 +152,7 @@ extension TiebaUserProfileViewController {
       )
       for index in result.items.indices {
         result.items[index].hasAgree =
-          likeSubmitter.knownLike(threadId: result.items[index].threadId) == true
+          likeSubmitter.knownLike(threadId: result.items[index].threadId)?.shown == true
       }
       let options = postRowOptions()
       let prepared: [TiebaTypedKindRow] = result.items.map { item in
@@ -390,6 +390,8 @@ extension TiebaUserProfileViewController {
 
   /// 同一个列表换数据：先清空成占位行，旧数据不残留，也不会接着旧的页码往下翻。
   func clearRows() {
+    // 在途的那一次不能再落回来。
+    loadSeq += 1
     rows = []
     rowItems = []
     page = 1

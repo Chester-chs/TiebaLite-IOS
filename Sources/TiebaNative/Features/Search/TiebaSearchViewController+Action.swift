@@ -199,53 +199,54 @@ extension TiebaSearchViewController {
       knownFirstPostId: current.item.firstPostId,
       liked: next
     ) { [weak self] outcome in
+      // 红心和赞数已经由 onLikeChange、onLikeUnknown 改过。
       guard let self else { return }
-      applyLike(id: id, liked: outcome.liked)
       outcome.announce(on: self, in: view)
     }
   }
 
   func applyLike(id: String, liked: Bool) {
-    var changed = false
-    for index in threadHits.indices where threadHits[index].id == id {
-      if threadHits[index].item.setLiked(liked) {
-        if liked, !threadHits[index].isLikeKnown { threadHits[index].mayCountLikeTwice = true }
-        changed = true
-      } else if !liked, !threadHits[index].isLikeKnown {
-        // 以前赞过、刚在别处取消：接口给的赞数里还算着自己那一个。
-        threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum - 1)
-        changed = true
-      }
-      threadHits[index].isLikeKnown = true
+    updateLikes(id: id) { hit in
+      // 头一回听说这一帖的赞：是刚变过来的，接口给的赞数还是变之前的。
+      if hit.countsOwnLike == nil { hit.countsOwnLike = !liked }
+      hit.showLike(liked)
     }
-    if changed, activeTab == .thread { publish(fresh: false) }
   }
 
-  /// 搜索接口不说自己赞没赞过，结果一律按没赞显示。服务端回「点过赞」时，接口给的赞数里
-  /// 已经有自己这一个，点亮红心时加的 1 要减回去。没加过的（比如刚重新搜的）不动。
-  func removeCountedLike(id: String) {
+  /// 服务端回「点过赞」：接口给的赞数里早就有自己这一个。
+  func noteAlreadyLiked(id: String) {
+    updateLikes(id: id) { hit in
+      hit.countsOwnLike = true
+      hit.showLike(hit.item.hasAgree)
+    }
+  }
+
+  /// 点赞没成功：退回接口给的样子，自己赞没赞过还是不知道。
+  func forgetLike(id: String) {
+    updateLikes(id: id) { hit in
+      hit.countsOwnLike = nil
+      hit.showLike(false)
+    }
+  }
+
+  private func updateLikes(id: String, _ change: (inout TiebaSearchAPI.ThreadHit) -> Void) {
     var changed = false
-    for index in threadHits.indices
-    where threadHits[index].id == id && threadHits[index].mayCountLikeTwice {
-      threadHits[index].mayCountLikeTwice = false
-      let item = threadHits[index].item
-      let count = max(item.hasAgree ? 1 : 0, item.zanNum - 1)
-      guard count != item.zanNum else { continue }
-      threadHits[index].item.zanNum = count
-      changed = true
+    for index in threadHits.indices where threadHits[index].id == id {
+      let before = threadHits[index].item
+      change(&threadHits[index])
+      let after = threadHits[index].item
+      if after.hasAgree != before.hasAgree || after.zanNum != before.zanNum { changed = true }
     }
     if changed, activeTab == .thread { publish(fresh: false) }
   }
 
   /// 换了账号：去掉上一个账号的红心。赞数不动，那些赞还在。
   func clearLikes() {
+    let hadLikes = threadHits.contains { $0.item.hasAgree }
     for index in threadHits.indices {
-      threadHits[index].isLikeKnown = false
-      threadHits[index].mayCountLikeTwice = false
+      threadHits[index].resetLike(shown: false, confirmed: nil)
     }
-    guard threadHits.contains(where: { $0.item.hasAgree }) else { return }
-    for index in threadHits.indices { threadHits[index].item.hasAgree = false }
-    if activeTab == .thread { publish(fresh: false) }
+    if hadLikes, activeTab == .thread { publish(fresh: false) }
   }
 
   private func blockAuthor(_ hit: TiebaSearchAPI.ThreadHit) {

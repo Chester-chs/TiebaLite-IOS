@@ -59,8 +59,16 @@ enum TiebaFollowedFeed {
     // 这一批吧一个都没拉下来（多半是断网）：报错让页面给「重试」，而不是谎称「没有新帖」。
     guard let perForum = await bestThreads(of: batch, forumPage: round + 1, filterAds: filterAds)
     else { throw TiebaFollowedFeedError.batchUnavailable }
-    let items = unique(mix(interleave(perForum), with: await recommended))
-    return TiebaFeedAPI.FeedPage(items: items, hasMore: pageIndex + 1 < batches * maxForumPages)
+    let items = unique(mix(interleave(perForum.map(\.items)), with: await recommended))
+    return TiebaFeedAPI.FeedPage(
+      items: items, hasMore: pageIndex + 1 < batches * maxForumPages,
+      cachedIds: Set(perForum.filter(\.isFromCache).flatMap(\.items).map(\.id)))
+  }
+
+  /// 一个吧里挑出来的几条。首次进吧和断网时，吧页接口给的是旧缓存。
+  private struct ForumThreads: Sendable {
+    var items: [TiebaTypedFeedItem] = []
+    var isFromCache = false
   }
 
   /// 关注的吧，按我在该吧的等级从高到低（常逛、等级高的吧先出）。
@@ -72,12 +80,12 @@ enum TiebaFollowedFeed {
 
   /// 一批吧并发取帖（同时最多 4 个），结果按吧的顺序排好；全部失败时返回 nil。
   private static func bestThreads(of forums: [TiebaForumInfo], forumPage: Int, filterAds: Bool) async
-    -> [[TiebaTypedFeedItem]]?
+    -> [ForumThreads]?
   {
     await withTaskGroup(
-      of: (Int, [TiebaTypedFeedItem]?).self, returning: [[TiebaTypedFeedItem]]?.self
+      of: (Int, ForumThreads?).self, returning: [ForumThreads]?.self
     ) { group in
-      var groups = Array(repeating: [TiebaTypedFeedItem](), count: forums.count)
+      var groups = Array(repeating: ForumThreads(), count: forums.count)
       var succeeded = 0
       var nextIndex = 0
       while nextIndex < min(maxConcurrentForums, forums.count) {
@@ -109,18 +117,15 @@ enum TiebaFollowedFeed {
   /// 一个吧里的好帖：去置顶、照常过滤（不套全站门槛），按「回复 + 2×点赞」取前几条。
   /// 这个吧拉取失败返回 nil（与「拉到了但没有可看的帖子」= 空数组区分开）。
   private static func bestThreads(in forum: TiebaForumInfo, page: Int, filterAds: Bool) async
-    -> [TiebaTypedFeedItem]?
+    -> ForumThreads?
   {
     guard
       let feed = try? await TiebaForumFeedAPI.page(
         forumName: forum.forumName, page: page, sortType: 0, isGood: false, classifyId: nil)
     else { return nil }
-    // 首次进吧和断网时给的是旧缓存。混进首页后就分不出新旧了，先按本机点过的赞补正。
-    var threads = feed.threads
-    if feed.isFromCache { threads = await TiebaThreadLikeSubmitter.correctingCached(threads) }
     let candidates = TiebaFeedFilter.visible(
-      threads.filter { !$0.isTop }, filterAds: filterAds, applyQualityThresholds: false)
-    return candidates
+      feed.threads.filter { !$0.isTop }, filterAds: filterAds, applyQualityThresholds: false)
+    let items = candidates
       .sorted { score($0) > score($1) }
       .prefix(threadsPerForum)
       .map { item in
@@ -131,6 +136,7 @@ enum TiebaFollowedFeed {
         if item.forumAvatar.isEmpty { item.forumAvatar = forum.avatar }
         return item
       }
+    return ForumThreads(items: items, isFromCache: feed.isFromCache)
   }
 
   private static func score(_ item: TiebaTypedFeedItem) -> Double {

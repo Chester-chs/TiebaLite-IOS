@@ -138,9 +138,10 @@ extension TiebaUserProfileViewController {
     guard hasMore, !isLoading, !isLoadingMore else { return }
     isLoadingMore = true
     list.footerState = .loading
+    let epoch = accountEpoch
     Task { @MainActor in
       await loadList(reset: false)
-      isLoadingMore = false
+      if epoch == accountEpoch { isLoadingMore = false }
     }
   }
 
@@ -150,7 +151,8 @@ extension TiebaUserProfileViewController {
     case .forumCard:
       openForumCard()
     case .placeholder:
-      if listPhase == .failed { reload() }
+      // 只重取列表：资料可能还在刷新，整页刷新这时会被挡掉。
+      if listPhase == .failed { Task { @MainActor in await loadList(reset: true) } }
     case .content(.forum(let forum)):
       openForum(forum.forumName)
     case .content(.post(let item)):
@@ -296,8 +298,8 @@ extension TiebaUserProfileViewController {
       knownFirstPostId: activeTab == "threads" ? current.firstPostId : "",
       liked: next
     ) { [weak self] outcome in
+      // 红心已经由 onLikeChange、onLikeUnknown 改过。
       guard let self else { return }
-      applyLike(threadId: id, liked: outcome.liked)
       outcome.announce(on: self)
     }
   }
@@ -336,9 +338,9 @@ extension TiebaUserProfileViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    guard !isSubmittingFollow else { return }
+    guard !isSubmittingFollow, !awaitsAccountState else { return }
     let portrait = detail.portrait
-    let account = accountUid
+    let epoch = accountEpoch
     let next = !isFollowing
     isSubmittingFollow = true
     followRevision += 1
@@ -347,18 +349,18 @@ extension TiebaUserProfileViewController {
     Task { @MainActor in
       // 途中换了账号：按钮和标记都已归新账号。
       defer {
-        if account == accountUid {
+        if epoch == accountEpoch {
           isSubmittingFollow = false
           followRevision += 1
         }
       }
       do {
         try await TiebaProfileAPI.follow(portrait: portrait, follow: next)
-        guard account == accountUid else { return }
+        guard epoch == accountEpoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已关注" : "已取消关注", style: .success)
       } catch {
-        guard account == accountUid else { return }
+        guard epoch == accountEpoch else { return }
         isFollowing = !next
         syncHeader()
         TiebaSceneHaptics.fire("action-fail")

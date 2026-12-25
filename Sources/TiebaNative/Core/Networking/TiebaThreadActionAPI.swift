@@ -102,8 +102,10 @@ enum TiebaThreadActionAPI {
   }
 
   /// 写操作成功后作废这个帖子的页面缓存（里面还是操作前的状态），并允许它重新预热。
+  /// 搜索结果里的赞数也是操作前的，一起作废。
   private static func discardCachedPages(threadId: String) async {
     TiebaPageCache.shared.removeThread(id: threadId)
+    TiebaSearchAPI.clearThreadPageCache()
     await TiebaThreadWarmup.forget(threadId)
   }
 

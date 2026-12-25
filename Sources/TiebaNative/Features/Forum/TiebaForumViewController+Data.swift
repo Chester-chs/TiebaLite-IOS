@@ -263,7 +263,12 @@ extension TiebaForumViewController {
   /// `keepsRows`：只更新吧名片，帖子列表不动，有新帖时提示一句。
   func apply(_ result: TiebaForumFeedPage, tab: Int, page: Int, mark: LoadMark, keepsRows: Bool = false) {
     // 旧缓存里的名片不能盖掉已经拿到的关注、签到状态。
-    if let card = result.card, !result.isFromCache || needsAccountState {
+    if var card = result.card, !result.isFromCache || needsAccountState {
+      if result.isFromCache,
+        let followed = TiebaFollowedForums.confirmedFollow(forumId: card.forumId)
+      {
+        card.isLike = followed
+      }
       if let current = self.card, !needsAccountState,
         mark.card != cardRevision || isSubmittingFollow || isSubmittingSign
       {

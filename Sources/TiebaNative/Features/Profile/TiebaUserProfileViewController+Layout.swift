@@ -42,7 +42,7 @@ extension TiebaUserProfileViewController {
       "following": isFollowing,
       "blocked": isBlocked,
       "own": isOwn,
-      "loggedIn": !TiebaBackgroundSnapshot.shared.bduss.isEmpty,
+      "loggedIn": !TiebaBackgroundSnapshot.shared.bduss.isEmpty && !awaitsAccountState,
       "tabs": visibleTabs.map(\.label),
       // 标签只管显示，回传的是值：页头把标签当值传回来会把「贴子」当成数据 tab 名。
       "tabValues": visibleTabs.map(\.value),

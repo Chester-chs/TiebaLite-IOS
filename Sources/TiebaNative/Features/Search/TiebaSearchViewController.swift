@@ -129,9 +129,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     likeSubmitter.onAccountChange = { [weak self] in self?.clearLikes() }
     likeSubmitter.onLikeChange = { [weak self] threadId, liked in
+      // 预取的下一页是点赞之前拿的，赞数对不上了。
+      self?.prefetched = nil
       self?.applyLike(id: threadId, liked: liked)
     }
-    likeSubmitter.onAlreadyLiked = { [weak self] threadId in self?.removeCountedLike(id: threadId) }
+    likeSubmitter.onAlreadyLiked = { [weak self] threadId in self?.noteAlreadyLiked(id: threadId) }
+    likeSubmitter.onLikeUnknown = { [weak self] threadId in self?.forgetLike(id: threadId) }
     // 缺页自愈：页记录/度量被别的屏的整页 LRU 挤掉时用同一页键重推（结果仍在
     // threadHits/forumHits/… 里）。不重推的后果是行取不到内容 → 列表静默留白。
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
