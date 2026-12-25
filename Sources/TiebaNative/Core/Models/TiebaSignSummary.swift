@@ -1,6 +1,40 @@
 import CoreFoundation
 import Foundation
 
+struct TiebaForumInfo {
+  var forumId = ""
+  var forumName = ""
+  var avatar = ""
+  var memberCount = 0
+  var levelId = 0
+  var levelName = ""
+  var isSign = false
+
+  var displayName: String { forumName.isEmpty ? forumId : forumName }
+}
+
+struct TiebaForumListCache {
+  let expiresAt: Date
+  var forums: [TiebaForumInfo]
+  var day: String
+
+  // 勾号只属于当天，补签也不能延长名单本身的有效期。
+  @discardableResult
+  mutating func mergeSigns(_ signed: Set<String>, on today: String) -> Bool {
+    let sameDay = day == today
+    var changed = !sameDay
+    for index in forums.indices {
+      let isSign = (sameDay && forums[index].isSign) || signed.contains(forums[index].forumId)
+      if forums[index].isSign != isSign {
+        forums[index].isSign = isSign
+        changed = true
+      }
+    }
+    day = today
+    return changed
+  }
+}
+
 /// 关注列表中的已签数和本轮实际提交数使用不同的分母。已签过的吧只补齐今日勾号。
 struct TiebaSignSummary {
   enum Outcome: Equatable {
@@ -22,6 +56,33 @@ struct TiebaSignSummary {
     let code: Int?
     let message: String
     var errorDescription: String? { message.isEmpty ? "官方批量签到没有返回结果" : message }
+  }
+
+  enum RequestFailure: Equatable {
+    case retryIndividually
+    case interrupted
+    case other
+
+    static func classify(_ error: Error) -> Self {
+      if error is CancellationError { return .interrupted }
+      // JSONSerialization 遇到非 JSON 正文会直接抛 CocoaError，走不到字典类型检查。
+      if error is BatchError || (error as? CocoaError)?.code == .propertyListReadCorrupt {
+        return .retryIndividually
+      }
+      if let error = error as? URLError {
+        switch error.code {
+        // 慢速签到间隔长，服务器常会先断开空闲连接。手机还有网时这只算一次失败，真断网由调用方先判断。
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+          return .retryIndividually
+        case .cancelled, .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .dataNotAllowed,
+          .internationalRoamingOff, .callIsActive:
+          return .interrupted
+        default:
+          break
+        }
+      }
+      return .other
+    }
   }
 
   /// 服务端用两个码表示「今天已经签过」：单吧签到返回 160002，旧接口返回 1101。

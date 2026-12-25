@@ -1,6 +1,77 @@
+import Foundation
 import XCTest
 
 final class SignSummaryTests: XCTestCase {
+  func testSameDayCacheMergesLastSignWithoutChangingListOrExpiry() {
+    let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+    let forums = (1...24).map { TiebaForumInfo(forumId: String($0), isSign: $0 != 24) }
+    var cache = TiebaForumListCache(expiresAt: expiry, forums: forums, day: "2026-12-25")
+    XCTAssertFalse(cache.mergeSigns(["99"], on: "2026-12-25"))
+    XCTAssertEqual(cache.forums.filter(\.isSign).count, 23)
+    XCTAssertTrue(cache.mergeSigns(["24", "99"], on: "2026-12-25"))
+    XCTAssertEqual(cache.forums.map(\.forumId), forums.map(\.forumId))
+    XCTAssertEqual(cache.forums.filter(\.isSign).count, 24)
+    XCTAssertEqual(cache.expiresAt, expiry)
+    XCTAssertEqual(cache.day, "2026-12-25")
+    XCTAssertFalse(cache.mergeSigns(["24"], on: "2026-12-25"))
+  }
+
+  func testCrossDayAndLegacyCacheKeepOnlyNewDaysSigns() {
+    let expiry = Date(timeIntervalSince1970: 1_800_000_000)
+    let forums = [TiebaForumInfo(forumId: "1", isSign: true), TiebaForumInfo(forumId: "2")]
+    for day in ["2026-12-24", ""] {
+      var cache = TiebaForumListCache(expiresAt: expiry, forums: forums, day: day)
+      XCTAssertTrue(cache.mergeSigns(["2", "3"], on: "2026-12-25"))
+      XCTAssertEqual(cache.forums.map(\.isSign), [false, true])
+      XCTAssertEqual(cache.day, "2026-12-25")
+      XCTAssertEqual(cache.expiresAt, expiry)
+      XCTAssertTrue(cache.mergeSigns([], on: "2026-12-26"))
+      XCTAssertEqual(cache.forums.map(\.isSign), [false, false])
+    }
+  }
+
+  func testBatchFallbackAcceptsRejectionTimeoutAndNonJSONBody() {
+    typealias Failure = TiebaSignSummary.RequestFailure
+    XCTAssertEqual(Failure.classify(TiebaSignSummary.BatchError(code: 42, message: "")), .retryIndividually)
+    for code in [URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost] {
+      XCTAssertEqual(Failure.classify(URLError(code)), .retryIndividually)
+    }
+    XCTAssertEqual(Failure.classify(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)), .retryIndividually)
+    XCTAssertThrowsError(try JSONSerialization.jsonObject(with: Data("<html>502</html>".utf8))) { error in
+      XCTAssertEqual(Failure.classify(error), .retryIndividually)
+    }
+  }
+
+  func testBatchFallbackRejectsCancellationOfflineAndUnknownErrors() {
+    typealias Failure = TiebaSignSummary.RequestFailure
+    XCTAssertEqual(Failure.classify(CancellationError()), .interrupted)
+    let codes: [URLError.Code] = [
+      .cancelled, .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .dataNotAllowed,
+      .internationalRoamingOff, .callIsActive,
+    ]
+    for code in codes {
+      XCTAssertEqual(Failure.classify(URLError(code)), .interrupted)
+    }
+    XCTAssertEqual(Failure.classify(URLError(.badURL)), .other)
+    XCTAssertEqual(Failure.classify(NSError(domain: "other", code: NSURLErrorTimedOut)), .other)
+  }
+
+  func testTimeoutLeavesPendingUntilSingleForumConfirmsAlreadySigned() throws {
+    var summary = TiebaSignSummary(total: 24, targets: ["22", "23", "24"])
+    summary.record(.signed(exp: 2), for: "22")
+    XCTAssertEqual(TiebaSignSummary.RequestFailure.classify(URLError(.timedOut)), .retryIndividually)
+    XCTAssertEqual(summary.pendingIDs, ["23", "24"])
+    XCTAssertEqual(summary.signedToday, 22)
+    XCTAssertThrowsError(try TiebaSignSummary.singleOutcome([:]))
+    summary.record(try TiebaSignSummary.singleOutcome(["error_code": "160002"]), for: "23")
+    summary.record(try TiebaSignSummary.singleOutcome(["error_code": 1101]), for: "24")
+    XCTAssertEqual(summary.signedToday, 24)
+    XCTAssertEqual(summary.newlySigned, 1)
+    XCTAssertEqual(summary.exp, 2)
+    XCTAssertEqual(summary.failed, 0)
+    XCTAssertTrue(summary.allSigned)
+  }
+
   func testAllAlreadySignedHasRealDailyTotalWithoutNewResults() {
     let summary = TiebaSignSummary(total: 12, targets: [])
     XCTAssertEqual(summary.done, 0)

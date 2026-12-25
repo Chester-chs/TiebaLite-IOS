@@ -4,18 +4,6 @@
 import Foundation
 import os
 
-struct TiebaForumInfo {
-  var forumId = ""
-  var forumName = ""
-  var avatar = ""
-  var memberCount = 0
-  var levelId = 0
-  var levelName = ""
-  var isSign = false
-
-  var displayName: String { forumName.isEmpty ? forumId : forumName }
-}
-
 enum TiebaFollowedForums {
   private static let pageSize = 50
   private static let maxPages = 20
@@ -31,12 +19,7 @@ enum TiebaFollowedForums {
     logger.error("\(message, privacy: .public)")
   }
 
-  private struct CacheEntry {
-    var expiresAt: Date
-    var forums: [TiebaForumInfo]
-    /// 这份数据属于哪个"签到自然日"（见 dayKey）：跨天只作废 isSign 这一位。
-    var day: String
-  }
+  private typealias CacheEntry = TiebaForumListCache
 
   private static let lock = NSLock()
   nonisolated(unsafe) private static var memory: CacheEntry?
@@ -78,6 +61,7 @@ enum TiebaFollowedForums {
   /// force = 用户主动刷新/签到后：跳过两层缓存直连服务端。
   static func fetchAll(force: Bool = false) async throws -> [TiebaForumInfo] {
     let today = dayKey()
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let (generation, cached) = lock.withLock { (cacheGeneration, memory) }
     if !force, let entry = cached, entry.expiresAt > Date() {
       guard entry.day == today else {
@@ -96,27 +80,31 @@ enum TiebaFollowedForums {
     }
     // 冷启动秒显：内存 miss 时用 24h 磁盘缓存先出列表（内存 TTL 仍是 5min，
     // 过期后下一次聚焦自然走网络）。
-    if !force, let disk = readDiskCache(), disk.expiresAt > Date(), !disk.forums.isEmpty {
-      let crossedDay = disk.day != today
-      let forums = crossedDay ? withoutSigns(disk.forums) : disk.forums
+    if !force, var disk = readDiskCache(), !disk.forums.isEmpty {
       return try lock.withLock {
-        guard generation == cacheGeneration else { throw CancellationError() }
+        guard generation == cacheGeneration, uid == TiebaBackgroundSnapshot.shared.uid,
+          today == dayKey(), disk.expiresAt > Date()
+        else { throw CancellationError() }
         // 读盘期间强刷或签到可能已更新内存，不能用较早的磁盘结果覆盖它。
         if let latest = memory, latest.day == today, latest.expiresAt > Date() {
           return latest.forums
         }
-        // 列表还没加载时，在吧页单独签到的勾号只记在会话集合里，这里补上。
-        let merged = mergeSignedLocked(forums)
-        memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: today)
-        if crossedDay { writeDiskCache(merged, day: today, expiresAt: disk.expiresAt) }
-        return merged
+        // 单吧签到时磁盘可能还不可读，同日首次读到名单也要补写勾号。
+        prepareSessionSignedLocked(today, disk: disk)
+        if disk.mergeSigns(sessionSigned, on: today) {
+          writeDiskCache(disk.forums, day: today, expiresAt: disk.expiresAt)
+        }
+        memory = CacheEntry(
+          expiresAt: min(disk.expiresAt, Date().addingTimeInterval(memoryTTL)), forums: disk.forums, day: today)
+        return disk.forums
       }
     }
     // 在同一个临界区里取用或创建任务。所有等待者收到同一份已合并签到标记的结果。
     let task = try lock.withLock { () throws -> Task<[TiebaForumInfo], Error> in
-      guard generation == cacheGeneration else { throw CancellationError() }
+      guard generation == cacheGeneration, uid == TiebaBackgroundSnapshot.shared.uid else {
+        throw CancellationError()
+      }
       if let existing = inflight { return existing }
-      let uid = TiebaBackgroundSnapshot.shared.uid
       let task = Task { try await refresh(generation: generation, uid: uid) }
       inflight = task
       return task
@@ -137,16 +125,17 @@ enum TiebaFollowedForums {
     let editsBefore = lock.withLock { followEdits.count }
     let fetched = try await fetchAllPages()
     try Task.checkCancellation()
-    // 零点前发出的请求带回的是昨天的勾号。
-    let today = dayKey()
-    let base = day == today ? fetched : withoutSigns(fetched)
     let merged = try lock.withLock { () throws -> [TiebaForumInfo] in
-      guard generation == cacheGeneration else { throw CancellationError() }
-      var forums = base
+      guard generation == cacheGeneration, uid == TiebaBackgroundSnapshot.shared.uid else {
+        throw CancellationError()
+      }
+      // 零点前发出的请求带回的是昨天的勾号，合并和落盘要用同一个自然日。
+      let today = dayKey()
+      var forums = day == today ? fetched : withoutSigns(fetched)
       for edit in followEdits.dropFirst(editsBefore) {
         applyFollow(edit.followed, forum: edit.forum, to: &forums)
       }
-      let merged = mergeSignedLocked(forums)
+      let merged = mergeSignedLocked(forums, today: today)
       guard TiebaBackgroundSnapshot.shared.replaceFollowedForums(
         ids: merged.map(\.forumId), names: merged.map(\.forumName), for: uid
       ) else { throw CancellationError() }
@@ -179,30 +168,20 @@ enum TiebaFollowedForums {
     previous?.cancel()
   }
 
-  static func markSigned(_ forumIds: [String], generation: UInt) {
-    let today = dayKey()
+  static func markSigned(_ forumIds: [String], generation: UInt, day: String = TiebaFollowedForums.today()) {
+    let uid = TiebaBackgroundSnapshot.shared.uid
     lock.withLock {
-      guard generation == cacheGeneration else { return }
-      prepareSessionSignedLocked(today)
+      guard generation == cacheGeneration, !forumIds.isEmpty else { return }
+      // 读改写与强刷共用锁，避免用旧名单覆盖刚刷回的关注关系。
+      let disk = readDiskCache()
+      guard uid == TiebaBackgroundSnapshot.shared.uid, day == dayKey() else { return }
+      prepareSessionSignedLocked(day, disk: disk)
       for id in forumIds where !id.isEmpty { sessionSigned.insert(id) }
-      guard var entry = memory else { return }
-      // 内存里可能是昨天的列表：先把旧勾号清掉再打今天这批。
-      if entry.day != today {
-        entry.forums = withoutSigns(entry.forums)
-        entry.day = today
+      memory?.mergeSigns(sessionSigned, on: day)
+      // 从帖子进吧时名单可能还没加载，不能等下次读进内存再落盘。
+      if var disk, !disk.forums.isEmpty, disk.expiresAt > Date(), disk.mergeSigns(sessionSigned, on: day) {
+        writeDiskCache(disk.forums, day: day, expiresAt: disk.expiresAt)
       }
-      let signed = sessionSigned
-      entry.forums = entry.forums.map {
-        guard signed.contains($0.forumId) else { return $0 }
-        var item = $0
-        item.isSign = true
-        return item
-      }
-      entry.expiresAt = Date().addingTimeInterval(memoryTTL)
-      memory = entry
-      // 磁盘缓存也跟上：否则同日冷启动后勾号要等网络回来才亮。期限用磁盘自己的 24 小时，
-      // 不能写成内存的 5 分钟，否则签完到再冷启动就没有列表可用。
-      writeDiskCache(entry.forums, day: entry.day)
     }
   }
 
@@ -264,9 +243,9 @@ enum TiebaFollowedForums {
       // 可能还是昨天的列表，而写盘一律记成今天的：先摘掉旧勾号，否则昨天签过的吧
       // 今天全算已签，一键签到和自动签到都会跳过它们。
       let today = dayKey()
-      // 名单还没加载时，在吧页单独签到的勾号只记在会话集合里，也要补上。
+      // 签到时没有可用的磁盘名单，会话里仍可能有今天确认过的勾号。
       var forums = mergeSignedLocked(
-        current.day == today ? current.forums : withoutSigns(current.forums))
+        current.day == today ? current.forums : withoutSigns(current.forums), today: today)
       applyFollow(followed, forum: forum, to: &forums)
       memory = CacheEntry(expiresAt: current.expiresAt, forums: forums, day: today)
       writeDiskCache(forums, day: today)
@@ -394,18 +373,17 @@ enum TiebaFollowedForums {
   }
 
   /// 换日或冷启动后重建今天的已签集合，调用方须持 lock。
-  private static func prepareSessionSignedLocked(_ today: String) {
+  private static func prepareSessionSignedLocked(_ today: String, disk: CacheEntry?) {
     guard sessionSignedDay != today else { return }
     sessionSignedDay = today
     // 冷启动后今天确认过的勾号只在磁盘里（比如后台自动签完）。服务端的签到位会晚一会儿才更新，
     // 不带上它，强刷一次就把勾号抹掉了。
-    let disk = readDiskCache()
     sessionSigned = disk?.day == today
       ? Set(disk?.forums.filter(\.isSign).map(\.forumId) ?? []) : []
   }
 
-  private static func mergeSignedLocked(_ forums: [TiebaForumInfo]) -> [TiebaForumInfo] {
-    prepareSessionSignedLocked(dayKey())
+  private static func mergeSignedLocked(_ forums: [TiebaForumInfo], today: String) -> [TiebaForumInfo] {
+    if sessionSignedDay != today { prepareSessionSignedLocked(today, disk: readDiskCache()) }
     let signed = sessionSigned
     guard !signed.isEmpty else { return forums }
     return forums.map {
@@ -418,7 +396,7 @@ enum TiebaFollowedForums {
 
   // MARK: - 磁盘缓存（与旧实现同一键、同一形状）
 
-  private static func readDiskCache() -> (expiresAt: Date, forums: [TiebaForumInfo], day: String)? {
+  private static func readDiskCache() -> CacheEntry? {
     guard let raw = TiebaKvStore.shared.get(key: diskKey),
       let data = raw.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -427,7 +405,8 @@ enum TiebaFollowedForums {
     let expiresAt = Date(timeIntervalSince1970: (TiebaJSON.doubleValue(object["expiresAt"]) ?? 0) / 1000)
     // 旧格式（无 day）一律按"跨天"处理：宁可少一个勾号，也不让昨天的签到态活到今天。
     let day = (object["day"] as? String) ?? ""
-    return (expiresAt, list.compactMap(mapForumInfo), day)
+    guard expiresAt > Date() else { return nil }
+    return CacheEntry(expiresAt: expiresAt, forums: list.compactMap(mapForumInfo), day: day)
   }
 
   /// `day` = 这些勾号是哪天的。不能写盘时现取：过滤完恰好过了零点，昨天的勾号会记成今天的。

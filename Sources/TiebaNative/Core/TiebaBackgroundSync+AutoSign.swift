@@ -25,11 +25,14 @@ extension TiebaBackgroundSync {
     let snapshot = TiebaBackgroundSnapshot.shared
     // 贴吧按北京时间换日，不能用手机所在时区。
     let day = TiebaFollowedForums.today()
-    let forums = try await TiebaFollowedForums.fetchAll(force: true)
     let generation = TiebaFollowedForums.generation
-    // 换号或跨天后不再继续，也不写任何结果。
-    func isCurrent() -> Bool { uid == snapshot.uid && day == TiebaFollowedForums.today() }
+    let forums = try await TiebaFollowedForums.fetchAll(force: true)
+    // 换出后再切回同一账号，旧任务也不能继续。
+    func isCurrent() -> Bool {
+      uid == snapshot.uid && generation == TiebaFollowedForums.generation && day == TiebaFollowedForums.today()
+    }
     guard isCurrent() else { return }
+    try Task.checkCancellation()
 
     // 服务端列表的勾号有延迟，本机今天确认过的不再重复提交。
     let confirmedToday = Set(loadAutoSignSuccessIds(uid: uid, day: day))
@@ -45,17 +48,28 @@ extension TiebaBackgroundSync {
         for (id, outcome) in TiebaSignSummary.batchResults(rows, requested: ids) {
           summary.record(outcome, for: id)
         }
-      } catch let error as TiebaSignSummary.BatchError {
-        Self.log.error("auto sign batch rejected: \(error.localizedDescription, privacy: .public)")
+      } catch {
+        guard isCurrent() else { return }
+        try TiebaSignAPI.checkBatchFallback(error)
       }
     }
 
     let failAutoStop = TiebaPreferenceSnapshot.bool("failAutoStop", default: true)
+    var interruption: Error?
     for forum in targets where summary.pendingIDs.contains(forum.forumId) {
       guard !Task.isCancelled, isCurrent() else { break }
-      let outcome = (try? await TiebaSignAPI.sign(forum)) ?? .failed
-      // 系统收回后台时间时请求会被取消，这个吧算没处理，不算失败。
-      if Task.isCancelled { break }
+      let outcome: TiebaSignSummary.Outcome
+      do {
+        outcome = try await TiebaSignAPI.sign(forum)
+      } catch {
+        // 断网或系统收回后台时间时保留已确认的结果，当前吧仍算未处理。
+        if TiebaSignAPI.failure(error) == .interrupted {
+          interruption = error
+          break
+        }
+        outcome = .failed
+      }
+      guard !Task.isCancelled, isCurrent() else { break }
       summary.record(outcome, for: forum.forumId)
       if failAutoStop, outcome == .failed { break }
       let delay = slow ? Double.random(in: 3.5...8.0) : 1.2
@@ -68,7 +82,8 @@ extension TiebaBackgroundSync {
       uid: uid, day: day, success: summary.newlySigned, fail: summary.failed,
       alreadySigned: summary.signedIDs.count - summary.newlySigned, exp: summary.exp
     )
-    TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation)
+    TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation, day: day)
+    if let interruption { throw interruption }
     notifyAutoSign(summary.title, summary.resultText)
   }
 

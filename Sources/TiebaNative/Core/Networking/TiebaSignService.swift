@@ -5,10 +5,40 @@
 import Foundation
 import UIKit
 import UserNotifications
+import os
 
 /// 批量与单吧签到的唯一请求入口：前台一键签到与后台自动签到（BGTask）共用，
 /// 避免 user_id / stoken 这类参数在两条路径上漂移。
 nonisolated enum TiebaSignAPI {
+  private static let log = Logger(subsystem: "com.tiebalite.app", category: "sign")
+
+  static func failure(_ error: Error) -> TiebaSignSummary.RequestFailure {
+    guard !Task.isCancelled, TiebaNetworkMonitor.shared.snapshot().isConnected else { return .interrupted }
+    if let client = error as? TiebaClientError {
+      switch client {
+      case .httpStatus, .invalidResponse: return .retryIndividually
+      case .cancelled: return .interrupted
+      default: return .other
+      }
+    }
+    return .classify(error)
+  }
+
+  static func checkBatchFallback(_ error: Error) throws {
+    guard failure(error) == .retryIndividually else { throw error }
+    // 只记错误类别和码，服务端正文可能带有用户信息。
+    let reason: String
+    if let batch = error as? TiebaSignSummary.BatchError {
+      reason = batch.code.map { "接口错误 \($0)" } ?? "批量结果无效"
+    } else if let client = error as? TiebaClientError {
+      reason = client.localizedDescription
+    } else {
+      let cause = error as NSError
+      reason = "\(cause.domain) \(cause.code)"
+    }
+    log.error("批量签到改为逐吧补签：\(reason, privacy: .public)")
+  }
+
   static func msign(forumIds: [String], timeout: Double = 25) async throws -> [[String: Any]] {
     let snapshot = TiebaBackgroundSnapshot.shared
     // tbs 缺失会向 /c/s/login 续期。
@@ -31,7 +61,9 @@ nonisolated enum TiebaSignAPI {
   }
 
   static func sign(_ forum: TiebaForumInfo) async throws -> TiebaSignSummary.Outcome {
-    try await TiebaForumFeedAPI.sign(
+    try Task.checkCancellation()
+    guard TiebaNetworkMonitor.shared.snapshot().isConnected else { throw URLError(.notConnectedToInternet) }
+    return try await TiebaForumFeedAPI.sign(
       forumName: forum.forumName,
       tbs: try await TiebaSession.requireTbs(),
       forumId: forum.forumId
@@ -130,6 +162,7 @@ final class TiebaSignService {
     failureReason = nil
     progressItems = []
     summary = nil
+    let uid = snapshot.uid
     let generation = TiebaFollowedForums.generation
     self.generation = generation
     day = TiebaFollowedForums.today()
@@ -147,7 +180,8 @@ final class TiebaSignService {
       }
       // 慢速签到可能跨天或换号。旧任务不能回填新一天或新账号的勾号。
       @MainActor func checkList() throws {
-        guard hasCurrentRun else { throw CancellationError() }
+        try Task.checkCancellation()
+        guard hasCurrentRun, uid == snapshot.uid else { throw CancellationError() }
       }
       do {
         try checkList()
@@ -175,11 +209,13 @@ final class TiebaSignService {
             let outcomes: [String: TiebaSignSummary.Outcome]
             do {
               outcomes = try await Self.signBatch(ids)
-            } catch let error as TiebaSignSummary.BatchError {
-              // 批量接口拒绝时不再试后面几批，剩下的吧逐个签，由单吧接口给出准确结果。
+            } catch {
               try checkList()
-              failureReason = error.localizedDescription
               for index in chunk.indices { progressItems[index].status = "pending" }
+              if cancelRequested { break }
+              // 超时不代表没签上，保留未确认的吧，由单吧返回确认是否已签。
+              try TiebaSignAPI.checkBatchFallback(error)
+              failureReason = error.localizedDescription
               break
             }
             try checkList()
@@ -207,6 +243,10 @@ final class TiebaSignService {
           do {
             result = try await TiebaSignAPI.sign(forum)
           } catch {
+            if TiebaSignAPI.failure(error) == .interrupted {
+              progressItems[itemIndex].status = "pending"
+              throw error
+            }
             result = .failed
             if progress.failed == 0 { failureReason = "\(forum.displayName)：\(error.localizedDescription)" }
           }
@@ -223,10 +263,11 @@ final class TiebaSignService {
         try checkList()
         if progress.failed == 0 { failureReason = nil }
         if !progress.signedIDs.isEmpty {
-          TiebaFollowedForums.markSigned(progress.signedIDs, generation: generation)
+          TiebaFollowedForums.markSigned(progress.signedIDs, generation: generation, day: day)
         }
         // 成长签到与吧签独立，全部已签也补一次，失败不回滚吧签。
-        let growthDone = targets.isEmpty || !progress.signedIDs.isEmpty ? await performGrowthSign() : false
+        let growthDone = !cancelRequested && (targets.isEmpty || !progress.signedIDs.isEmpty)
+          ? await performGrowthSign() : false
         try checkList()
         finishDisplay(activityId: activityId)
         if progress.allSigned {
@@ -239,7 +280,7 @@ final class TiebaSignService {
         let growthSuffix = growthDone && progress.total > 0 ? " · 成长签到成功" : ""
         TiebaAppHooks.showSignToast(progress.resultText + growthSuffix, success: progress.allSigned, on: presenter)
       } catch {
-        if !hasCurrentRun {
+        if !hasCurrentRun || uid != snapshot.uid {
           progressItems = []
           summary = nil
           if let activityId {
@@ -251,7 +292,7 @@ final class TiebaSignService {
         lastError = error.localizedDescription
         // 后续批次出错，之前已确认的勾号仍需落地。
         if let summary, !summary.signedIDs.isEmpty {
-          TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation)
+          TiebaFollowedForums.markSigned(summary.signedIDs, generation: generation, day: day)
         }
         finishDisplay(activityId: activityId)
         TiebaSceneHaptics.fire("action-fail")
