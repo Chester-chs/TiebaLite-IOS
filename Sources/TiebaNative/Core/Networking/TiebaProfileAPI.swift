@@ -99,6 +99,8 @@ enum TiebaProfileAPI {
       return cached
     }
 
+    // 请求在途时关注了这个人，这份资料还是关注前的，不能再写回缓存。
+    let cacheMark = TiebaPageCache.shared.invalidationMark
     do {
       let data = try await fetchRawProfileData(uid: uid)
       let result = try await decodeProfileData(data, uid: uid)
@@ -106,7 +108,8 @@ enum TiebaProfileAPI {
         TiebaPageCache.shared.storeInBackground(
           scope: scope,
           payload: data,
-          ttl: TiebaPageCacheKind.user.freshTTL
+          ttl: TiebaPageCacheKind.user.freshTTL,
+          ifUnchangedSince: cacheMark
         )
       }
       return result
@@ -128,13 +131,15 @@ enum TiebaProfileAPI {
     guard TiebaPageCache.shared.beginRevalidation(scope: scope) else { return }
     Task.detached(priority: .utility) {
       defer { TiebaPageCache.shared.endRevalidation(scope: scope) }
+      let cacheMark = TiebaPageCache.shared.invalidationMark
       guard TiebaPageCache.isScopeCurrent(scope),
             let data = try? await fetchRawProfileData(uid: uid),
             (try? await decodeProfileData(data, uid: uid)) != nil else { return }
-      TiebaPageCache.shared.store(
+      TiebaPageCache.shared.storeInBackground(
         scope: scope,
         payload: data,
-        ttl: TiebaPageCacheKind.user.freshTTL
+        ttl: TiebaPageCacheKind.user.freshTTL,
+        ifUnchangedSince: cacheMark
       )
     }
   }
