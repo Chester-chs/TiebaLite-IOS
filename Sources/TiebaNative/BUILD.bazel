@@ -29,6 +29,7 @@ exports_files([
     "Core/Models/TiebaThreadPaging.swift",
     "Core/Models/TiebaThreadInteraction.swift",
     "Core/Models/TiebaDiscussionCounts.swift",
+    "Core/Models/TiebaCredentialOwner.swift",
     "Core/Models/TiebaSignSummary.swift",
     "Core/TiebaJSON.swift",
     "Core/Routing/TiebaTabLayout.swift",

@@ -31,6 +31,8 @@ nonisolated enum TiebaSignAPI {
   static func failure(_ error: Error) -> TiebaSignSummary.RequestFailure {
     guard !Task.isCancelled, TiebaNetworkMonitor.shared.snapshot().isConnected else { return .interrupted }
     if error is TiebaSignRun.Unavailable { return .interrupted }
+    // 续期 tbs 途中换了账号：这一轮签到是上一个账号的，和 checkCurrent 发现换号时一样按中断收场。
+    if error is TiebaAccountChangedError { return .interrupted }
     if let client = error as? TiebaClientError {
       switch client {
       case .httpStatus, .invalidResponse: return .retryIndividually

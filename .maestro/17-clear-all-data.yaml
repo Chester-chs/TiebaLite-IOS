@@ -1,0 +1,60 @@
+appId: com.tiebalite.app
+name: 17-clear-all-data
+---
+# 我的 → 通用设置 → 缓存与数据 → 清除全部数据 → 确定清除，然后重新打开 App。
+# 硬门槛：点完页面还在（不闪退），重新打开后首页照常出来。
+# 这一步会清掉设置、记录、凭据和 Cookie，所以排在最后跑，不影响前面流程留下的状态。
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- tapOn: "我的"
+- tapOn: "通用设置"
+- extendedWaitUntil:
+    visible: "体验与浏览"
+    timeout: 15000
+# 前半段和 09 号流程走同一条路：先滚到「设置备份与恢复」，再找它上面那一行。
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- swipe:
+    start: "50%, 80%"
+    end: "50%, 20%"
+    duration: 400
+- scrollUntilVisible:
+    element:
+      text: "设置备份与恢复"
+    direction: DOWN
+    timeout: 20000
+- scrollUntilVisible:
+    element:
+      text: "缓存与数据"
+    direction: UP
+    timeout: 20000
+- tapOn: "缓存与数据"
+- extendedWaitUntil:
+    visible: "最大缓存大小"
+    timeout: 15000
+- scrollUntilVisible:
+    element:
+      text: "清除全部数据"
+    direction: DOWN
+    timeout: 20000
+- takeScreenshot: 17-1-before-clear
+- tapOn: "清除全部数据"
+- extendedWaitUntil:
+    visible: "确定清除"
+    timeout: 10000
+- takeScreenshot: 17-2-confirm
+- tapOn: "确定清除"
+# 清完页面会原样刷新一遍；这里闪退的话下面这一步等不到。
+- extendedWaitUntil:
+    visible: "重置所有设置"
+    timeout: 15000
+- takeScreenshot: 17-3-after-clear
+- launchApp
+- extendedWaitUntil:
+    visible: "推荐"
+    timeout: 60000
+- takeScreenshot: 17-4-relaunch

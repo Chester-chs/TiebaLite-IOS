@@ -81,6 +81,11 @@ final class TiebaBackgroundSnapshot: Sendable {
     set { state.withLock { $0.forumNames = newValue } }
   }
 
+  /// 快照此刻属于谁。uid 和 BDUSS 在同一次加锁里取，不会拿到「新 uid + 旧 BDUSS」。
+  var owner: TiebaCredentialOwner {
+    state.withLock { TiebaCredentialOwner(uid: $0.uid, bduss: $0.bduss) }
+  }
+
   /// 仅更新关注列表。同一次加锁内核对归属并替换两列，避免旧请求给新账号写入吧名。
   func replaceFollowedForums(ids: [String], names: [String], for expectedUID: String) -> Bool {
     state.withLock { current in
@@ -179,10 +184,21 @@ final class TiebaBackgroundSnapshot: Sendable {
   /// 只更新 tbs 的原子操作（tbs 续期用）：其它字段（含关注列表）保持不变，
   /// 在 persistLock 内一次替换 + 整份落盘。原来 Setter + persist() 是两次取锁，
   /// 与并发的整份 persist 交错时可能把旧 tbs 又写回 Keychain。
-  func updateTbs(_ tbs: String) {
+  ///
+  /// `owner` 是发起续期时的归属。续期要等一次网络，回来时可能已经换号、登出或清了数据
+  /// （快照被 applySession / clear 整份替换）。核对归属和改 tbs 在同一次加锁里完成，
+  /// 对不上就什么都不写并返回 false：旧账号换来的 tbs 不能落进新账号的快照。
+  func updateTbs(_ tbs: String, ifOwnedBy owner: TiebaCredentialOwner) -> Bool {
     persistLock.withLock { _ in
-      state.withLock { $0.tbs = tbs }
-      writeCurrentSnapshotLocked()
+      let matched: Bool = state.withLock { current in
+        guard owner.stillOwns(TiebaCredentialOwner(uid: current.uid, bduss: current.bduss)) else {
+          return false
+        }
+        current.tbs = tbs
+        return true
+      }
+      if matched { writeCurrentSnapshotLocked() }
+      return matched
     }
   }
 

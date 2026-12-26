@@ -23,3 +23,4 @@ executionOrder:
     - 13-setting-labels
     - 14-tab-layout
     - 16-thread-order
+    - 17-clear-all-data

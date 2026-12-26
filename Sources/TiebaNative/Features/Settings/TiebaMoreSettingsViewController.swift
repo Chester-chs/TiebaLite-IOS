@@ -357,6 +357,11 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       // account 名枚举，两行的先后顺序不再影响结果。
       TiebaSession.clearAllCredentials()
       TiebaBackgroundSnapshot.shared.clear()
+      // Cookie 里还有一份登录凭据（BDUSS / STOKEN）。原来这里没清：本机已经是未登录，
+      // 内置网页和登录页打开却还是原来的登录状态。两个存储（Foundation + WebKit）都清，
+      // 和登出用的是同一个入口。清除请求在本方法返回后立刻发出，不等 WebKit 回调：
+      // 它没有失败通道，回调来不来都不该卡住上面这些数据的清除。
+      Task { _ = await TiebaCookieStore.clearAll() }
       TiebaThreadLedger.shared.resetAfterDataClear()
       TiebaBackgroundSync.shared.cancelAll()
       TiebaNuke.clearCaches()

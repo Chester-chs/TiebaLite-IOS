@@ -289,11 +289,16 @@ enum TiebaSession {
 
   /// 续期 tbs：网络失败回落""（requireTbs 统一转 missingTbs 文案），但**落盘
   /// 失败必须抛**——Keychain 没写下 tbs，用户下次操作还是失败。
+  ///
+  /// 续期要等一次网络。发起时记下是替谁续的（uid + BDUSS），回来只认这个归属：
+  /// 途中换号、登出或清除全部数据的话，这份 tbs 是上一个账号的，既不落盘也不交给调用方。
+  /// 原来落盘时才现查 activeUid，查到的已经是新账号，旧账号的 tbs 就记到了新账号名下。
   static func refreshTbs() async throws -> String {
-    let bduss = TiebaBackgroundSnapshot.shared.bduss
-    guard !bduss.isEmpty else { return "" }
-    let tbs = (try? await fetchTbs(bduss: bduss)) ?? ""
-    if !tbs.isEmpty { try persistTbs(tbs) }
+    let owner = TiebaBackgroundSnapshot.shared.owner
+    guard owner.isSignedIn else { return "" }
+    let tbs = (try? await fetchTbs(bduss: owner.bduss)) ?? ""
+    guard !tbs.isEmpty else { return "" }
+    guard try persistTbs(tbs, for: owner) else { throw TiebaAccountChangedError() }
     return tbs
   }
 
@@ -305,11 +310,21 @@ enum TiebaSession {
     throw TiebaSessionError.missingTbs
   }
 
-  private static func persistTbs(_ tbs: String) throws {
-    let uid = activeUid
+  /// 把续期到的 tbs 记到 `owner` 名下。返回 false：续期期间账号变了，这份 tbs 作废。
+  private static func persistTbs(_ tbs: String, for owner: TiebaCredentialOwner) throws -> Bool {
+    let snapshot = TiebaBackgroundSnapshot.shared
+    // 先看一眼：早就换了号、登出或清了数据的话，Keychain 一个字都不动。
+    guard owner.stillOwns(snapshot.owner) else { return false }
+    // 每账号凭据按发起续期的账号写，不在这里现查 activeUid（现查到的可能已经是新账号）。
+    let uid = owner.uid
     if !uid.isEmpty {
       try setSecure("tiebalite.account.\(uid).tbs", tbs)
     }
+    // [B6] 快照里只改 tbs：整份替换 + Keychain 落盘在同一把锁内完成（updateTbs），
+    // 不再 setter 和 persist 各取一次锁（与并发整份 persist 交错会把旧 tbs 写回去）。
+    // 归属也在这把锁里再核对一次：换号的整份替换插不进「核对」和「写入」之间。
+    guard snapshot.updateTbs(tbs, ifOwnedBy: owner) else { return false }
+    // 旧键布局的活跃位（本版本只写不读）：确认还是同一个账号之后才跟着更新。
     try setSecure("tiebalite.active.tbs", tbs)
     if !uid.isEmpty {
       guard let meta = TiebaJSON.stringify(["uid": uid]) else {
@@ -317,9 +332,7 @@ enum TiebaSession {
       }
       try TiebaKvStore.shared.set(key: currentMetaKey, value: meta)
     }
-    // [B6] 快照里只改 tbs：整份替换 + Keychain 落盘在同一把锁内完成（updateTbs），
-    // 不再 setter 和 persist 各取一次锁（与并发整份 persist 交错会把旧 tbs 写回去）。
-    TiebaBackgroundSnapshot.shared.updateTbs(tbs)
+    return true
   }
 
   // MARK: - 登录 wire（对齐 aiotieba /c/s/login；原登录接口）
