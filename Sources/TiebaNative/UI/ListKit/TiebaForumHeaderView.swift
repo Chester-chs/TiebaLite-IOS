@@ -593,7 +593,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 不再清背景图、不再自绘 tint 胶囊或指示器。
     metaLabel.textColor = TiebaAccessibleColors.metadata
     let memberText = "会员 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["memberCount"]) ?? 0)))"
-    let threadText = "帖子 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["threadCount"]) ?? 0)))"
+    let threadText = "\(TiebaDiscussionCounts.topics) \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["threadCount"]) ?? 0)))"
     metaLabel.candidates = ["\(memberText) · \(threadText)", memberText]
     avatar.configure(url: TiebaSimpleRowParser.string(cardSpec["avatar"]) ?? "", initial: forumName)
 

@@ -12,6 +12,8 @@ swift_test(
         "TabLayoutTests.swift",
         "ThreadInteractionTests.swift",
         "FeedRowSizingTests.swift",
+        "DiscussionCountsTests.swift",
+        "//Sources/TiebaNative:Core/Models/TiebaDiscussionCounts.swift",
         "//Sources/TiebaNative:UI/ListKit/TiebaFeedRowSizing.swift",
         "//Sources/TiebaNative:Core/Models/TiebaSignSummary.swift",
         "//Sources/TiebaNative:Core/TiebaJSON.swift",

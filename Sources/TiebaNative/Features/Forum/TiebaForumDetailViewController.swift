@@ -152,7 +152,6 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       && lhs.slogan == rhs.slogan
       && lhs.intro == rhs.intro
       && lhs.memberCount == rhs.memberCount
-      && lhs.threadCount == rhs.threadCount
       && lhs.postCount == rhs.postCount
       && lhs.isLike == rhs.isLike
       && lhs.hotText == rhs.hotText
@@ -316,11 +315,10 @@ extension TiebaForumDetailViewController: UITableViewDataSource, UITableViewDele
       let cell = tableView.dequeueReusableCell(
         withIdentifier: TiebaForumStatsCell.reuseID, for: indexPath
       ) as! TiebaForumStatsCell
-      var stats: [(String, String)] = [
+      let stats: [(String, String)] = [
         ("关注", TiebaForumFormat.count(detail?.memberCount ?? 0)),
-        ("主题", TiebaForumFormat.count(detail?.threadCount ?? 0)),
+        (TiebaDiscussionCounts.posts, TiebaForumFormat.count(detail?.postCount ?? 0)),
       ]
-      if let postCount = detail?.postCount { stats.append(("回贴", TiebaForumFormat.count(postCount))) }
       cell.configure(stats: stats)
       return cell
     case .trend:

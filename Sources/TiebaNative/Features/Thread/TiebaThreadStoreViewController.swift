@@ -487,7 +487,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         guard isCurrent(removal) else { return }
         finish(removal, keep: true)
         // 已经点了撤销，没删成就等于撤销成功，不用报错。
-        guard !removal.undoRequested else { return }
+        // 取消途中又在帖子页收藏回来（CancellationError）：最后还是收藏着，也不是失败。
+        guard !removal.undoRequested, !(error is CancellationError) else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "取消收藏失败", style: .error, in: view)
         return
@@ -548,6 +549,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     } catch {
       guard isCurrent(removal) else { return }
       finish(removal, keep: false)
+      // 恢复途中又在帖子页取消了收藏（CancellationError）：最后就是没收藏，不算恢复失败。
+      guard !(error is CancellationError) else { return }
       TiebaSceneHaptics.fire("action-fail")
       TiebaStatusPill.shared.show(message: "恢复收藏失败", style: .error, in: view)
     }

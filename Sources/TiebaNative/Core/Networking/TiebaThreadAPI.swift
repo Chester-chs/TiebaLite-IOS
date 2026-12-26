@@ -260,8 +260,6 @@ struct TiebaThreadPage: Sendable {
 struct TiebaThreadFloorPage: Sendable {
   var floorPost: TiebaThreadPost?
   var subPosts: [TiebaThreadPost] = []
-  /// 这层楼的回复总条数（page.total_count），0 = 服务端未下发。`total` 是页数，两者不能混用。
-  var replyCount = 0
   var current = 1
   var total = 0
   var hasMore = false
@@ -752,7 +750,6 @@ enum TiebaThreadAPI {
       result.floorPost = post(data.post, threadId: threadId, users: [:])
     }
     result.subPosts = data.subpostList.compactMap(subPost)
-    result.replyCount = max(0, Int(data.page.totalCount))
     let current = data.page.currentPage > 0 ? Int(data.page.currentPage) : page
     let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : Int(data.page.totalCount)
     result.current = current

@@ -67,7 +67,8 @@ final class TiebaThreadLedger {
 
   private typealias Record = TiebaInteractionRecord
   private var saved: TiebaConfirmedInteractions?
-  private var savedKey: String { "@tiebalite:thread_actions_v1_" + account.uid }
+  private static let savedKeyPrefix = "@tiebalite:thread_actions_v1_"
+  private var savedKey: String { Self.savedKeyPrefix + account.uid }
 
   private func cachedKey(_ key: Key) -> String? {
     guard !key.uid.isEmpty, key.uid == account.uid, !key.threadId.isEmpty else { return nil }
@@ -121,6 +122,8 @@ final class TiebaThreadLedger {
   private(set) var account = TiebaInteractionAccount(uid: TiebaSession.activeUid)
   private var accountEpoch: Int { account.epoch }
   private var sessionObservation: TiebaPreferenceObservation?
+  /// 上次会话变动时还在本机的账号。之后少了哪个，就把它名下的确认记录删掉。
+  private var knownOwners: Set<String> = []
 
   private init() {
     let token = NotificationCenter.default.addObserver(
@@ -129,12 +132,35 @@ final class TiebaThreadLedger {
       MainActor.assumeIsolated { self?.accountMayHaveChanged() }
     }
     sessionObservation = TiebaPreferenceObservation(observer: token)
+    knownOwners = Self.currentOwners()
+  }
+
+  private static func currentOwners() -> Set<String> {
+    var owners = Set(TiebaSession.accounts().map(\.uid))
+    owners.insert(TiebaSession.activeUid)
+    return owners
   }
 
   /// 换回同一个账号也只能恢复确认记录，不能接着旧请求写。
   private func accountMayHaveChanged() {
+    forgetRemovedAccounts()
     guard account.update(uid: TiebaSession.activeUid) else { return }
     clearState()
+  }
+
+  /// 账号从本机移除后，它赞过、收藏过哪些帖子的确认记录不该再留着。
+  /// 只删这一次变动里消失的账号，不扫全表；没删掉的留到下次变动再试。
+  private func forgetRemovedAccounts() {
+    let owners = Self.currentOwners()
+    var retry: Set<String> = []
+    for uid in knownOwners.subtracting(owners) where !uid.isEmpty {
+      do {
+        try TiebaKvStore.shared.remove(key: Self.savedKeyPrefix + uid)
+      } catch {
+        retry.insert(uid)
+      }
+    }
+    knownOwners = owners.union(retry)
   }
 
   /// 全清可能没有会话通知，即使随后仍是同一 UID 也要强制换代。

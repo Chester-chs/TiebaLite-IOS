@@ -31,8 +31,8 @@ struct TiebaForumDetail {
   var slogan = ""
   var intro = ""
   var memberCount = 0
-  var threadCount = 0
-  var postCount: Int?
+  /// 含回帖的总帖数，口径见 TiebaDiscussionCounts.posts。
+  var postCount = 0
   var isLike = false
   var hotText = ""
   var recomReason = ""
@@ -108,7 +108,8 @@ enum TiebaForumAPI {
     detail.slogan = info.slogan
     detail.intro = plainText(info.content).trimmingCharacters(in: .whitespacesAndNewlines)
     detail.memberCount = Int(info.memberCount)
-    detail.threadCount = Int(info.threadCount)
+    // 字段名叫 thread_count，实测给的是含回帖的总帖数，比 frs 的 thread_num 大一个量级。
+    detail.postCount = Int(info.threadCount)
     detail.isLike = info.isLike != 0
     detail.hotText = info.hotText
     detail.recomReason = info.recomReason

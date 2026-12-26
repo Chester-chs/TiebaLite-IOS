@@ -32,8 +32,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 父楼（pbFloor 的 floorPost；旧实现父帖缓存的权威替代）。
   private var floorPost: TiebaThreadPost?
   private var subPosts: [TiebaThreadPost] = []
-  /// 服务端给的楼中楼总条数，随每页更新，0 = 未下发。
-  private var replyCount = 0
   private var displayFloor = ""
   /// 会话区一条都显示不出来时，已经自动往后找了几页（见 fillEmptyConversation）。
   private var autoFilledPages = 0
@@ -266,10 +264,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     parentHost.isHidden = false
     parentRow.apply(model: model)
-    // E6 32pt 吸顶计数条：楼层本体在这个接口里常不带条数，总数在分页信息里。只用已加载的
-    // 条数会把「86 条」显示成第一页的「27」。
-    let total = max(replyCount, model.post.subPostNum, subPosts.count)
-    parentSectionLabel.text = total > 0 ? "全部回复 · \(total)" : "全部回复"
+    // E6 32pt 吸顶计数条：只报已经上屏的条数，并写明是「已加载」还是「共」。
+    // 分页信息里的总数（99）和帖子页入口上的数（86）对不上，也都多于实际下发的条数。
+    parentSectionLabel.text = TiebaDiscussionCounts.replySection(
+      displayed: rowPosts.count, hasMore: hasMore)
     parentHeightConstraint?.constant = model.measuredHeight + parentChromeHeight
     // 高度变了要按新高度重新钳一次上移量：点赞/换字号/展开全文会让父楼长高，
     // 此时如果已经滚走，直接 isHidden=false 会把父楼"弹"回屏幕。
@@ -578,7 +576,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     currentPage = page.current
     hasMore = page.hasMore
-    if replacing || page.replyCount > 0 { replyCount = page.replyCount }
     // 父楼是钉住的：没有父楼才走整页空态；有父楼但没有楼中楼时用固定上下文 +
     // conversation 空态，父楼摘要不能消失。
     if floorPost == nil, subPosts.isEmpty {
@@ -610,7 +607,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   override func clearContent() {
     floorPost = nil
     subPosts = []
-    replyCount = 0
     currentPage = 1
     hasMore = false
     autoFilledPages = 0
